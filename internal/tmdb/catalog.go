@@ -40,22 +40,36 @@ func MetadataTTL(titleType, seriesStatus string) time.Duration {
 	return EndedOrMovieMetadataTTL
 }
 
+// LocalizedTitleMetadata stores per-language localized text fields and refresh
+// timestamps inside media_titles.metadata_json so requests in one language
+// (e.g. ko-KR) never overwrite canonical DEFAULT_LANGUAGE (e.g. en-US) fields.
+type LocalizedTitleMetadata struct {
+	Title       string   `json:"title,omitempty"`
+	Overview    string   `json:"overview,omitempty"`
+	Tagline     string   `json:"tagline,omitempty"`
+	Genres      []string `json:"genres,omitempty"`
+	RefreshedAt string   `json:"refreshed_at,omitempty"`
+}
+
 // TitleMetadata is the structured JSON stored in media_titles.metadata_json.
 type TitleMetadata struct {
-	Overview                string            `json:"overview,omitempty"`
-	Tagline                 string            `json:"tagline,omitempty"`
-	Genres                  []string          `json:"genres,omitempty"`
-	VoteAverage             float64           `json:"vote_average,omitempty"`
-	VoteCount               int64             `json:"vote_count,omitempty"`
-	Popularity              float64           `json:"popularity,omitempty"`
-	PosterPath              string            `json:"poster_path,omitempty"`
-	BackdropPath            string            `json:"backdrop_path,omitempty"`
-	ReleaseDate             string            `json:"release_date,omitempty"`
-	FirstAirDate            string            `json:"first_air_date,omitempty"`
-	IMDBID                  string            `json:"imdb_id,omitempty"`
-	DetailsFetched          bool              `json:"details_fetched,omitempty"`
-	MetadataRefreshedAt     string            `json:"metadata_refreshed_at,omitempty"`
-	AvailabilityRefreshedAt map[string]string `json:"availability_refreshed_at,omitempty"`
+	Overview                string                            `json:"overview,omitempty"`
+	Tagline                 string                            `json:"tagline,omitempty"`
+	Genres                  []string                          `json:"genres,omitempty"`
+	VoteAverage             float64                           `json:"vote_average,omitempty"`
+	VoteCount               int64                             `json:"vote_count,omitempty"`
+	Popularity              float64                           `json:"popularity,omitempty"`
+	PosterPath              string                            `json:"poster_path,omitempty"`
+	BackdropPath            string                            `json:"backdrop_path,omitempty"`
+	ReleaseDate             string                            `json:"release_date,omitempty"`
+	FirstAirDate            string                            `json:"first_air_date,omitempty"`
+	IMDBID                  string                            `json:"imdb_id,omitempty"`
+	EpisodeCount            int                               `json:"episode_count,omitempty"`
+	EpisodesNeedsRefresh    bool                              `json:"episodes_needs_refresh,omitempty"`
+	DetailsFetched          bool                              `json:"details_fetched,omitempty"`
+	MetadataRefreshedAt     string                            `json:"metadata_refreshed_at,omitempty"`
+	AvailabilityRefreshedAt map[string]string                 `json:"availability_refreshed_at,omitempty"`
+	Localizations           map[string]LocalizedTitleMetadata `json:"localizations,omitempty"`
 }
 
 func parseTitleMetadata(raw string) TitleMetadata {
@@ -65,6 +79,9 @@ func parseTitleMetadata(raw string) TitleMetadata {
 	}
 	if m.AvailabilityRefreshedAt == nil {
 		m.AvailabilityRefreshedAt = map[string]string{}
+	}
+	if m.Localizations == nil {
+		m.Localizations = map[string]LocalizedTitleMetadata{}
 	}
 	return m
 }
@@ -79,25 +96,27 @@ func marshalTitleMetadata(m TitleMetadata) string {
 
 // CatalogServiceOptions configures the catalog lookup, caching, and hydration service.
 type CatalogServiceOptions struct {
-	DB              *db.DB
-	Client          *Client
-	PosterCache     *PosterCache
-	Hydrator        *SeasonHydrator
-	DefaultRegion   string
-	DefaultLanguage string
-	Now             func() time.Time
+	DB               *db.DB
+	Client           *Client
+	PosterCache      *PosterCache
+	PosterPrefetcher *PosterPrefetcher
+	Hydrator         *SeasonHydrator
+	DefaultRegion    string
+	DefaultLanguage  string
+	Now              func() time.Time
 }
 
 // CatalogService coordinates local FTS5/prefix search, rate-limited TMDB lookups,
 // local w342 poster caching, TTL-based refreshes, and async TV season hydration.
 type CatalogService struct {
-	db              *db.DB
-	client          *Client
-	posters         *PosterCache
-	hydrator        *SeasonHydrator
-	defaultRegion   string
-	defaultLanguage string
-	now             func() time.Time
+	db               *db.DB
+	client           *Client
+	posters          *PosterCache
+	posterPrefetcher *PosterPrefetcher
+	hydrator         *SeasonHydrator
+	defaultRegion    string
+	defaultLanguage  string
+	now              func() time.Time
 }
 
 // NewCatalogService constructs a CatalogService.
@@ -115,13 +134,14 @@ func NewCatalogService(opts CatalogServiceOptions) *CatalogService {
 		nowFn = time.Now
 	}
 	return &CatalogService{
-		db:              opts.DB,
-		client:          opts.Client,
-		posters:         opts.PosterCache,
-		hydrator:        opts.Hydrator,
-		defaultRegion:   region,
-		defaultLanguage: lang,
-		now:             nowFn,
+		db:               opts.DB,
+		client:           opts.Client,
+		posters:          opts.PosterCache,
+		posterPrefetcher: opts.PosterPrefetcher,
+		hydrator:         opts.Hydrator,
+		defaultRegion:    region,
+		defaultLanguage:  lang,
+		now:              nowFn,
 	}
 }
 
@@ -399,7 +419,7 @@ func (s *CatalogService) buildAndRefreshTitleDetail(ctx context.Context, title s
 		return nil, fmt.Errorf("list availability: %w", err)
 	}
 
-	metaStale := isMetadataStale(title, meta, now)
+	metaStale := isMetadataStaleForLanguage(title, meta, normalizeLanguageKey(language), normalizeLanguageKey(s.defaultLanguage), now)
 	availStale := isAvailabilityStale(availRows, meta, region, now)
 
 	offline := false
@@ -446,10 +466,14 @@ func (s *CatalogService) assembleTitleDetail(
 	offline, stale bool,
 	warning *string,
 ) (*TitleDetail, error) {
-	// Trigger async TV season hydration if needed.
-	if title.Type == "tv" && title.TmdbID.Valid && title.TmdbID.Int64 > 0 && !title.EpisodesFetchedAt.Valid {
+	now := s.now().UTC()
+	meta := parseTitleMetadata(title.MetadataJson)
+
+	// Trigger async TV season hydration when never hydrated, stale past TTL,
+	// or upstream season/episode counts changed on metadata refresh.
+	if needsEpisodeHydration(title, meta, now) {
 		if s.hydrator != nil && s.client.Configured() {
-			s.hydrator.Enqueue(title.ID, title.TmdbID.Int64, language)
+			s.hydrator.Enqueue(title.ID, title.TmdbID.Int64, s.defaultLanguage)
 		}
 	}
 
@@ -477,9 +501,6 @@ func (s *CatalogService) assembleTitleDetail(
 	for _, p := range providerRows {
 		providerNames[p.ID] = p.DisplayName
 	}
-
-	meta := parseTitleMetadata(title.MetadataJson)
-	now := s.now().UTC()
 
 	aliases := make([]TitleAlias, 0, len(aliasesRows))
 	for _, a := range aliasesRows {
@@ -528,29 +549,49 @@ func (s *CatalogService) assembleTitleDetail(
 
 	hydrationStatus := "not_applicable"
 	if title.Type == "tv" {
-		if title.EpisodesFetchedAt.Valid && title.EpisodesFetchedAt.String != "" {
-			hydrationStatus = "complete"
-		} else if s.hydrator != nil && s.hydrator.IsHydrating(title.ID) {
+		if s.hydrator != nil && s.hydrator.IsHydrating(title.ID) {
 			hydrationStatus = "hydrating"
+		} else if title.EpisodesFetchedAt.Valid && title.EpisodesFetchedAt.String != "" {
+			hydrationStatus = "complete"
 		} else {
 			hydrationStatus = "pending"
 		}
 	}
 
-	genres := meta.Genres
-	if genres == nil {
-		genres = []string{}
+	// Apply per-language localization overlay when cached for the requested language.
+	displayTitle := title.Title
+	displayOverview := meta.Overview
+	displayTagline := meta.Tagline
+	displayGenres := meta.Genres
+	metadataRefreshedAt := meta.MetadataRefreshedAt
+
+	langKey := normalizeLanguageKey(language)
+	if loc, ok := meta.Localizations[langKey]; ok {
+		if loc.Title != "" {
+			displayTitle = loc.Title
+		}
+		displayOverview = loc.Overview
+		displayTagline = loc.Tagline
+		if loc.Genres != nil {
+			displayGenres = loc.Genres
+		}
+		if loc.RefreshedAt != "" {
+			metadataRefreshedAt = loc.RefreshedAt
+		}
+	}
+	if displayGenres == nil {
+		displayGenres = []string{}
 	}
 
 	detail := &TitleDetail{
 		ID:               title.ID,
 		Type:             title.Type,
-		Title:            title.Title,
+		Title:            displayTitle,
 		OriginalTitle:    title.OriginalTitle,
 		OriginalLanguage: title.OriginalLanguage,
-		Overview:         meta.Overview,
-		Tagline:          meta.Tagline,
-		Genres:           genres,
+		Overview:         displayOverview,
+		Tagline:          displayTagline,
+		Genres:           displayGenres,
 		FetchedAt:        title.FetchedAt,
 		HydrationStatus:  hydrationStatus,
 		Region:           region,
@@ -599,8 +640,8 @@ func (s *CatalogService) assembleTitleDetail(
 		v := title.EpisodesFetchedAt.String
 		detail.EpisodesFetchedAt = &v
 	}
-	if meta.MetadataRefreshedAt != "" {
-		v := meta.MetadataRefreshedAt
+	if metadataRefreshedAt != "" {
+		v := metadataRefreshedAt
 		detail.MetadataRefreshedAt = &v
 	}
 	if ts := meta.AvailabilityRefreshedAt[region]; ts != "" {
@@ -621,10 +662,11 @@ func (s *CatalogService) upsertLightweightSearchHit(ctx context.Context, item Se
 		return sqlc.MediaTitle{}, errors.New("empty title")
 	}
 
-	// Best-effort poster caching outside the DB write transaction.
+	// Non-blocking disk-only check so GET /api/search never stalls on slow image hosts.
+	// Uncached posters are prefetched asynchronously after the row is persisted.
 	var cachedPoster string
 	if s.posters != nil && item.PosterPath != "" {
-		if fname, err := s.posters.EnsureCached(ctx, item.MediaType, item.ID, item.PosterPath); err == nil {
+		if fname, ok := s.posters.LookupCached(item.MediaType, item.ID, item.PosterPath); ok {
 			cachedPoster = fname
 		}
 	}
@@ -727,6 +769,11 @@ func (s *CatalogService) upsertLightweightSearchHit(ctx context.Context, item Se
 		}
 		return nil
 	})
+	if err == nil && cachedPoster == "" && item.PosterPath != "" && (!stored.PosterLocalPath.Valid || stored.PosterLocalPath.String == "") {
+		if s.posterPrefetcher != nil {
+			s.posterPrefetcher.Enqueue(stored.ID, item.MediaType, item.ID, item.PosterPath)
+		}
+	}
 	return stored, err
 }
 
@@ -734,6 +781,8 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 	now := s.now().UTC()
 	nowStr := now.Format(time.RFC3339)
 	availExpiresStr := now.Add(AvailabilityTTL).Format(time.RFC3339)
+	langKey := normalizeLanguageKey(language)
+	isDefaultLang := langKey == normalizeLanguageKey(s.defaultLanguage)
 
 	var (
 		titleStr         string
@@ -743,8 +792,17 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 		runtimeMinutes   sql.NullInt64
 		seriesStatus     sql.NullString
 		seasonCount      sql.NullInt64
+		episodeCount     int
 		posterPath       string
-		meta             TitleMetadata
+		fetchedOverview  string
+		fetchedTagline   string
+		fetchedGenres    []string
+		voteAverage      float64
+		voteCount        int64
+		popularity       float64
+		backdropPath     string
+		releaseDate      string
+		firstAirDate     string
 		altTitles        []AlternativeTitle
 		watchProviders   WatchProvidersResponse
 		imdbID           string
@@ -764,21 +822,15 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 			runtimeMinutes = sql.NullInt64{Int64: int64(mv.Runtime), Valid: true}
 		}
 		posterPath = mv.PosterPath
+		backdropPath = mv.BackdropPath
+		releaseDate = mv.ReleaseDate
 		imdbID = nonEmptyOr(mv.IMDBID, mv.ExternalIDs.IMDBID)
-		meta = TitleMetadata{
-			Overview:            mv.Overview,
-			Tagline:             mv.Tagline,
-			Genres:              genreNames(mv.Genres),
-			VoteAverage:         mv.VoteAverage,
-			VoteCount:           mv.VoteCount,
-			Popularity:          mv.Popularity,
-			PosterPath:          mv.PosterPath,
-			BackdropPath:        mv.BackdropPath,
-			ReleaseDate:         mv.ReleaseDate,
-			IMDBID:              imdbID,
-			DetailsFetched:      true,
-			MetadataRefreshedAt: nowStr,
-		}
+		fetchedOverview = mv.Overview
+		fetchedTagline = mv.Tagline
+		fetchedGenres = genreNames(mv.Genres)
+		voteAverage = mv.VoteAverage
+		voteCount = mv.VoteCount
+		popularity = mv.Popularity
 		altTitles = mv.AlternativeTitles.All()
 		watchProviders = mv.WatchProviders
 	case "tv":
@@ -799,22 +851,17 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 		if tv.NumberOfSeasons > 0 {
 			seasonCount = sql.NullInt64{Int64: int64(tv.NumberOfSeasons), Valid: true}
 		}
+		episodeCount = tv.NumberOfEpisodes
 		posterPath = tv.PosterPath
+		backdropPath = tv.BackdropPath
+		firstAirDate = tv.FirstAirDate
 		imdbID = tv.ExternalIDs.IMDBID
-		meta = TitleMetadata{
-			Overview:            tv.Overview,
-			Tagline:             tv.Tagline,
-			Genres:              genreNames(tv.Genres),
-			VoteAverage:         tv.VoteAverage,
-			VoteCount:           tv.VoteCount,
-			Popularity:          tv.Popularity,
-			PosterPath:          tv.PosterPath,
-			BackdropPath:        tv.BackdropPath,
-			FirstAirDate:        tv.FirstAirDate,
-			IMDBID:              imdbID,
-			DetailsFetched:      true,
-			MetadataRefreshedAt: nowStr,
-		}
+		fetchedOverview = tv.Overview
+		fetchedTagline = tv.Tagline
+		fetchedGenres = genreNames(tv.Genres)
+		voteAverage = tv.VoteAverage
+		voteCount = tv.VoteCount
+		popularity = tv.Popularity
 		altTitles = tv.AlternativeTitles.All()
 		watchProviders = tv.WatchProviders
 	default:
@@ -856,16 +903,23 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 		titleID := existingID
 		var episodesFetchedAt sql.NullString
 		var posterLocalPath sql.NullString
-		prevAvailRefreshed := map[string]string{}
+		var meta TitleMetadata
+
+		canonicalTitle := titleStr
+		fetchedAtStr := nowStr
 
 		if hasExisting {
 			titleID = existing.ID
 			episodesFetchedAt = existing.EpisodesFetchedAt
 			posterLocalPath = existing.PosterLocalPath
-			prevMeta := parseTitleMetadata(existing.MetadataJson)
-			for k, v := range prevMeta.AvailabilityRefreshedAt {
-				prevAvailRefreshed[k] = v
+			meta = parseTitleMetadata(existing.MetadataJson)
+			if !isDefaultLang {
+				// Preserve canonical DEFAULT_LANGUAGE fields when fetching a secondary language.
+				canonicalTitle = existing.Title
+				fetchedAtStr = existing.FetchedAt
 			}
+		} else {
+			meta = parseTitleMetadata("{}")
 		}
 		if titleID == "" {
 			titleID = uuid.NewString()
@@ -873,15 +927,64 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 		if cachedPoster != "" {
 			posterLocalPath = sql.NullString{String: cachedPoster, Valid: true}
 		}
-		prevAvailRefreshed[region] = nowStr
-		meta.AvailabilityRefreshedAt = prevAvailRefreshed
+
+		// Detect upstream TV season/episode count changes so background re-hydration runs
+		// while retaining existing cached episodes and episodes_fetched_at until complete.
+		if mediaType == "tv" && hasExisting && existing.EpisodesFetchedAt.Valid && existing.EpisodesFetchedAt.String != "" {
+			seasonChanged := seasonCount.Valid && existing.SeasonCount.Valid && seasonCount.Int64 != existing.SeasonCount.Int64
+			episodeChanged := episodeCount > 0 && meta.EpisodeCount > 0 && episodeCount != meta.EpisodeCount
+			if seasonChanged || episodeChanged {
+				meta.EpisodesNeedsRefresh = true
+			}
+		}
+		if episodeCount > 0 {
+			meta.EpisodeCount = episodeCount
+		}
+
+		// Update language-agnostic structural metadata fields.
+		meta.VoteAverage = voteAverage
+		meta.VoteCount = voteCount
+		meta.Popularity = popularity
+		if posterPath != "" {
+			meta.PosterPath = posterPath
+		}
+		if backdropPath != "" {
+			meta.BackdropPath = backdropPath
+		}
+		if releaseDate != "" {
+			meta.ReleaseDate = releaseDate
+		}
+		if firstAirDate != "" {
+			meta.FirstAirDate = firstAirDate
+		}
+		if imdbID != "" {
+			meta.IMDBID = imdbID
+		}
+		meta.AvailabilityRefreshedAt[region] = nowStr
+
+		// Record language-specific localized overlay.
+		meta.Localizations[langKey] = LocalizedTitleMetadata{
+			Title:       titleStr,
+			Overview:    fetchedOverview,
+			Tagline:     fetchedTagline,
+			Genres:      fetchedGenres,
+			RefreshedAt: nowStr,
+		}
+
+		if isDefaultLang {
+			meta.Overview = fetchedOverview
+			meta.Tagline = fetchedTagline
+			meta.Genres = fetchedGenres
+			meta.DetailsFetched = true
+			meta.MetadataRefreshedAt = nowStr
+		}
 
 		var err error
 		stored, err = q.UpsertMediaTitle(ctx, sqlc.UpsertMediaTitleParams{
 			ID:                titleID,
 			Type:              mediaType,
 			TmdbID:            sql.NullInt64{Int64: tmdbID, Valid: true},
-			Title:             titleStr,
+			Title:             canonicalTitle,
 			OriginalTitle:     originalTitle,
 			OriginalLanguage:  originalLanguage,
 			ReleaseYear:       releaseYear,
@@ -890,7 +993,7 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 			SeasonCount:       seasonCount,
 			PosterLocalPath:   posterLocalPath,
 			MetadataJson:      marshalTitleMetadata(meta),
-			FetchedAt:         nowStr,
+			FetchedAt:         fetchedAtStr,
 			EpisodesFetchedAt: episodesFetchedAt,
 		})
 		if err != nil {
@@ -1068,7 +1171,24 @@ func persistRegionalAvailability(
 	return nil
 }
 
-func isMetadataStale(title sqlc.MediaTitle, meta TitleMetadata, now time.Time) bool {
+func normalizeLanguageKey(language string) string {
+	return strings.ToLower(strings.TrimSpace(language))
+}
+
+func isMetadataStaleForLanguage(title sqlc.MediaTitle, meta TitleMetadata, langKey, defaultLangKey string, now time.Time) bool {
+	ttl := MetadataTTL(title.Type, title.SeriesStatus.String)
+	if langKey != "" && langKey != defaultLangKey {
+		loc, ok := meta.Localizations[langKey]
+		if !ok || loc.RefreshedAt == "" {
+			return true
+		}
+		refreshedAt, err := time.Parse(time.RFC3339, loc.RefreshedAt)
+		if err != nil {
+			return true
+		}
+		return !now.Before(refreshedAt.Add(ttl))
+	}
+
 	if !meta.DetailsFetched {
 		return true
 	}
@@ -1080,8 +1200,25 @@ func isMetadataStale(title sqlc.MediaTitle, meta TitleMetadata, now time.Time) b
 	if err != nil {
 		return true
 	}
-	ttl := MetadataTTL(title.Type, title.SeriesStatus.String)
 	return !now.Before(refreshedAt.Add(ttl))
+}
+
+func needsEpisodeHydration(title sqlc.MediaTitle, meta TitleMetadata, now time.Time) bool {
+	if title.Type != "tv" || !title.TmdbID.Valid || title.TmdbID.Int64 <= 0 {
+		return false
+	}
+	if !title.EpisodesFetchedAt.Valid || strings.TrimSpace(title.EpisodesFetchedAt.String) == "" {
+		return true
+	}
+	if meta.EpisodesNeedsRefresh {
+		return true
+	}
+	fetchedAt, err := time.Parse(time.RFC3339, title.EpisodesFetchedAt.String)
+	if err != nil {
+		return true
+	}
+	ttl := MetadataTTL("tv", title.SeriesStatus.String)
+	return !now.Before(fetchedAt.Add(ttl))
 }
 
 func isAvailabilityStale(rows []sqlc.Availability, meta TitleMetadata, region string, now time.Time) bool {

@@ -39,16 +39,17 @@ type ServerOptions struct {
 	Argon2Params          *auth.Argon2Params
 
 	// Catalog, TMDB, poster cache, and async season hydration options.
-	TMDBReadToken   string
-	TMDBAPIKey      string
-	TMDBClient      *tmdb.Client
-	PosterCacheDir  string
-	PosterCache     *tmdb.PosterCache
-	SeasonHydrator  *tmdb.SeasonHydrator
-	CatalogService  *tmdb.CatalogService
-	DefaultRegion   string
-	DefaultLanguage string
-	Now             func() time.Time
+	TMDBReadToken    string
+	TMDBAPIKey       string
+	TMDBClient       *tmdb.Client
+	PosterCacheDir   string
+	PosterCache      *tmdb.PosterCache
+	PosterPrefetcher *tmdb.PosterPrefetcher
+	SeasonHydrator   *tmdb.SeasonHydrator
+	CatalogService   *tmdb.CatalogService
+	DefaultRegion    string
+	DefaultLanguage  string
+	Now              func() time.Time
 }
 
 // Server holds the HTTP router, Huma OpenAPI 3.1 contract, auth, and catalog services.
@@ -63,6 +64,8 @@ type Server struct {
 	householdPasswordHash string
 	argon2Params          auth.Argon2Params
 	posterCache           *tmdb.PosterCache
+	posterPrefetcher      *tmdb.PosterPrefetcher
+	ownsPosterPrefetcher  bool
 	hydrator              *tmdb.SeasonHydrator
 	ownsHydrator          bool
 	catalog               *tmdb.CatalogService
@@ -129,6 +132,17 @@ func NewServer(opts ServerOptions) *Server {
 		posterCache = tmdb.NewPosterCache(opts.PosterCacheDir, tmdbClient, 0)
 	}
 
+	posterPrefetcher := opts.PosterPrefetcher
+	ownsPosterPrefetcher := false
+	if posterPrefetcher == nil && opts.DB != nil && posterCache != nil && tmdbClient != nil && tmdbClient.Configured() {
+		posterPrefetcher = tmdb.NewPosterPrefetcher(tmdb.PosterPrefetcherOptions{
+			DB:    opts.DB,
+			Cache: posterCache,
+		})
+		posterPrefetcher.Start(context.Background())
+		ownsPosterPrefetcher = true
+	}
+
 	hydrator := opts.SeasonHydrator
 	ownsHydrator := false
 	if hydrator == nil && opts.DB != nil && tmdbClient != nil && tmdbClient.Configured() {
@@ -145,13 +159,14 @@ func NewServer(opts ServerOptions) *Server {
 	catalogSvc := opts.CatalogService
 	if catalogSvc == nil && opts.DB != nil {
 		catalogSvc = tmdb.NewCatalogService(tmdb.CatalogServiceOptions{
-			DB:              opts.DB,
-			Client:          tmdbClient,
-			PosterCache:     posterCache,
-			Hydrator:        hydrator,
-			DefaultRegion:   opts.DefaultRegion,
-			DefaultLanguage: opts.DefaultLanguage,
-			Now:             opts.Now,
+			DB:               opts.DB,
+			Client:           tmdbClient,
+			PosterCache:      posterCache,
+			PosterPrefetcher: posterPrefetcher,
+			Hydrator:         hydrator,
+			DefaultRegion:    opts.DefaultRegion,
+			DefaultLanguage:  opts.DefaultLanguage,
+			Now:              opts.Now,
 		})
 	}
 
@@ -164,6 +179,8 @@ func NewServer(opts ServerOptions) *Server {
 		householdPasswordHash: opts.HouseholdPasswordHash,
 		argon2Params:          argonParams,
 		posterCache:           posterCache,
+		posterPrefetcher:      posterPrefetcher,
+		ownsPosterPrefetcher:  ownsPosterPrefetcher,
 		hydrator:              hydrator,
 		ownsHydrator:          ownsHydrator,
 		catalog:               catalogSvc,
@@ -212,9 +229,15 @@ func (s *Server) Handler() http.Handler {
 	return s.router
 }
 
-// Close gracefully stops any server-owned background workers (such as TV season hydration).
+// Close gracefully stops any server-owned background workers (such as TV season hydration and poster prefetching).
 func (s *Server) Close() {
-	if s != nil && s.ownsHydrator && s.hydrator != nil {
+	if s == nil {
+		return
+	}
+	if s.ownsPosterPrefetcher && s.posterPrefetcher != nil {
+		s.posterPrefetcher.Stop()
+	}
+	if s.ownsHydrator && s.hydrator != nil {
 		s.hydrator.Stop()
 	}
 }

@@ -66,17 +66,32 @@ func TestCatalogSearchBilingualShortAndOfflineFallback(t *testing.T) {
 		ImageBaseURL: srv.URL,
 	})
 	posters := NewPosterCache(filepath.Join(t.TempDir(), "posters"), client, DefaultMaxPosterBytes)
+	posterDone := make(chan string, 10)
+	prefetcher := NewPosterPrefetcher(PosterPrefetcherOptions{
+		DB:      database,
+		Cache:   posters,
+		Workers: 2,
+		OnComplete: func(titleID, filename string, err error) {
+			if err == nil && filename != "" {
+				posterDone <- titleID
+			}
+		},
+	})
+	prefetcher.Start(context.Background())
+	defer prefetcher.Stop()
+
 	catalog := NewCatalogService(CatalogServiceOptions{
-		DB:              database,
-		Client:          client,
-		PosterCache:     posters,
-		DefaultRegion:   "US",
-		DefaultLanguage: "en-US",
+		DB:               database,
+		Client:           client,
+		PosterCache:      posters,
+		PosterPrefetcher: prefetcher,
+		DefaultRegion:    "US",
+		DefaultLanguage:  "en-US",
 	})
 
 	ctx := context.Background()
 
-	// Online searches populate SQLite aliases + local w342 poster cache.
+	// Online searches populate SQLite aliases and enqueue async w342 poster prefetching.
 	for _, tc := range []struct {
 		query     string
 		wantTitle string
@@ -95,12 +110,19 @@ func TestCatalogSearchBilingualShortAndOfflineFallback(t *testing.T) {
 		if len(resp.Results) == 0 || resp.Results[0].Title != tc.wantTitle {
 			t.Fatalf("online Search(%q) results = %+v, want %q", tc.query, resp.Results, tc.wantTitle)
 		}
-		if resp.Results[0].PosterURL == nil || *resp.Results[0].PosterURL == "" {
-			t.Errorf("online Search(%q) expected cached local poster_url", tc.query)
+	}
+
+	// Wait for the 3 async poster prefetches to complete, then confirm cached poster_url is served.
+	for i := 0; i < 3; i++ {
+		select {
+		case <-posterDone:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for async poster prefetch %d/3", i+1)
 		}
 	}
 
-	// Simulate TMDB outage (503) -> stale-if-error fallback serves local FTS5 + short prefix hits.
+	// Simulate TMDB outage (503) -> stale-if-error fallback serves local FTS5 + short prefix hits
+	// along with the asynchronously cached local /api/posters/... URLs.
 	failTMDB.Store(true)
 	for _, tc := range []struct {
 		query     string
@@ -120,6 +142,9 @@ func TestCatalogSearchBilingualShortAndOfflineFallback(t *testing.T) {
 		}
 		if len(resp.Results) == 0 || resp.Results[0].Title != tc.wantTitle {
 			t.Fatalf("offline fallback Search(%q) results = %+v, want %q", tc.query, resp.Results, tc.wantTitle)
+		}
+		if resp.Results[0].PosterURL == nil || *resp.Results[0].PosterURL == "" {
+			t.Errorf("offline fallback Search(%q) expected cached local poster_url", tc.query)
 		}
 	}
 }
@@ -290,5 +315,420 @@ func TestCatalogTTLsAndHTTPSAvailabilityValidation(t *testing.T) {
 	}
 	if got := MetadataTTL("tv", "returning"); got != 24*time.Hour {
 		t.Errorf("returning tv MetadataTTL = %v, want 24h", got)
+	}
+}
+
+func TestCatalogSearchNonBlockingWhenImageHostHangs(t *testing.T) {
+	database := openTestDB(t)
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/3/search/multi" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"page": 1,
+				"results": [
+					{"id": 93405, "media_type": "tv", "name": "Squid Game", "original_name": "오징어 게임", "original_language": "ko", "first_air_date": "2021-09-17", "poster_path": "/slow.jpg"}
+				]
+			}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer apiSrv.Close()
+
+	// Unresponsive image host that hangs until the request context is cancelled.
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer imgSrv.Close()
+
+	client := NewClient(ClientOptions{
+		ReadToken:      "tok",
+		BaseURL:        apiSrv.URL,
+		ImageBaseURL:   imgSrv.URL,
+		RequestTimeout: 5 * time.Second,
+	})
+	posters := NewPosterCache(filepath.Join(t.TempDir(), "posters"), client, DefaultMaxPosterBytes)
+	prefetcher := NewPosterPrefetcher(PosterPrefetcherOptions{
+		DB:      database,
+		Cache:   posters,
+		Workers: 1,
+	})
+	prefetcher.Start(context.Background())
+	defer prefetcher.Stop()
+
+	catalog := NewCatalogService(CatalogServiceOptions{
+		DB:               database,
+		Client:           client,
+		PosterCache:      posters,
+		PosterPrefetcher: prefetcher,
+		DefaultRegion:    "US",
+		DefaultLanguage:  "en-US",
+	})
+
+	start := time.Now()
+	resp, err := catalog.Search(context.Background(), "Squid Game", "US", "en-US", 10)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Search() error: %v", err)
+	}
+	if len(resp.Results) != 1 || resp.Results[0].Title != "Squid Game" {
+		t.Fatalf("unexpected search results: %+v", resp.Results)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("Search() took %v, expected prompt return despite hanging image host", elapsed)
+	}
+}
+
+func TestCatalogRetryAfterExceedsBudgetServesStaleFallback(t *testing.T) {
+	database := openTestDB(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	var rateLimit atomic.Bool
+	var attempts atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		if rateLimit.Load() {
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": 777,
+			"name": "Cached Show",
+			"original_name": "Cached Show",
+			"original_language": "en",
+			"status": "Returning Series",
+			"number_of_seasons": 1,
+			"first_air_date": "2024-01-01",
+			"overview": "Cached overview."
+		}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(ClientOptions{
+		ReadToken:     "tok",
+		BaseURL:       srv.URL,
+		MaxRetries:    2,
+		MaxRetryAfter: 10 * time.Second,
+		Now:           func() time.Time { return now },
+	})
+	catalog := NewCatalogService(CatalogServiceOptions{
+		DB:              database,
+		Client:          client,
+		DefaultRegion:   "US",
+		DefaultLanguage: "en-US",
+		Now:             func() time.Time { return now },
+	})
+
+	initial, err := catalog.GetTitleByTMDB(context.Background(), "tv", 777, "US", "en-US")
+	if err != nil {
+		t.Fatalf("initial GetTitleByTMDB() error: %v", err)
+	}
+
+	// Advance past 24h TTL and return 429 Retry-After: 120 -> must fail fast with 1 attempt
+	// and serve stale cached data immediately.
+	now = now.Add(25 * time.Hour)
+	rateLimit.Store(true)
+	attempts.Store(0)
+
+	start := time.Now()
+	staleDetail, err := catalog.GetTitleDetails(context.Background(), initial.ID, "US", "en-US")
+	if err != nil {
+		t.Fatalf("stale fallback GetTitleDetails() error: %v", err)
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("stale fallback stalled for %v", time.Since(start))
+	}
+	if attempts.Load() != 1 {
+		t.Errorf("upstream attempts = %d, want 1 (no early retry)", attempts.Load())
+	}
+	if !staleDetail.Stale || !staleDetail.Offline || staleDetail.Title != "Cached Show" {
+		t.Errorf("unexpected stale detail: stale=%v offline=%v title=%q", staleDetail.Stale, staleDetail.Offline, staleDetail.Title)
+	}
+}
+
+func TestCatalogTitleDetailsLanguageIsolation(t *testing.T) {
+	database := openTestDB(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	var enHits atomic.Int32
+	var koHits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/3/tv/93405" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		lang := r.URL.Query().Get("language")
+		if lang == "ko-KR" {
+			koHits.Add(1)
+			_, _ = w.Write([]byte(`{
+				"id": 93405,
+				"name": "오징어 게임",
+				"original_name": "오징어 게임",
+				"original_language": "ko",
+				"overview": "빚에 쫓기는 참가자들이 생존 게임에 참여합니다.",
+				"tagline": "456억 원의 상금",
+				"status": "Ended",
+				"number_of_seasons": 2,
+				"first_air_date": "2021-09-17",
+				"genres": [{"id": 18, "name": "드라마"}]
+			}`))
+			return
+		}
+		enHits.Add(1)
+		_, _ = w.Write([]byte(`{
+			"id": 93405,
+			"name": "Squid Game",
+			"original_name": "오징어 게임",
+			"original_language": "ko",
+			"overview": "Cash-strapped players compete in deadly children's games.",
+			"tagline": "45.6 billion won is child's play.",
+			"status": "Ended",
+			"number_of_seasons": 2,
+			"first_air_date": "2021-09-17",
+			"genres": [{"id": 18, "name": "Drama"}]
+		}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(ClientOptions{
+		ReadToken: "tok",
+		BaseURL:   srv.URL,
+		Now:       func() time.Time { return now },
+	})
+	catalog := NewCatalogService(CatalogServiceOptions{
+		DB:              database,
+		Client:          client,
+		DefaultRegion:   "US",
+		DefaultLanguage: "en-US",
+		Now:             func() time.Time { return now },
+	})
+
+	ctx := context.Background()
+
+	// 1. Fetch in en-US.
+	enDetail, err := catalog.GetTitleByTMDB(ctx, "tv", 93405, "US", "en-US")
+	if err != nil {
+		t.Fatalf("GetTitleByTMDB(en-US) error: %v", err)
+	}
+	if enDetail.Title != "Squid Game" || enDetail.Overview != "Cash-strapped players compete in deadly children's games." || len(enDetail.Genres) != 1 || enDetail.Genres[0] != "Drama" {
+		t.Fatalf("unexpected en-US detail: %+v", enDetail)
+	}
+
+	// 2. Fetch same title in ko-KR -> must fetch ko-KR and return Korean fields without overwriting en-US.
+	koDetail, err := catalog.GetTitleDetails(ctx, enDetail.ID, "US", "ko-KR")
+	if err != nil {
+		t.Fatalf("GetTitleDetails(ko-KR) error: %v", err)
+	}
+	if koDetail.Title != "오징어 게임" || koDetail.Overview != "빚에 쫓기는 참가자들이 생존 게임에 참여합니다." || len(koDetail.Genres) != 1 || koDetail.Genres[0] != "드라마" {
+		t.Fatalf("unexpected ko-KR detail: %+v", koDetail)
+	}
+
+	// 3. Re-fetch in en-US -> served from fresh canonical en-US cache (0 new TMDB calls), intact!
+	enAgain, err := catalog.GetTitleDetails(ctx, enDetail.ID, "US", "en-US")
+	if err != nil {
+		t.Fatalf("second GetTitleDetails(en-US) error: %v", err)
+	}
+	if enAgain.Title != "Squid Game" || enAgain.Overview != "Cash-strapped players compete in deadly children's games." || len(enAgain.Genres) != 1 || enAgain.Genres[0] != "Drama" {
+		t.Fatalf("en-US detail was corrupted by ko-KR request: %+v", enAgain)
+	}
+
+	// 4. Re-fetch in ko-KR -> served from fresh ko-KR localization cache (0 new TMDB calls), intact!
+	koAgain, err := catalog.GetTitleDetails(ctx, enDetail.ID, "US", "ko-KR")
+	if err != nil {
+		t.Fatalf("second GetTitleDetails(ko-KR) error: %v", err)
+	}
+	if koAgain.Title != "오징어 게임" || koAgain.Overview != "빚에 쫓기는 참가자들이 생존 게임에 참여합니다." {
+		t.Fatalf("ko-KR cached detail mismatch: %+v", koAgain)
+	}
+
+	if enHits.Load() != 1 || koHits.Load() != 1 {
+		t.Errorf("TMDB hits en=%d ko=%d, want en=1 ko=1", enHits.Load(), koHits.Load())
+	}
+}
+
+func TestCatalogTVRehydrationOnSeasonChangeAndPartialFailure(t *testing.T) {
+	database := openTestDB(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	var season2Added atomic.Bool
+	var season2Fail atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/tv/93405":
+			if !season2Added.Load() {
+				_, _ = w.Write([]byte(`{
+					"id": 93405,
+					"name": "Squid Game",
+					"original_name": "오징어 게임",
+					"original_language": "ko",
+					"status": "Returning Series",
+					"number_of_seasons": 1,
+					"number_of_episodes": 2,
+					"first_air_date": "2021-09-17",
+					"seasons": [
+						{"id": 101, "season_number": 1, "name": "Season 1", "episode_count": 2}
+					]
+				}`))
+			} else {
+				_, _ = w.Write([]byte(`{
+					"id": 93405,
+					"name": "Squid Game",
+					"original_name": "오징어 게임",
+					"original_language": "ko",
+					"status": "Returning Series",
+					"number_of_seasons": 2,
+					"number_of_episodes": 3,
+					"first_air_date": "2021-09-17",
+					"seasons": [
+						{"id": 101, "season_number": 1, "name": "Season 1", "episode_count": 2},
+						{"id": 102, "season_number": 2, "name": "Season 2", "episode_count": 1}
+					]
+				}`))
+			}
+		case "/3/tv/93405/season/1":
+			_, _ = w.Write([]byte(`{
+				"id": 101,
+				"season_number": 1,
+				"episodes": [
+					{"id": 1001, "season_number": 1, "episode_number": 1, "name": "Red Light, Green Light", "air_date": "2021-09-17", "runtime": 60},
+					{"id": 1002, "season_number": 1, "episode_number": 2, "name": "Hell", "air_date": "2021-09-17", "runtime": 63}
+				]
+			}`))
+		case "/3/tv/93405/season/2":
+			if season2Fail.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"id": 102,
+				"season_number": 2,
+				"episodes": [
+					{"id": 2001, "season_number": 2, "episode_number": 1, "name": "Bread and Lottery", "air_date": "2024-12-26", "runtime": 65}
+				]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(ClientOptions{
+		ReadToken: "tok",
+		BaseURL:   srv.URL,
+		Now:       func() time.Time { return now },
+	})
+
+	hydrationDone := make(chan error, 4)
+	hydrator := NewSeasonHydrator(SeasonHydratorOptions{
+		DB:      database,
+		Client:  client,
+		Workers: 1,
+		Now:     func() time.Time { return now },
+		OnComplete: func(_ string, err error) {
+			hydrationDone <- err
+		},
+	})
+	hydrator.Start(context.Background())
+	defer hydrator.Stop()
+
+	catalog := NewCatalogService(CatalogServiceOptions{
+		DB:              database,
+		Client:          client,
+		Hydrator:        hydrator,
+		DefaultRegion:   "US",
+		DefaultLanguage: "en-US",
+		Now:             func() time.Time { return now },
+	})
+
+	ctx := context.Background()
+
+	// 1. Initial fetch + Season 1 hydration.
+	detail1, err := catalog.GetTitleByTMDB(ctx, "tv", 93405, "US", "en-US")
+	if err != nil {
+		t.Fatalf("initial GetTitleByTMDB error: %v", err)
+	}
+	select {
+	case err := <-hydrationDone:
+		if err != nil {
+			t.Fatalf("initial hydration failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial hydration")
+	}
+
+	hydrated1, err := catalog.GetTitleDetails(ctx, detail1.ID, "US", "en-US")
+	if err != nil {
+		t.Fatalf("GetTitleDetails after initial hydration: %v", err)
+	}
+	if len(hydrated1.Seasons) != 1 || len(hydrated1.Seasons[0].Episodes) != 2 || hydrated1.EpisodesFetchedAt == nil {
+		t.Fatalf("unexpected initial hydrated state: %+v", hydrated1)
+	}
+	initialEpisodesFetchedAt := *hydrated1.EpisodesFetchedAt
+
+	// 2. Upstream adds Season 2 and 25h elapses, but Season 2 fetch fails partway (500):
+	// existing Season 1 episodes and initial episodes_fetched_at must be retained!
+	now = now.Add(25 * time.Hour)
+	season2Added.Store(true)
+	season2Fail.Store(true)
+
+	if _, err := catalog.GetTitleDetails(ctx, detail1.ID, "US", "en-US"); err != nil {
+		t.Fatalf("GetTitleDetails on season 2 addition: %v", err)
+	}
+	select {
+	case err := <-hydrationDone:
+		if err == nil {
+			t.Fatal("expected partial refresh error when season 2 returns 500")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for failed re-hydration")
+	}
+
+	// Verify existing Season 1 episodes & original episodes_fetched_at are still intact.
+	titleAfterFail, err := database.ReadQueries().GetMediaTitle(ctx, detail1.ID)
+	if err != nil {
+		t.Fatalf("GetMediaTitle after failed refresh: %v", err)
+	}
+	if titleAfterFail.EpisodesFetchedAt.String != initialEpisodesFetchedAt {
+		t.Errorf("episodes_fetched_at changed on partial failure: got %q, want %q", titleAfterFail.EpisodesFetchedAt.String, initialEpisodesFetchedAt)
+	}
+	epsAfterFail, err := database.ReadQueries().ListEpisodesByTitle(ctx, detail1.ID)
+	if err != nil {
+		t.Fatalf("ListEpisodesByTitle after failed refresh: %v", err)
+	}
+	if len(epsAfterFail) != 2 {
+		t.Fatalf("expected 2 retained Season 1 episodes after partial failure, got %d", len(epsAfterFail))
+	}
+
+	// 3. Now Season 2 succeeds -> re-hydration stores all 3 episodes across Seasons 1 & 2
+	// and updates episodes_fetched_at atomically!
+	season2Fail.Store(false)
+	if _, err := catalog.GetTitleDetails(ctx, detail1.ID, "US", "en-US"); err != nil {
+		t.Fatalf("GetTitleDetails retry: %v", err)
+	}
+	select {
+	case err := <-hydrationDone:
+		if err != nil {
+			t.Fatalf("retry re-hydration failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for successful re-hydration")
+	}
+
+	hydrated2, err := catalog.GetTitleDetails(ctx, detail1.ID, "US", "en-US")
+	if err != nil {
+		t.Fatalf("GetTitleDetails after Season 2 hydration: %v", err)
+	}
+	if len(hydrated2.Seasons) != 2 || len(hydrated2.Seasons[0].Episodes) != 2 || len(hydrated2.Seasons[1].Episodes) != 1 {
+		t.Fatalf("expected 2 seasons (2 + 1 episodes), got %+v", hydrated2.Seasons)
+	}
+	if hydrated2.EpisodesFetchedAt == nil || *hydrated2.EpisodesFetchedAt != now.Format(time.RFC3339) {
+		t.Errorf("episodes_fetched_at = %v, want %s", hydrated2.EpisodesFetchedAt, now.Format(time.RFC3339))
 	}
 }

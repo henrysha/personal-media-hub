@@ -261,7 +261,8 @@ func (h *SeasonHydrator) HydrateNow(ctx context.Context, titleID string, tmdbID 
 
 	return h.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
 		// Ensure the title still exists before upserting episodes.
-		if _, err := q.GetMediaTitle(ctx, titleID); err != nil {
+		existingTitle, err := q.GetMediaTitle(ctx, titleID)
+		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -304,11 +305,31 @@ func (h *SeasonHydrator) HydrateNow(ctx context.Context, titleID string, tmdbID 
 			seasonCountNull = sql.NullInt64{Int64: seasonCount, Valid: true}
 		}
 
-		if _, err := q.UpdateMediaTitleEpisodesFetchedAt(ctx, sqlc.UpdateMediaTitleEpisodesFetchedAtParams{
+		// Clear EpisodesNeedsRefresh and record observed EpisodeCount atomically
+		// alongside stamping episodes_fetched_at.
+		meta := parseTitleMetadata(existingTitle.MetadataJson)
+		meta.EpisodesNeedsRefresh = false
+		if tv.NumberOfEpisodes > 0 {
+			meta.EpisodeCount = tv.NumberOfEpisodes
+		} else if len(allEpisodes) > 0 {
+			meta.EpisodeCount = len(allEpisodes)
+		}
+
+		if _, err := q.UpsertMediaTitle(ctx, sqlc.UpsertMediaTitleParams{
+			ID:                existingTitle.ID,
+			Type:              existingTitle.Type,
+			TmdbID:            existingTitle.TmdbID,
+			Title:             existingTitle.Title,
+			OriginalTitle:     existingTitle.OriginalTitle,
+			OriginalLanguage:  existingTitle.OriginalLanguage,
+			ReleaseYear:       existingTitle.ReleaseYear,
+			RuntimeMinutes:    existingTitle.RuntimeMinutes,
 			SeriesStatus:      statusNull,
 			SeasonCount:       seasonCountNull,
+			PosterLocalPath:   existingTitle.PosterLocalPath,
+			MetadataJson:      marshalTitleMetadata(meta),
+			FetchedAt:         existingTitle.FetchedAt,
 			EpisodesFetchedAt: sql.NullString{String: fetchedAt, Valid: true},
-			ID:                titleID,
 		}); err != nil {
 			return fmt.Errorf("stamp episodes_fetched_at: %w", err)
 		}

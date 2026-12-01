@@ -86,6 +86,10 @@ type ClientOptions struct {
 	RateBurst int
 	// MaxRetries is the maximum number of retries on HTTP 429 (defaults to 2).
 	MaxRetries int
+	// MaxRetryAfter is the maximum Retry-After delay the client is willing to wait
+	// before failing fast with ErrRateLimited (defaults to 30s). Delays exceeding
+	// this budget are never clamped or retried early.
+	MaxRetryAfter time.Duration
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
 	// Sleep overrides context-aware sleeping for deterministic Retry-After tests.
@@ -102,6 +106,7 @@ type Client struct {
 	limiter        *rate.Limiter
 	requestTimeout time.Duration
 	maxRetries     int
+	maxRetryAfter  time.Duration
 	now            func() time.Time
 	sleep          func(ctx context.Context, d time.Duration) error
 }
@@ -138,6 +143,10 @@ func NewClient(opts ClientOptions) *Client {
 	} else if maxRetries == 0 && opts.MaxRetries == 0 {
 		maxRetries = DefaultMaxRetries
 	}
+	maxRetryAfter := opts.MaxRetryAfter
+	if maxRetryAfter <= 0 {
+		maxRetryAfter = maxRetryAfterDelay
+	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -156,6 +165,7 @@ func NewClient(opts ClientOptions) *Client {
 		limiter:        rate.NewLimiter(rl, burst),
 		requestTimeout: timeout,
 		maxRetries:     maxRetries,
+		maxRetryAfter:  maxRetryAfter,
 		now:            nowFn,
 		sleep:          sleepFn,
 	}
@@ -614,7 +624,8 @@ func (c *Client) doWithRetry(ctx context.Context, buildReq func(reqCtx context.C
 		_ = resp.Body.Close()
 		cancel()
 
-		if attempt >= c.maxRetries {
+		// Never clamp and retry early when Retry-After exceeds the local wait budget.
+		if retryAfter > c.maxRetryAfter || attempt >= c.maxRetries {
 			return nil, &RateLimitError{RetryAfter: retryAfter}
 		}
 
@@ -635,19 +646,12 @@ func parseRetryAfter(header string, now time.Time) time.Duration {
 		if secs <= 0 {
 			return 0
 		}
-		d := time.Duration(secs) * time.Second
-		if d > maxRetryAfterDelay {
-			return maxRetryAfterDelay
-		}
-		return d
+		return time.Duration(secs) * time.Second
 	}
 	if t, err := http.ParseTime(header); err == nil {
 		d := t.Sub(now)
 		if d <= 0 {
 			return 0
-		}
-		if d > maxRetryAfterDelay {
-			return maxRetryAfterDelay
 		}
 		return d
 	}

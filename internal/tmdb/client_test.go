@@ -176,6 +176,82 @@ func TestClient429RetryAfterAndContextCancellation(t *testing.T) {
 			t.Fatalf("err = %v, want ErrRateLimited", err)
 		}
 	})
+
+	t.Run("fails fast without early retry when delta-seconds Retry-After exceeds budget", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer srv.Close()
+
+		sleepCalled := false
+		c := NewClient(ClientOptions{
+			ReadToken:     "test-token",
+			BaseURL:       srv.URL,
+			MaxRetries:    2,
+			MaxRetryAfter: 10 * time.Second,
+			Sleep: func(_ context.Context, _ time.Duration) error {
+				sleepCalled = true
+				return nil
+			},
+		})
+
+		_, err := c.SearchMulti(context.Background(), "Up", "en-US", 1)
+		var rlErr *RateLimitError
+		if !errors.As(err, &rlErr) {
+			t.Fatalf("err = %v, want *RateLimitError", err)
+		}
+		if rlErr.RetryAfter != 120*time.Second {
+			t.Errorf("RetryAfter = %v, want 120s", rlErr.RetryAfter)
+		}
+		if attempts.Load() != 1 {
+			t.Errorf("attempts = %d, want 1 (must not retry early)", attempts.Load())
+		}
+		if sleepCalled {
+			t.Error("sleep was called when Retry-After exceeded budget")
+		}
+	})
+
+	t.Run("fails fast without early retry when HTTP-date Retry-After exceeds budget", func(t *testing.T) {
+		fixedNow := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Retry-After", fixedNow.Add(90*time.Second).Format(http.TimeFormat))
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer srv.Close()
+
+		sleepCalled := false
+		c := NewClient(ClientOptions{
+			ReadToken:     "test-token",
+			BaseURL:       srv.URL,
+			MaxRetries:    2,
+			MaxRetryAfter: 15 * time.Second,
+			Now:           func() time.Time { return fixedNow },
+			Sleep: func(_ context.Context, _ time.Duration) error {
+				sleepCalled = true
+				return nil
+			},
+		})
+
+		_, err := c.SearchMulti(context.Background(), "Up", "en-US", 1)
+		var rlErr *RateLimitError
+		if !errors.As(err, &rlErr) {
+			t.Fatalf("err = %v, want *RateLimitError", err)
+		}
+		if rlErr.RetryAfter != 90*time.Second {
+			t.Errorf("RetryAfter = %v, want 90s", rlErr.RetryAfter)
+		}
+		if attempts.Load() != 1 {
+			t.Errorf("attempts = %d, want 1 (must not retry early)", attempts.Load())
+		}
+		if sleepCalled {
+			t.Error("sleep was called when HTTP-date Retry-After exceeded budget")
+		}
+	})
 }
 
 func TestClientRequestTimeout(t *testing.T) {

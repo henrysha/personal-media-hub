@@ -100,7 +100,7 @@ func TestCatalogAPI_SearchDetailsHydrationAndPosters(t *testing.T) {
 	})
 	cookie, _ := loginTestSession(t, srv, password)
 
-	// 1. Authenticated search returns merged hit with local /api/posters/... URL.
+	// 1. Authenticated search returns merged hit promptly without blocking on uncached poster downloads.
 	searchReq := newLocalRequest(http.MethodGet, "/api/search?q="+url.QueryEscape("Squid Game"), "")
 	searchReq.AddCookie(cookie)
 	searchRec := httptest.NewRecorder()
@@ -116,13 +116,33 @@ func TestCatalogAPI_SearchDetailsHydrationAndPosters(t *testing.T) {
 	if len(searchResp.Results) != 1 || searchResp.Results[0].Title != "Squid Game" {
 		t.Fatalf("unexpected search results: %+v", searchResp.Results)
 	}
-	if searchResp.Results[0].PosterURL == nil || !strings.HasPrefix(*searchResp.Results[0].PosterURL, "/api/posters/") {
-		t.Fatalf("expected local /api/posters/... URL, got %v", searchResp.Results[0].PosterURL)
-	}
 	titleID := searchResp.Results[0].ID
-	posterURL := *searchResp.Results[0].PosterURL
 
-	// 2. Authenticated GET /api/posters/{file} serves image bytes with nosniff header.
+	// 2. GET /api/titles/{id} returns full details, caches w342 poster, availability, attribution, and triggers async hydration.
+	detailReq := newLocalRequest(http.MethodGet, "/api/titles/"+titleID, "")
+	detailReq.AddCookie(cookie)
+	detailRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(detailRec, detailReq)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/titles/%s status = %d, want 200 (body=%s)", titleID, detailRec.Code, detailRec.Body.String())
+	}
+
+	var detail tmdb.TitleDetail
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode title detail: %v", err)
+	}
+	if detail.Title != "Squid Game" || len(detail.Availability) != 1 || detail.Availability[0].ProviderName != "Netflix" {
+		t.Errorf("unexpected title detail: %+v", detail)
+	}
+	if detail.PosterURL == nil || !strings.HasPrefix(*detail.PosterURL, "/api/posters/") {
+		t.Fatalf("expected local /api/posters/... URL on title detail, got %v", detail.PosterURL)
+	}
+	if detail.Attribution.TMDBNotice == "" || detail.Attribution.JustWatchNotice == "" {
+		t.Errorf("missing attribution notices: %+v", detail.Attribution)
+	}
+	posterURL := *detail.PosterURL
+
+	// 3. Authenticated GET /api/posters/{file} serves image bytes with nosniff header.
 	posterReq := newLocalRequest(http.MethodGet, posterURL, "")
 	posterReq.AddCookie(cookie)
 	posterRec := httptest.NewRecorder()
@@ -140,7 +160,7 @@ func TestCatalogAPI_SearchDetailsHydrationAndPosters(t *testing.T) {
 		t.Error("poster body bytes did not match cached JPEG")
 	}
 
-	// 3. Unauthenticated GET /api/posters/{file} must return 401.
+	// 4. Unauthenticated GET /api/posters/{file} must return 401.
 	unauthPosterReq := newLocalRequest(http.MethodGet, posterURL, "")
 	unauthPosterRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(unauthPosterRec, unauthPosterReq)
@@ -148,7 +168,7 @@ func TestCatalogAPI_SearchDetailsHydrationAndPosters(t *testing.T) {
 		t.Fatalf("unauthenticated GET %s status = %d, want 401", posterURL, unauthPosterRec.Code)
 	}
 
-	// 4. Path traversal attempts on /api/posters/ must be rejected (400).
+	// 5. Path traversal attempts on /api/posters/ must be rejected (400).
 	for _, badPath := range []string{
 		"/api/posters/..%2f..%2fetc%2fpasswd",
 		"/api/posters/.hidden.jpg",
@@ -162,26 +182,6 @@ func TestCatalogAPI_SearchDetailsHydrationAndPosters(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("GET %s status = %d, want 400 (body=%s)", badPath, rec.Code, rec.Body.String())
 		}
-	}
-
-	// 5. GET /api/titles/{id} returns full details, availability, attribution, and triggers async hydration.
-	detailReq := newLocalRequest(http.MethodGet, "/api/titles/"+titleID, "")
-	detailReq.AddCookie(cookie)
-	detailRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(detailRec, detailReq)
-	if detailRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/titles/%s status = %d, want 200 (body=%s)", titleID, detailRec.Code, detailRec.Body.String())
-	}
-
-	var detail tmdb.TitleDetail
-	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil {
-		t.Fatalf("decode title detail: %v", err)
-	}
-	if detail.Title != "Squid Game" || len(detail.Availability) != 1 || detail.Availability[0].ProviderName != "Netflix" {
-		t.Errorf("unexpected title detail: %+v", detail)
-	}
-	if detail.Attribution.TMDBNotice == "" || detail.Attribution.JustWatchNotice == "" {
-		t.Errorf("missing attribution notices: %+v", detail.Attribution)
 	}
 
 	// Wait briefly for background season hydration to finish and verify episodes appear.
@@ -201,4 +201,114 @@ func TestCatalogAPI_SearchDetailsHydrationAndPosters(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting for background TV season hydration to complete")
+}
+
+func TestCatalogAPI_ConsecutiveMultiLanguageDetailsAndFastSearchOnHangingImageHost(t *testing.T) {
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/search/multi":
+			_, _ = w.Write([]byte(`{
+				"page": 1,
+				"results": [
+					{"id": 93405, "media_type": "tv", "name": "Squid Game", "original_name": "오징어 게임", "original_language": "ko", "first_air_date": "2021-09-17", "poster_path": "/hang.jpg"}
+				]
+			}`))
+		case "/3/tv/93405":
+			if r.URL.Query().Get("language") == "ko-KR" {
+				_, _ = w.Write([]byte(`{
+					"id": 93405,
+					"name": "오징어 게임",
+					"original_name": "오징어 게임",
+					"original_language": "ko",
+					"overview": "한국어 줄거리",
+					"status": "Ended",
+					"number_of_seasons": 1,
+					"first_air_date": "2021-09-17",
+					"genres": [{"id": 18, "name": "드라마"}]
+				}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"id": 93405,
+				"name": "Squid Game",
+				"original_name": "오징어 게임",
+				"original_language": "ko",
+				"overview": "English overview",
+				"status": "Ended",
+				"number_of_seasons": 1,
+				"first_air_date": "2021-09-17",
+				"genres": [{"id": 18, "name": "Drama"}]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+
+	// Hanging image CDN: search must NOT block on it.
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer imgSrv.Close()
+
+	tmdbClient := tmdb.NewClient(tmdb.ClientOptions{
+		ReadToken:      "test-token",
+		BaseURL:        apiSrv.URL,
+		ImageBaseURL:   imgSrv.URL,
+		RequestTimeout: 5 * time.Second,
+	})
+
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.TMDBClient = tmdbClient
+	})
+	cookie, _ := loginTestSession(t, srv, password)
+
+	// 1. GET /api/search returns promptly even while image CDN hangs.
+	start := time.Now()
+	searchReq := newLocalRequest(http.MethodGet, "/api/search?q="+url.QueryEscape("Squid Game"), "")
+	searchReq.AddCookie(cookie)
+	searchRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(searchRec, searchReq)
+	if searchRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/search status = %d, want 200", searchRec.Code)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("GET /api/search took %v, expected prompt response", elapsed)
+	}
+	var searchResp tmdb.SearchResponse
+	if err := json.Unmarshal(searchRec.Body.Bytes(), &searchResp); err != nil {
+		t.Fatalf("decode search: %v", err)
+	}
+	titleID := searchResp.Results[0].ID
+
+	// 2. Consecutive GET /api/titles/{id} requests in en-US -> ko-KR -> en-US.
+	// Note: use a second server without hanging image path for details (since details has no poster_path here).
+	getDetail := func(lang string) tmdb.TitleDetail {
+		req := newLocalRequest(http.MethodGet, "/api/titles/"+titleID+"?language="+lang, "")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/titles/%s?language=%s status = %d (body=%s)", titleID, lang, rec.Code, rec.Body.String())
+		}
+		var d tmdb.TitleDetail
+		if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+			t.Fatalf("decode detail (%s): %v", lang, err)
+		}
+		return d
+	}
+
+	dEn1 := getDetail("en-US")
+	if dEn1.Title != "Squid Game" || dEn1.Overview != "English overview" {
+		t.Fatalf("en-US detail mismatch: %+v", dEn1)
+	}
+	dKo := getDetail("ko-KR")
+	if dKo.Title != "오징어 게임" || dKo.Overview != "한국어 줄거리" {
+		t.Fatalf("ko-KR detail mismatch: %+v", dKo)
+	}
+	dEn2 := getDetail("en-US")
+	if dEn2.Title != "Squid Game" || dEn2.Overview != "English overview" {
+		t.Fatalf("en-US detail corrupted after ko-KR request: %+v", dEn2)
+	}
 }

@@ -60,6 +60,29 @@ func (p *PosterCache) Dir() string {
 	return p.dir
 }
 
+// LookupCached checks whether a w342 poster for (mediaType, tmdbID, posterPath)
+// is already cached on local disk without issuing any network request.
+func (p *PosterCache) LookupCached(mediaType string, tmdbID int64, posterPath string) (string, bool) {
+	if p == nil || p.dir == "" {
+		return "", false
+	}
+	if err := validateTMDBPosterPath(posterPath); err != nil {
+		return "", false
+	}
+	if (mediaType != "movie" && mediaType != "tv") || tmdbID <= 0 {
+		return "", false
+	}
+	prefix := deterministicPosterStem(mediaType, tmdbID, posterPath)
+	for _, ext := range []string{".jpg", ".webp", ".png"} {
+		candidate := prefix + ext
+		fullPath := filepath.Join(p.dir, candidate)
+		if info, err := os.Stat(fullPath); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
 // EnsureCached ensures the w342 poster for (mediaType, tmdbID, posterPath) is
 // cached locally on disk and returns its safe relative filename (not a full path).
 func (p *PosterCache) EnsureCached(ctx context.Context, mediaType string, tmdbID int64, posterPath string) (string, error) {
@@ -76,15 +99,11 @@ func (p *PosterCache) EnsureCached(ctx context.Context, mediaType string, tmdbID
 		return "", fmt.Errorf("%w: invalid tmdb id %d", ErrInvalidPosterPath, tmdbID)
 	}
 
-	prefix := deterministicPosterStem(mediaType, tmdbID, posterPath)
 	// Fast path: reuse already cached file if present for any allowed extension.
-	for _, ext := range []string{".jpg", ".webp", ".png"} {
-		candidate := prefix + ext
-		fullPath := filepath.Join(p.dir, candidate)
-		if info, err := os.Stat(fullPath); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			return candidate, nil
-		}
+	if existing, ok := p.LookupCached(mediaType, tmdbID, posterPath); ok {
+		return existing, nil
 	}
+	prefix := deterministicPosterStem(mediaType, tmdbID, posterPath)
 
 	if p.client == nil {
 		return "", ErrNotConfigured
