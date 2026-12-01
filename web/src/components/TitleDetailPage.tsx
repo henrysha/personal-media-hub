@@ -1,3 +1,4 @@
+import { useOffline } from '../offline/connection';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -520,6 +521,7 @@ function TrackingPanel({
 }
 
 export function TitleDetailPage({ titleId }: { titleId: string }) {
+  const offline = useOffline();
   const detailQuery = useQuery({
     queryKey: ['title-detail', titleId],
     queryFn: ({ signal }) => getTitleDetails(titleId, undefined, signal),
@@ -562,8 +564,8 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
     onError: (err) => setActionError(errorMessage(err, 'Update failed.')),
   });
 
-  const trackingPending = !libraryQuery.isSuccess || libraryQuery.isFetching || trackMutation.isPending;
-  const libraryError = libraryQuery.isError
+  const trackingPending = offline || !libraryQuery.isSuccess || libraryQuery.isFetching || trackMutation.isPending;
+  const libraryError = libraryQuery.isError && !libraryQuery.data
     ? errorMessage(libraryQuery.error, 'Failed to load library tracking.')
     : null;
 
@@ -598,7 +600,7 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
     trackMutation.mutate(() => batchHistory(profileId, { ...body, title_id: titleId }));
   }
 
-  if (detailQuery.isPending) {
+  if (detailQuery.isPending && !offline) {
     return (
       <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-sm text-slate-300">
         Loading title details...
@@ -606,7 +608,7 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
     );
   }
 
-  if (detailQuery.isError) {
+  if (!detailQuery.data) {
     return (
       <div className="space-y-4">
         <Link
@@ -621,7 +623,7 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
         >
           {detailQuery.error instanceof ApiError
             ? detailQuery.error.detail
-            : 'Failed to load title details.'}
+            : offline ? 'This title has not been cached for offline viewing.' : 'Failed to load title details.'}
         </div>
       </div>
     );

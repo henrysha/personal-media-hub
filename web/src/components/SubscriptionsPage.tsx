@@ -1,3 +1,4 @@
+import { OFFLINE_MESSAGE, useOffline } from '../offline/connection';
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -83,6 +84,7 @@ function SubscriptionFormModal({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const offline = useOffline();
   const isEdit = Boolean(initial);
   const [name, setName] = useState(initial?.name ?? '');
   const [billingInterval, setBillingInterval] = useState<
@@ -608,7 +610,8 @@ function SubscriptionFormModal({
             </button>
             <button
               type="submit"
-              disabled={saveMutation.isPending}
+              disabled={offline || saveMutation.isPending}
+              title={offline ? OFFLINE_MESSAGE : undefined}
               className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-60"
             >
               {saveMutation.isPending ? 'Saving...' : isEdit ? 'Save changes' : 'Create plan'}
@@ -621,6 +624,7 @@ function SubscriptionFormModal({
 }
 
 export function SubscriptionsPage() {
+  const offline = useOffline();
   const queryClient = useQueryClient();
   const activeProfileId = useActiveProfileId();
 
@@ -704,8 +708,10 @@ export function SubscriptionsPage() {
         <button
           type="button"
           data-testid="add-subscription-button"
+          disabled={offline}
+          title={offline ? OFFLINE_MESSAGE : undefined}
           onClick={() => setShowCreateModal(true)}
-          className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 transition hover:bg-sky-400"
+          className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 transition hover:bg-sky-400 disabled:opacity-60"
         >
           + Add subscription
         </button>
@@ -775,12 +781,15 @@ export function SubscriptionsPage() {
         </label>
       </div>
 
-      {subsQuery.isError && (
+      {offline && !subsQuery.data && (
+        <p className="text-sm text-slate-400">Subscriptions have not been cached. Open this view when Media Hub reconnects.</p>
+      )}
+      {!offline && subsQuery.isError && !subsQuery.data && (
         <ErrorAlert
           message={errorMessage(subsQuery.error, 'Failed to load subscriptions.')}
         />
       )}
-      {insightsQuery.isError && (
+      {!offline && insightsQuery.isError && !insightsQuery.data && (
         <ErrorAlert
           message={errorMessage(
             insightsQuery.error,
@@ -921,6 +930,8 @@ export function SubscriptionsPage() {
                     </p>
                     <button
                       type="button"
+                      disabled={offline}
+                      title={offline ? OFFLINE_MESSAGE : undefined}
                       onClick={() => setEditingSub(sub)}
                       className="mt-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:border-sky-400/50 hover:text-sky-200"
                     >
@@ -989,6 +1000,8 @@ export function SubscriptionsPage() {
                   </div>
                   <button
                     type="button"
+                    disabled={offline}
+                    title={offline ? OFFLINE_MESSAGE : undefined}
                     onClick={() => setEditingSub(sub)}
                     className="rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:text-white"
                   >

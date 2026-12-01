@@ -1,3 +1,4 @@
+import { OFFLINE_MESSAGE, useOffline } from '../offline/connection';
 import { useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createBackup, downloadArchive, listBackups, restoreArchive } from '../api/client';
@@ -8,6 +9,7 @@ const buttonClass =
   'rounded-lg bg-slate-700 px-3 py-2 text-sm font-medium text-white hover:bg-slate-600 disabled:opacity-50';
 
 export function BackupsPanel() {
+  const offline = useOffline();
   const client = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -35,7 +37,7 @@ export function BackupsPanel() {
     },
   });
   const fileTooLarge = file !== null && file.size > MAX_RESTORE_BYTES;
-  const busy = backup.isPending || download.isPending || restore.isPending;
+  const busy = offline || backup.isPending || download.isPending || restore.isPending;
 
   function submitRestore(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -47,7 +49,7 @@ export function BackupsPanel() {
       <h2 id="backups-title" className="text-xl font-semibold text-white">Backups and restore</h2>
 
       <div className="space-y-2">
-        <button type="button" className={buttonClass} disabled={busy} onClick={() => backup.mutate()}>
+        <button type="button" className={buttonClass} disabled={busy} title={offline ? OFFLINE_MESSAGE : undefined} onClick={() => backup.mutate()}>
           {backup.isPending ? 'Creating snapshot…' : 'Create backup snapshot'}
         </button>
         {backup.isSuccess && <p role="status" className="text-sm text-emerald-200">Snapshot created. {backup.data.filename}</p>}
@@ -69,7 +71,7 @@ export function BackupsPanel() {
       </div>
 
       <div className="space-y-2 border-t border-slate-800 pt-5">
-        <button type="button" className={buttonClass} disabled={busy} onClick={() => download.mutate()}>
+        <button type="button" className={buttonClass} disabled={busy} title={offline ? OFFLINE_MESSAGE : undefined} onClick={() => download.mutate()}>
           {download.isPending ? 'Preparing export…' : 'Download lossless JSON export'}
         </button>
         <p className="text-sm text-slate-300">Includes household data. Profile PINs and sessions are excluded.</p>
@@ -99,7 +101,7 @@ export function BackupsPanel() {
           <input type="checkbox" checked={confirmed} disabled={!file || fileTooLarge || restore.isPending} onChange={(event) => setConfirmed(event.target.checked)} />
           I confirm that this archive will replace the current household data.
         </label>
-        <button type="submit" className={buttonClass} disabled={!file || !confirmed || fileTooLarge || busy}>
+        <button type="submit" className={buttonClass} disabled={!file || !confirmed || fileTooLarge || busy} title={offline ? OFFLINE_MESSAGE : undefined}>
           {restore.isPending ? 'Restoring archive…' : 'Restore household data'}
         </button>
         {fileTooLarge && <ErrorAlert message="The restore archive exceeds 10 MiB." />}

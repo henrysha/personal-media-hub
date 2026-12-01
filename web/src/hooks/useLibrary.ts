@@ -1,18 +1,10 @@
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { fetchSession } from '../api/client';
+import { createContext, useContext } from 'react';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 
-/**
- * Returns the active viewer profile ID from the cached session.
- * Reuses the ['session'] query populated by the app shell.
- */
+export const ActiveProfileContext = createContext<string | null>(null);
+
 export function useActiveProfileId(): string | null {
-  const sessionQuery = useQuery({
-    queryKey: ['session'],
-    queryFn: ({ signal }) => fetchSession(signal),
-    staleTime: 60_000,
-    retry: false,
-  });
-  return sessionQuery.data?.active_profile_id ?? null;
+  return useContext(ActiveProfileContext);
 }
 
 /** Invalidates every query that depends on library/watch-history state. */

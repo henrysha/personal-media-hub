@@ -1,4 +1,4 @@
-.PHONY: help openapi openapi-check sqlc sqlc-check web-install web-build web-test web-dev go-dev build test clean
+.PHONY: help openapi openapi-check sqlc sqlc-check web-install web-build web-test web-dev go-dev build test test-e2e clean
 
 BINARY := bin/mediahub
 SQLC_VERSION := v1.29.0
@@ -15,6 +15,7 @@ help:
 	@echo "  make go-dev        Start Go API server on 127.0.0.1:8080 without requiring web/dist (-tags dev)"
 	@echo "  make build         Build web/dist and compile CGO_ENABLED=0 ./cmd/mediahub -> $(BINARY)"
 	@echo "  make test          Run OpenAPI freshness check, web build/tests, and go test -race ./..."
+	@echo "  make test-e2e      Build mediahub and run Playwright against the embedded PWA"
 	@echo "  make clean         Remove build artifacts"
 
 openapi:
@@ -55,6 +56,9 @@ build: web-build
 
 test: openapi-check web-build web-test
 	go test -race ./...
+
+test-e2e: build
+	cd web && npm run test:e2e
 
 clean:
 	rm -rf bin/ mediahub web/dist/
