@@ -352,6 +352,7 @@ export interface components {
             original_language: string;
             original_title: string;
             overview?: string;
+            poster_pending?: boolean;
             poster_url?: string;
             /** Format: int64 */
             release_year?: number;
@@ -413,6 +414,7 @@ export interface components {
             availability: components["schemas"]["AvailabilityOffer"][] | null;
             availability_refreshed_at?: string;
             episodes_fetched_at?: string;
+            episodes_stale: boolean;
             fetched_at: string;
             genres: string[] | null;
             hydration_status: string;
@@ -763,6 +765,8 @@ export interface operations {
                 language?: string;
                 /** @description Maximum number of results to return */
                 limit?: number;
+                /** @description When true, reads only local SQLite and poster cache without calling upstream TMDB */
+                local_only?: boolean;
             };
             header?: never;
             path?: never;

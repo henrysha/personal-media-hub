@@ -355,6 +355,9 @@
           "overview": {
             "type": "string"
           },
+          "poster_pending": {
+            "type": "boolean"
+          },
           "poster_url": {
             "type": "string"
           },
@@ -595,6 +598,9 @@
           "episodes_fetched_at": {
             "type": "string"
           },
+          "episodes_stale": {
+            "type": "boolean"
+          },
           "fetched_at": {
             "type": "string"
           },
@@ -691,6 +697,7 @@
           "overview",
           "genres",
           "fetched_at",
+          "episodes_stale",
           "hydration_status",
           "region",
           "aliases",
@@ -1164,6 +1171,16 @@
               "maximum": 50,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "description": "When true, reads only local SQLite and poster cache without calling upstream TMDB",
+            "explode": false,
+            "in": "query",
+            "name": "local_only",
+            "schema": {
+              "description": "When true, reads only local SQLite and poster cache without calling upstream TMDB",
+              "type": "boolean"
             }
           }
         ],

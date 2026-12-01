@@ -706,11 +706,31 @@ func TestCatalogTVRehydrationOnSeasonChangeAndPartialFailure(t *testing.T) {
 		t.Fatalf("expected 2 retained Season 1 episodes after partial failure, got %d", len(epsAfterFail))
 	}
 
-	// 3. Now Season 2 succeeds -> re-hydration stores all 3 episodes across Seasons 1 & 2
-	// and updates episodes_fetched_at atomically!
+	// 3. Verify failed status + backoff: within the 30s backoff window, repeated
+	// GetTitleDetails calls must NOT re-enqueue the failing job and must report
+	// hydration_status == "failed", episodes_stale == true, with cached episodes visible.
+	failedDetail, err := catalog.GetTitleDetails(ctx, detail1.ID, "US", "en-US")
+	if err != nil {
+		t.Fatalf("GetTitleDetails during backoff: %v", err)
+	}
+	if failedDetail.HydrationStatus != "failed" || !failedDetail.EpisodesStale {
+		t.Errorf("got hydration_status=%q episodes_stale=%v, want failed / true", failedDetail.HydrationStatus, failedDetail.EpisodesStale)
+	}
+	if len(failedDetail.Seasons) != 1 || len(failedDetail.Seasons[0].Episodes) != 2 {
+		t.Errorf("cached Season 1 episodes should stay visible on failed refresh, got %+v", failedDetail.Seasons)
+	}
+	select {
+	case <-hydrationDone:
+		t.Fatal("hydration was re-enqueued inside the failure backoff window")
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// 4. Advance clock past backoff window and let Season 2 succeed -> re-hydration
+	// stores all 3 episodes across Seasons 1 & 2 and updates episodes_fetched_at atomically!
+	now = now.Add(35 * time.Second)
 	season2Fail.Store(false)
 	if _, err := catalog.GetTitleDetails(ctx, detail1.ID, "US", "en-US"); err != nil {
-		t.Fatalf("GetTitleDetails retry: %v", err)
+		t.Fatalf("GetTitleDetails retry after backoff: %v", err)
 	}
 	select {
 	case err := <-hydrationDone:
@@ -727,6 +747,9 @@ func TestCatalogTVRehydrationOnSeasonChangeAndPartialFailure(t *testing.T) {
 	}
 	if len(hydrated2.Seasons) != 2 || len(hydrated2.Seasons[0].Episodes) != 2 || len(hydrated2.Seasons[1].Episodes) != 1 {
 		t.Fatalf("expected 2 seasons (2 + 1 episodes), got %+v", hydrated2.Seasons)
+	}
+	if hydrated2.HydrationStatus != "complete" || hydrated2.EpisodesStale {
+		t.Errorf("got hydration_status=%q episodes_stale=%v, want complete / false", hydrated2.HydrationStatus, hydrated2.EpisodesStale)
 	}
 	if hydrated2.EpisodesFetchedAt == nil || *hydrated2.EpisodesFetchedAt != now.Format(time.RFC3339) {
 		t.Errorf("episodes_fetched_at = %v, want %s", hydrated2.EpisodesFetchedAt, now.Format(time.RFC3339))

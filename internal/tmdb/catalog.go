@@ -162,6 +162,7 @@ type SearchHit struct {
 	ReleaseYear      *int64   `json:"release_year,omitempty"`
 	Overview         string   `json:"overview,omitempty"`
 	PosterURL        *string  `json:"poster_url,omitempty"`
+	PosterPending    bool     `json:"poster_pending,omitempty"`
 	MatchedAlias     string   `json:"matched_alias,omitempty"`
 	Source           string   `json:"source"`
 	VoteAverage      *float64 `json:"vote_average,omitempty"`
@@ -236,6 +237,7 @@ type TitleDetail struct {
 	PosterURL               *string             `json:"poster_url,omitempty"`
 	FetchedAt               string              `json:"fetched_at"`
 	EpisodesFetchedAt       *string             `json:"episodes_fetched_at,omitempty"`
+	EpisodesStale           bool                `json:"episodes_stale"`
 	HydrationStatus         string              `json:"hydration_status"`
 	Region                  string              `json:"region"`
 	MetadataRefreshedAt     *string             `json:"metadata_refreshed_at,omitempty"`
@@ -250,12 +252,14 @@ type TitleDetail struct {
 }
 
 // Search executes local FTS5/prefix search and merges with rate-limited TMDB
-// /3/search/multi results when configured and online. Falls back cleanly to
-// cached local results with stale/offline indicators when TMDB is unavailable.
-func (s *CatalogService) Search(ctx context.Context, query, region, language string, limit int) (*SearchResponse, error) {
+// /3/search/multi results when configured, online, and localOnly is false.
+// When localOnly is true, it skips upstream TMDB calls and reads only local
+// SQLite + local poster cache (used to pick up asynchronously prefetched posters).
+func (s *CatalogService) Search(ctx context.Context, query, region, language string, limit int, localOnly ...bool) (*SearchResponse, error) {
 	if s.db == nil {
 		return nil, errors.New("database is not initialized")
 	}
+	skipUpstream := len(localOnly) > 0 && localOnly[0]
 	region = s.resolveRegion(region)
 	language = s.resolveLanguage(language)
 	if limit <= 0 {
@@ -287,12 +291,19 @@ func (s *CatalogService) Search(ctx context.Context, query, region, language str
 		return nil, fmt.Errorf("local catalog search: %w", err)
 	}
 
+	if skipUpstream {
+		resp.Offline = !s.client.Configured()
+		resp.Source = "cache"
+		resp.Results = s.localResultsToHits(localHits, "cache")
+		return resp, nil
+	}
+
 	if !s.client.Configured() {
 		resp.Offline = true
 		resp.Source = "cache"
 		warn := "TMDB API is not configured; showing locally cached results only."
 		resp.Warning = &warn
-		resp.Results = localResultsToHits(localHits, "cache")
+		resp.Results = s.localResultsToHits(localHits, "cache")
 		return resp, nil
 	}
 
@@ -303,11 +314,11 @@ func (s *CatalogService) Search(ctx context.Context, query, region, language str
 		resp.Source = "cache"
 		warn := sanitizeTMDBError(tmdbErr)
 		resp.Warning = &warn
-		resp.Results = localResultsToHits(localHits, "cache")
+		resp.Results = s.localResultsToHits(localHits, "cache")
 		return resp, nil
 	}
 
-	// Upsert lightweight TMDB search hits + aliases + best-effort w342 poster cache.
+	// Upsert lightweight TMDB search hits + aliases + async w342 poster prefetch.
 	nowStr := s.now().UTC().Format(time.RFC3339)
 	merged := make([]SearchHit, 0, limit)
 	seenIDs := make(map[string]struct{}, limit)
@@ -316,7 +327,7 @@ func (s *CatalogService) Search(ctx context.Context, query, region, language str
 		if len(merged) >= limit {
 			break
 		}
-		stored, upsertErr := s.upsertLightweightSearchHit(ctx, item, language, nowStr)
+		stored, posterPending, upsertErr := s.upsertLightweightSearchHit(ctx, item, language, nowStr)
 		if upsertErr != nil {
 			continue
 		}
@@ -324,7 +335,9 @@ func (s *CatalogService) Search(ctx context.Context, query, region, language str
 			continue
 		}
 		seenIDs[stored.ID] = struct{}{}
-		merged = append(merged, mediaTitleToSearchHit(stored, item.DisplayTitle(), "tmdb"))
+		hit := mediaTitleToSearchHit(stored, item.DisplayTitle(), "tmdb")
+		hit.PosterPending = posterPending && hit.PosterURL == nil
+		merged = append(merged, hit)
 	}
 
 	// Append local cached hits that were not already in the TMDB page.
@@ -336,7 +349,11 @@ func (s *CatalogService) Search(ctx context.Context, query, region, language str
 			continue
 		}
 		seenIDs[lh.Title.ID] = struct{}{}
-		merged = append(merged, mediaTitleToSearchHit(lh.Title, lh.MatchedAlias, "cache"))
+		hit := mediaTitleToSearchHit(lh.Title, lh.MatchedAlias, "cache")
+		if hit.PosterURL == nil && s.posterPrefetcher != nil && s.posterPrefetcher.IsPending(lh.Title.ID) {
+			hit.PosterPending = true
+		}
+		merged = append(merged, hit)
 	}
 
 	resp.Results = merged
@@ -469,9 +486,14 @@ func (s *CatalogService) assembleTitleDetail(
 	now := s.now().UTC()
 	meta := parseTitleMetadata(title.MetadataJson)
 
+	epNeedsHydration := needsEpisodeHydration(title, meta, now)
+	hasEpisodesFetched := title.EpisodesFetchedAt.Valid && strings.TrimSpace(title.EpisodesFetchedAt.String) != ""
+
 	// Trigger async TV season hydration when never hydrated, stale past TTL,
 	// or upstream season/episode counts changed on metadata refresh.
-	if needsEpisodeHydration(title, meta, now) {
+	// Per-title failure backoff inside SeasonHydrator prevents repeated polls
+	// from re-triggering a failing job.
+	if epNeedsHydration {
 		if s.hydrator != nil && s.client.Configured() {
 			s.hydrator.Enqueue(title.ID, title.TmdbID.Int64, s.defaultLanguage)
 		}
@@ -548,13 +570,26 @@ func (s *CatalogService) assembleTitleDetail(
 	}
 
 	hydrationStatus := "not_applicable"
+	episodesStale := false
 	if title.Type == "tv" {
-		if s.hydrator != nil && s.hydrator.IsHydrating(title.ID) {
+		episodesStale = epNeedsHydration
+		isHydrating := s.hydrator != nil && s.hydrator.IsHydrating(title.ID)
+		hasFailed, _ := false, false
+		if s.hydrator != nil {
+			hasFailed, _ = s.hydrator.FailureState(title.ID)
+		}
+
+		switch {
+		case isHydrating:
 			hydrationStatus = "hydrating"
-		} else if title.EpisodesFetchedAt.Valid && title.EpisodesFetchedAt.String != "" {
-			hydrationStatus = "complete"
-		} else {
+		case hasFailed && epNeedsHydration:
+			hydrationStatus = "failed"
+		case epNeedsHydration && hasEpisodesFetched:
+			hydrationStatus = "stale"
+		case epNeedsHydration && !hasEpisodesFetched:
 			hydrationStatus = "pending"
+		default:
+			hydrationStatus = "complete"
 		}
 	}
 
@@ -593,6 +628,7 @@ func (s *CatalogService) assembleTitleDetail(
 		Tagline:          displayTagline,
 		Genres:           displayGenres,
 		FetchedAt:        title.FetchedAt,
+		EpisodesStale:    episodesStale,
 		HydrationStatus:  hydrationStatus,
 		Region:           region,
 		Aliases:          aliases,
@@ -652,14 +688,14 @@ func (s *CatalogService) assembleTitleDetail(
 	return detail, nil
 }
 
-func (s *CatalogService) upsertLightweightSearchHit(ctx context.Context, item SearchMultiResult, language, nowStr string) (sqlc.MediaTitle, error) {
+func (s *CatalogService) upsertLightweightSearchHit(ctx context.Context, item SearchMultiResult, language, nowStr string) (sqlc.MediaTitle, bool, error) {
 	displayTitle := strings.TrimSpace(item.DisplayTitle())
 	originalTitle := strings.TrimSpace(item.DisplayOriginalTitle())
 	if displayTitle == "" {
 		displayTitle = originalTitle
 	}
 	if displayTitle == "" {
-		return sqlc.MediaTitle{}, errors.New("empty title")
+		return sqlc.MediaTitle{}, false, errors.New("empty title")
 	}
 
 	// Non-blocking disk-only check so GET /api/search never stalls on slow image hosts.
@@ -769,12 +805,14 @@ func (s *CatalogService) upsertLightweightSearchHit(ctx context.Context, item Se
 		}
 		return nil
 	})
+	posterPending := false
 	if err == nil && cachedPoster == "" && item.PosterPath != "" && (!stored.PosterLocalPath.Valid || stored.PosterLocalPath.String == "") {
 		if s.posterPrefetcher != nil {
-			s.posterPrefetcher.Enqueue(stored.ID, item.MediaType, item.ID, item.PosterPath)
+			enqueued := s.posterPrefetcher.Enqueue(stored.ID, item.MediaType, item.ID, item.PosterPath)
+			posterPending = enqueued || s.posterPrefetcher.IsPending(stored.ID)
 		}
 	}
-	return stored, err
+	return stored, posterPending, err
 }
 
 func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingID, mediaType string, tmdbID int64, region, language string) (sqlc.MediaTitle, error) {
@@ -1285,10 +1323,14 @@ func upsertAliasIfValid(ctx context.Context, q *sqlc.Queries, titleID, alias, la
 	return err
 }
 
-func localResultsToHits(local []db.SearchResult, source string) []SearchHit {
+func (s *CatalogService) localResultsToHits(local []db.SearchResult, source string) []SearchHit {
 	out := make([]SearchHit, 0, len(local))
 	for _, r := range local {
-		out = append(out, mediaTitleToSearchHit(r.Title, r.MatchedAlias, source))
+		hit := mediaTitleToSearchHit(r.Title, r.MatchedAlias, source)
+		if hit.PosterURL == nil && s.posterPrefetcher != nil && s.posterPrefetcher.IsPending(r.Title.ID) {
+			hit.PosterPending = true
+		}
+		out = append(out, hit)
 	}
 	return out
 }

@@ -58,14 +58,16 @@ function formatSeriesStatus(status?: string): string | null {
 function HydrationBadge({
   status,
   episodesFetchedAt,
+  episodesStale,
 }: {
   status: string;
   episodesFetchedAt?: string;
+  episodesStale?: boolean;
 }) {
   if (status === 'not_applicable') {
     return null;
   }
-  if (status === 'complete') {
+  if (status === 'complete' && !episodesStale) {
     return (
       <span
         data-testid="hydration-status"
@@ -83,6 +85,28 @@ function HydrationBadge({
         className="inline-flex items-center rounded-full border border-sky-500/40 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-300"
       >
         Hydrating seasons &amp; episodes...
+      </span>
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <span
+        data-testid="hydration-status"
+        className="inline-flex items-center rounded-full border border-rose-500/40 bg-rose-500/10 px-3 py-1 text-xs font-medium text-rose-200"
+      >
+        Episode refresh failed
+        {episodesFetchedAt ? ' (showing cached episodes)' : ''}
+      </span>
+    );
+  }
+  if (status === 'stale' || episodesStale) {
+    return (
+      <span
+        data-testid="hydration-status"
+        className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-300"
+      >
+        Episodes may be outdated
+        {episodesFetchedAt ? ` (cached ${episodesFetchedAt.slice(0, 10)})` : ''}
       </span>
     );
   }
@@ -261,8 +285,21 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
     queryKey: ['title-detail', titleId],
     queryFn: ({ signal }) => getTitleDetails(titleId, undefined, signal),
     retry: false,
-    refetchInterval: (query) =>
-      query.state.data?.hydration_status === 'hydrating' ? 2000 : false,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!data) {
+        return false;
+      }
+      // Poll only while actively hydrating (or pending while online); stop immediately
+      // once complete, stale, failed, or offline.
+      if (
+        data.hydration_status === 'hydrating' ||
+        (data.hydration_status === 'pending' && !data.offline)
+      ) {
+        return 2000;
+      }
+      return false;
+    },
   });
 
   if (detailQuery.isPending) {
@@ -313,6 +350,7 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
         <HydrationBadge
           status={title.hydration_status}
           episodesFetchedAt={title.episodes_fetched_at}
+          episodesStale={title.episodes_stale}
         />
       </div>
 

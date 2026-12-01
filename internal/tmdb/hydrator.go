@@ -16,14 +16,22 @@ import (
 )
 
 const (
-	defaultHydratorWorkers   = 2
-	defaultHydratorQueueSize = 128
+	defaultHydratorWorkers      = 2
+	defaultHydratorQueueSize    = 128
+	defaultHydrationRetryBackoff = 30 * time.Second
+	maxHydrationRetryBackoff    = 10 * time.Minute
 )
 
 type hydrationJob struct {
 	titleID  string
 	tmdbID   int64
 	language string
+}
+
+type hydrationFailureState struct {
+	consecutiveFailures int
+	lastFailedAt        time.Time
+	nextRetryAt         time.Time
 }
 
 // SeasonHydratorOptions configures the background TV season/episode hydrator.
@@ -33,6 +41,7 @@ type SeasonHydratorOptions struct {
 	DefaultLanguage string
 	Workers         int
 	QueueSize       int
+	RetryBackoff    time.Duration
 	Logger          *slog.Logger
 	Now             func() time.Time
 	// OnComplete is an optional test hook invoked after each job finishes (with any error).
@@ -47,6 +56,7 @@ type SeasonHydrator struct {
 	client          *Client
 	defaultLanguage string
 	workers         int
+	retryBackoff    time.Duration
 	logger          *slog.Logger
 	now             func() time.Time
 	onComplete      func(titleID string, err error)
@@ -54,7 +64,8 @@ type SeasonHydrator struct {
 	queue chan hydrationJob
 
 	mu       sync.Mutex
-	active   map[string]struct{} // queued or currently executing titleIDs
+	active   map[string]struct{}              // queued or currently executing titleIDs
+	failures map[string]hydrationFailureState // per-title failure & retry backoff state
 	started  bool
 	stopped  bool
 	cancel   context.CancelFunc
@@ -71,6 +82,10 @@ func NewSeasonHydrator(opts SeasonHydratorOptions) *SeasonHydrator {
 	queueSize := opts.QueueSize
 	if queueSize <= 0 {
 		queueSize = defaultHydratorQueueSize
+	}
+	retryBackoff := opts.RetryBackoff
+	if retryBackoff <= 0 {
+		retryBackoff = defaultHydrationRetryBackoff
 	}
 	lang := strings.TrimSpace(opts.DefaultLanguage)
 	if lang == "" {
@@ -90,11 +105,13 @@ func NewSeasonHydrator(opts SeasonHydratorOptions) *SeasonHydrator {
 		client:          opts.Client,
 		defaultLanguage: lang,
 		workers:         workers,
+		retryBackoff:    retryBackoff,
 		logger:          logger,
 		now:             nowFn,
 		onComplete:      opts.OnComplete,
 		queue:           make(chan hydrationJob, queueSize),
 		active:          make(map[string]struct{}),
+		failures:        make(map[string]hydrationFailureState),
 	}
 }
 
@@ -144,7 +161,8 @@ func (h *SeasonHydrator) Stop() {
 }
 
 // Enqueue queues a TV title for asynchronous season/episode hydration.
-// Deduplicates by titleID and never blocks if the queue is full or stopped.
+// Deduplicates by titleID, respects per-title failure backoff, and never blocks
+// if the queue is full or stopped.
 func (h *SeasonHydrator) Enqueue(titleID string, tmdbID int64, language string) bool {
 	if h == nil || titleID == "" || tmdbID <= 0 || h.db == nil || !h.client.Configured() {
 		return false
@@ -159,6 +177,10 @@ func (h *SeasonHydrator) Enqueue(titleID string, tmdbID int64, language string) 
 		return false
 	}
 	if _, exists := h.active[titleID]; exists {
+		h.mu.Unlock()
+		return false
+	}
+	if failState, failed := h.failures[titleID]; failed && h.now().Before(failState.nextRetryAt) {
 		h.mu.Unlock()
 		return false
 	}
@@ -185,6 +207,35 @@ func (h *SeasonHydrator) IsHydrating(titleID string) bool {
 	return ok
 }
 
+// FailureState reports whether the most recent hydration attempt for titleID
+// failed and whether it is currently within its retry backoff window.
+func (h *SeasonHydrator) FailureState(titleID string) (failed bool, inBackoff bool) {
+	if h == nil || titleID == "" {
+		return false, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	state, ok := h.failures[titleID]
+	if !ok {
+		return false, false
+	}
+	return true, h.now().Before(state.nextRetryAt)
+}
+
+func (h *SeasonHydrator) backoffDuration(failures int) time.Duration {
+	if failures <= 1 {
+		return h.retryBackoff
+	}
+	d := h.retryBackoff
+	for i := 1; i < failures && d < maxHydrationRetryBackoff; i++ {
+		d *= 2
+		if d > maxHydrationRetryBackoff {
+			return maxHydrationRetryBackoff
+		}
+	}
+	return d
+}
+
 func (h *SeasonHydrator) workerLoop(ctx context.Context) {
 	defer h.wg.Done()
 	for {
@@ -195,6 +246,18 @@ func (h *SeasonHydrator) workerLoop(ctx context.Context) {
 			err := h.HydrateNow(ctx, job.titleID, job.tmdbID, job.language)
 			h.mu.Lock()
 			delete(h.active, job.titleID)
+			if err == nil {
+				delete(h.failures, job.titleID)
+			} else if !errors.Is(err, context.Canceled) {
+				now := h.now()
+				prev := h.failures[job.titleID]
+				count := prev.consecutiveFailures + 1
+				h.failures[job.titleID] = hydrationFailureState{
+					consecutiveFailures: count,
+					lastFailedAt:        now,
+					nextRetryAt:         now.Add(h.backoffDuration(count)),
+				}
+			}
 			h.mu.Unlock()
 
 			if err != nil && !errors.Is(err, context.Canceled) {

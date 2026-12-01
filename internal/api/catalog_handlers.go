@@ -11,10 +11,11 @@ import (
 )
 
 type SearchInput struct {
-	Query    string `query:"q" doc:"Search query in English, Korean, original, or localized script"`
-	Region   string `query:"region" maxLength:"8" doc:"Optional ISO 3166-1 region override (defaults to DEFAULT_REGION)"`
-	Language string `query:"language" maxLength:"16" doc:"Optional BCP 47 language override (defaults to DEFAULT_LANGUAGE)"`
-	Limit    int    `query:"limit" minimum:"1" maximum:"50" default:"20" doc:"Maximum number of results to return"`
+	Query     string `query:"q" doc:"Search query in English, Korean, original, or localized script"`
+	Region    string `query:"region" maxLength:"8" doc:"Optional ISO 3166-1 region override (defaults to DEFAULT_REGION)"`
+	Language  string `query:"language" maxLength:"16" doc:"Optional BCP 47 language override (defaults to DEFAULT_LANGUAGE)"`
+	Limit     int    `query:"limit" minimum:"1" maximum:"50" default:"20" doc:"Maximum number of results to return"`
+	LocalOnly bool   `query:"local_only" doc:"When true, reads only local SQLite and poster cache without calling upstream TMDB"`
 }
 
 type SearchOutput struct {
@@ -72,7 +73,7 @@ func (s *Server) handleSearchCatalog(ctx context.Context, input *SearchInput) (*
 		return nil, huma.Error500InternalServerError("catalog service is not initialized")
 	}
 
-	resp, err := s.catalog.Search(ctx, input.Query, input.Region, input.Language, input.Limit)
+	resp, err := s.catalog.Search(ctx, input.Query, input.Region, input.Language, input.Limit, input.LocalOnly)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("catalog search failed")
 	}

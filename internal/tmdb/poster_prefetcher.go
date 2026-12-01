@@ -157,6 +157,17 @@ func (p *PosterPrefetcher) Enqueue(titleID, mediaType string, tmdbID int64, post
 	}
 }
 
+// IsPending reports whether a poster prefetch job is currently queued or in-flight for titleID.
+func (p *PosterPrefetcher) IsPending(titleID string) bool {
+	if p == nil || titleID == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.active[titleID]
+	return ok
+}
+
 func (p *PosterPrefetcher) workerLoop(ctx context.Context) {
 	defer p.wg.Done()
 	for {

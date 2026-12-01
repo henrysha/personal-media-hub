@@ -248,4 +248,176 @@ describe('Discover search and Title Details UI', () => {
       screen.getByText(/Streaming availability data is provided by TMDB via JustWatch/i),
     ).toBeInTheDocument();
   });
+
+  it('refreshes pending local posters on Discover without replaying upstream search', async () => {
+    let upstreamSearchCalls = 0;
+    let localOnlyCalls = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/health') {
+        return jsonResponse({ status: 'ok' });
+      }
+      if (url === '/api/auth/session') {
+        return jsonResponse(activeSession);
+      }
+      if (url === '/api/profiles') {
+        return jsonResponse({ profiles: sampleProfiles });
+      }
+      if (url.startsWith('/api/search?')) {
+        const isLocalOnly = url.includes('local_only=true');
+        if (isLocalOnly) {
+          localOnlyCalls += 1;
+          return jsonResponse({
+            query: 'Squid Game',
+            region: 'US',
+            language: 'en-US',
+            source: 'cache',
+            offline: false,
+            stale: false,
+            results: [
+              {
+                id: 'title-squid',
+                type: 'tv',
+                tmdb_id: 93405,
+                title: 'Squid Game',
+                original_title: '오징어 게임',
+                original_language: 'ko',
+                release_year: 2021,
+                poster_url: '/api/posters/tmdb_tv_93405_abcdef0123456789.jpg',
+                poster_pending: false,
+                source: 'cache',
+              },
+            ],
+            attribution: {
+              tmdb_notice: 'TMDB notice',
+              justwatch_notice: 'JustWatch notice',
+            },
+          });
+        }
+
+        upstreamSearchCalls += 1;
+        return jsonResponse({
+          query: 'Squid Game',
+          region: 'US',
+          language: 'en-US',
+          source: 'tmdb',
+          offline: false,
+          stale: false,
+          results: [
+            {
+              id: 'title-squid',
+              type: 'tv',
+              tmdb_id: 93405,
+              title: 'Squid Game',
+              original_title: '오징어 게임',
+              original_language: 'ko',
+              release_year: 2021,
+              poster_pending: true,
+              source: 'tmdb',
+            },
+          ],
+          attribution: {
+            tmdb_notice: 'TMDB notice',
+            justwatch_notice: 'JustWatch notice',
+          },
+        });
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderApp('/discover');
+
+    const input = await screen.findByLabelText('Search movies and TV series');
+    fireEvent.change(input, { target: { value: 'Squid Game' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+    // Initially renders title without poster while prefetch is pending.
+    expect(await screen.findByText('Squid Game')).toBeInTheDocument();
+
+    // Local-only refresh picks up the newly cached poster in place.
+    const img = await screen.findByRole(
+      'img',
+      { name: 'Squid Game poster' },
+      { timeout: 3000 },
+    );
+    expect(img).toHaveAttribute(
+      'src',
+      '/api/posters/tmdb_tv_93405_abcdef0123456789.jpg',
+    );
+    expect(upstreamSearchCalls).toBe(1);
+    expect(localOnlyCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('shows failed episode refresh indicator while keeping cached episodes visible', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/health') {
+        return jsonResponse({ status: 'ok' });
+      }
+      if (url === '/api/auth/session') {
+        return jsonResponse(activeSession);
+      }
+      if (url === '/api/profiles') {
+        return jsonResponse({ profiles: sampleProfiles });
+      }
+      if (url === '/api/titles/title-squid') {
+        return jsonResponse({
+          id: 'title-squid',
+          type: 'tv',
+          tmdb_id: 93405,
+          title: 'Squid Game',
+          original_title: '오징어 게임',
+          original_language: 'ko',
+          release_year: 2021,
+          series_status: 'returning',
+          season_count: 2,
+          overview: 'Survival game.',
+          genres: ['Drama'],
+          fetched_at: '2026-12-01T12:00:00Z',
+          episodes_fetched_at: '2026-11-01T12:00:00Z',
+          episodes_stale: true,
+          hydration_status: 'failed',
+          region: 'US',
+          aliases: [],
+          seasons: [
+            {
+              season_number: 1,
+              episode_count: 1,
+              episodes: [
+                {
+                  id: 'ep-1',
+                  season_number: 1,
+                  episode_number: 1,
+                  name: 'Red Light, Green Light',
+                  air_date: '2021-09-17',
+                  runtime_minutes: 60,
+                },
+              ],
+            },
+          ],
+          availability: [],
+          offline: false,
+          stale: false,
+          attribution: {
+            tmdb_notice: 'TMDB notice',
+            justwatch_notice: 'JustWatch notice',
+          },
+        });
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderApp('/titles/title-squid');
+
+    expect(
+      await screen.findByRole('heading', { name: 'Squid Game' }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByTestId('hydration-status')[0]).toHaveTextContent(
+      /Episode refresh failed \(showing cached episodes\)/i,
+    );
+    expect(screen.getByText('Red Light, Green Light')).toBeInTheDocument();
+  });
 });

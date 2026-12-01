@@ -203,6 +203,7 @@ export async function searchCatalog(
     region?: string;
     language?: string;
     limit?: number;
+    localOnly?: boolean;
   },
   signal?: AbortSignal,
 ): Promise<SearchResponse> {
@@ -216,6 +217,9 @@ export async function searchCatalog(
   }
   if (params.limit) {
     qs.set('limit', String(params.limit));
+  }
+  if (params.localOnly) {
+    qs.set('local_only', 'true');
   }
   return apiRequest<SearchResponse>(`/api/search?${qs.toString()}`, {
     method: 'GET',

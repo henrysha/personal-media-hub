@@ -1,7 +1,15 @@
-import { useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { ApiError, searchCatalog, type SearchHit } from '../api/client';
+import {
+  ApiError,
+  searchCatalog,
+  type SearchHit,
+  type SearchResponse,
+} from '../api/client';
+
+const MAX_POSTER_REFRESH_POLLS = 5;
+const POSTER_REFRESH_INTERVAL_MS = 600;
 
 function PosterThumb({ hit }: { hit: SearchHit }) {
   if (hit.poster_url) {
@@ -19,12 +27,13 @@ function PosterThumb({ hit }: { hit: SearchHit }) {
       aria-hidden="true"
       className="flex h-36 w-24 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/90 px-2 text-center text-xs font-medium text-slate-500"
     >
-      No poster
+      {hit.poster_pending ? 'Caching poster...' : 'No poster'}
     </div>
   );
 }
 
 export function DiscoverPage() {
+  const queryClient = useQueryClient();
   const [inputValue, setInputValue] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
 
@@ -37,13 +46,96 @@ export function DiscoverPage() {
     retry: false,
   });
 
+  const data = searchQuery.data;
+  const results = data?.results ?? [];
+  const hasPendingPosters = results.some(
+    (hit) => Boolean(hit.poster_pending) && !hit.poster_url,
+  );
+
+  // Bounded local-only refresh to pick up asynchronously prefetched local posters
+  // without ever replaying upstream TMDB searches.
+  useEffect(() => {
+    if (!trimmedQuery || !hasPendingPosters) {
+      return;
+    }
+
+    let cancelled = false;
+    let attempts = 0;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    let activeController: AbortController | null = null;
+
+    async function pollLocalPosters() {
+      if (cancelled || attempts >= MAX_POSTER_REFRESH_POLLS) {
+        return;
+      }
+      attempts += 1;
+      activeController = new AbortController();
+
+      try {
+        const localResp = await searchCatalog(
+          { q: trimmedQuery, localOnly: true },
+          activeController.signal,
+        );
+        if (cancelled) {
+          return;
+        }
+
+        const localById = new Map<string, SearchHit>();
+        for (const item of localResp.results ?? []) {
+          localById.set(item.id, item);
+        }
+
+        let stillPending = false;
+        queryClient.setQueryData<SearchResponse>(
+          ['catalog-search', trimmedQuery],
+          (prev) => {
+            if (!prev) {
+              return prev;
+            }
+            const nextResults = (prev.results ?? []).map((hit) => {
+              const updated = localById.get(hit.id);
+              if (!updated) {
+                return hit;
+              }
+              const nextPosterURL = updated.poster_url ?? hit.poster_url;
+              const nextPending =
+                !nextPosterURL && Boolean(updated.poster_pending);
+              if (nextPending) {
+                stillPending = true;
+              }
+              return {
+                ...hit,
+                poster_url: nextPosterURL,
+                poster_pending: nextPending,
+              };
+            });
+            return { ...prev, results: nextResults };
+          },
+        );
+
+        if (stillPending && attempts < MAX_POSTER_REFRESH_POLLS && !cancelled) {
+          timerId = setTimeout(() => void pollLocalPosters(), POSTER_REFRESH_INTERVAL_MS);
+        }
+      } catch {
+        // Stop polling on abort or local error.
+      }
+    }
+
+    timerId = setTimeout(() => void pollLocalPosters(), POSTER_REFRESH_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
+      }
+      activeController?.abort();
+    };
+  }, [trimmedQuery, hasPendingPosters, queryClient]);
+
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setSubmittedQuery(inputValue.trim());
   }
-
-  const data = searchQuery.data;
-  const results = data?.results ?? [];
 
   return (
     <div className="space-y-6">

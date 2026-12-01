@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -310,5 +312,228 @@ func TestCatalogAPI_ConsecutiveMultiLanguageDetailsAndFastSearchOnHangingImageHo
 	dEn2 := getDetail("en-US")
 	if dEn2.Title != "Squid Game" || dEn2.Overview != "English overview" {
 		t.Fatalf("en-US detail corrupted after ko-KR request: %+v", dEn2)
+	}
+}
+
+func TestCatalogAPI_FailedEpisodeRefreshBackoffAndLocalOnlyPosterRefresh(t *testing.T) {
+	posterBytes := makeAPITestJPEG(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	var searchCalls atomic.Int32
+	var season2Added atomic.Bool
+	var season2Fail atomic.Bool
+	var season2Calls atomic.Int32
+
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/w342/squid.jpg" {
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(posterBytes)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/search/multi":
+			searchCalls.Add(1)
+			_, _ = w.Write([]byte(`{
+				"page": 1,
+				"results": [
+					{"id": 93405, "media_type": "tv", "name": "Squid Game", "original_name": "오징어 게임", "original_language": "ko", "first_air_date": "2021-09-17", "poster_path": "/squid.jpg"}
+				]
+			}`))
+		case "/3/tv/93405":
+			if !season2Added.Load() {
+				_, _ = w.Write([]byte(`{
+					"id": 93405,
+					"name": "Squid Game",
+					"original_name": "오징어 게임",
+					"original_language": "ko",
+					"status": "Returning Series",
+					"number_of_seasons": 1,
+					"number_of_episodes": 1,
+					"first_air_date": "2021-09-17",
+					"seasons": [{"id": 101, "season_number": 1, "name": "Season 1", "episode_count": 1}]
+				}`))
+			} else {
+				_, _ = w.Write([]byte(`{
+					"id": 93405,
+					"name": "Squid Game",
+					"original_name": "오징어 게임",
+					"original_language": "ko",
+					"status": "Returning Series",
+					"number_of_seasons": 2,
+					"number_of_episodes": 2,
+					"first_air_date": "2021-09-17",
+					"seasons": [
+						{"id": 101, "season_number": 1, "name": "Season 1", "episode_count": 1},
+						{"id": 102, "season_number": 2, "name": "Season 2", "episode_count": 1}
+					]
+				}`))
+			}
+		case "/3/tv/93405/season/1":
+			_, _ = w.Write([]byte(`{
+				"id": 101,
+				"season_number": 1,
+				"episodes": [{"id": 1001, "season_number": 1, "episode_number": 1, "name": "Red Light, Green Light", "air_date": "2021-09-17", "runtime": 60}]
+			}`))
+		case "/3/tv/93405/season/2":
+			season2Calls.Add(1)
+			if season2Fail.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"id": 102,
+				"season_number": 2,
+				"episodes": [{"id": 2001, "season_number": 2, "episode_number": 1, "name": "Bread and Lottery", "air_date": "2024-12-26", "runtime": 65}]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	client := tmdb.NewClient(tmdb.ClientOptions{
+		ReadToken:    "tok",
+		BaseURL:      tmdbSrv.URL,
+		ImageBaseURL: tmdbSrv.URL,
+		Now:          func() time.Time { return now },
+	})
+
+	hydrationDone := make(chan error, 4)
+	posterDone := make(chan struct{}, 2)
+
+	var hydrator *tmdb.SeasonHydrator
+	var prefetcher *tmdb.PosterPrefetcher
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.TMDBClient = client
+		opts.Now = func() time.Time { return now }
+		cache := tmdb.NewPosterCache(opts.PosterCacheDir, client, tmdb.DefaultMaxPosterBytes)
+		opts.PosterCache = cache
+		prefetcher = tmdb.NewPosterPrefetcher(tmdb.PosterPrefetcherOptions{
+			DB:      opts.DB,
+			Cache:   cache,
+			Workers: 1,
+			OnComplete: func(_, _ string, err error) {
+				if err == nil {
+					posterDone <- struct{}{}
+				}
+			},
+		})
+		prefetcher.Start(context.Background())
+		opts.PosterPrefetcher = prefetcher
+
+		hydrator = tmdb.NewSeasonHydrator(tmdb.SeasonHydratorOptions{
+			DB:           opts.DB,
+			Client:       client,
+			Workers:      1,
+			RetryBackoff: 30 * time.Second,
+			Now:          func() time.Time { return now },
+			OnComplete: func(_ string, err error) {
+				hydrationDone <- err
+			},
+		})
+		hydrator.Start(context.Background())
+		opts.SeasonHydrator = hydrator
+	})
+	t.Cleanup(func() {
+		prefetcher.Stop()
+		hydrator.Stop()
+	})
+
+	cookie, _ := loginTestSession(t, srv, password)
+
+	// 1. Initial search hits TMDB once and enqueues background poster prefetch.
+	searchReq := newLocalRequest(http.MethodGet, "/api/search?q="+url.QueryEscape("Squid Game"), "")
+	searchReq.AddCookie(cookie)
+	searchRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(searchRec, searchReq)
+	if searchRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/search status = %d", searchRec.Code)
+	}
+	var searchResp tmdb.SearchResponse
+	_ = json.Unmarshal(searchRec.Body.Bytes(), &searchResp)
+	titleID := searchResp.Results[0].ID
+
+	// Wait for background poster prefetch, then call local_only=true and confirm
+	// local poster_url is returned WITHOUT calling upstream /3/search/multi again.
+	select {
+	case <-posterDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for poster prefetch")
+	}
+
+	localReq := newLocalRequest(http.MethodGet, "/api/search?q="+url.QueryEscape("Squid Game")+"&local_only=true", "")
+	localReq.AddCookie(cookie)
+	localRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(localRec, localReq)
+	if localRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/search?local_only=true status = %d", localRec.Code)
+	}
+	var localResp tmdb.SearchResponse
+	_ = json.Unmarshal(localRec.Body.Bytes(), &localResp)
+	if len(localResp.Results) != 1 || localResp.Results[0].PosterURL == nil || !strings.HasPrefix(*localResp.Results[0].PosterURL, "/api/posters/") {
+		t.Fatalf("expected cached local poster_url from local_only search, got %+v", localResp.Results)
+	}
+	if searchCalls.Load() != 1 {
+		t.Errorf("upstream /3/search/multi calls = %d, want 1 (local_only must not replay upstream)", searchCalls.Load())
+	}
+
+	getTitle := func() tmdb.TitleDetail {
+		req := newLocalRequest(http.MethodGet, "/api/titles/"+titleID, "")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/titles/%s status = %d", titleID, rec.Code)
+		}
+		var d tmdb.TitleDetail
+		_ = json.Unmarshal(rec.Body.Bytes(), &d)
+		return d
+	}
+
+	// 2. Initial hydration succeeds for Season 1.
+	_ = getTitle()
+	if err := <-hydrationDone; err != nil {
+		t.Fatalf("initial hydration failed: %v", err)
+	}
+
+	// 3. Advance 25h and add Season 2 with 500 failure.
+	now = now.Add(25 * time.Hour)
+	season2Added.Store(true)
+	season2Fail.Store(true)
+
+	_ = getTitle()
+	if err := <-hydrationDone; err == nil {
+		t.Fatal("expected season 2 hydration failure")
+	}
+	if season2Calls.Load() != 1 {
+		t.Fatalf("season2Calls = %d, want 1", season2Calls.Load())
+	}
+
+	// Successive polls within 30s backoff must NOT re-enqueue, must show status="failed",
+	// episodes_stale=true, and keep cached Season 1 episodes visible.
+	for i := 0; i < 3; i++ {
+		d := getTitle()
+		if d.HydrationStatus != "failed" || !d.EpisodesStale {
+			t.Fatalf("poll %d: hydration_status=%q episodes_stale=%v, want failed / true", i+1, d.HydrationStatus, d.EpisodesStale)
+		}
+		if len(d.Seasons) != 1 || len(d.Seasons[0].Episodes) != 1 {
+			t.Fatalf("poll %d: cached Season 1 episodes missing: %+v", i+1, d.Seasons)
+		}
+	}
+	if season2Calls.Load() != 1 {
+		t.Errorf("season2Calls during backoff = %d, want 1 (backoff must gate retries)", season2Calls.Load())
+	}
+
+	// 4. Advance past 30s backoff and allow Season 2 to succeed -> next poll retries & completes.
+	now = now.Add(35 * time.Second)
+	season2Fail.Store(false)
+	_ = getTitle()
+	if err := <-hydrationDone; err != nil {
+		t.Fatalf("post-backoff retry failed: %v", err)
+	}
+	finalDetail := getTitle()
+	if finalDetail.HydrationStatus != "complete" || finalDetail.EpisodesStale || len(finalDetail.Seasons) != 2 {
+		t.Fatalf("unexpected final detail after recovery: status=%q stale=%v seasons=%d", finalDetail.HydrationStatus, finalDetail.EpisodesStale, len(finalDetail.Seasons))
 	}
 }
