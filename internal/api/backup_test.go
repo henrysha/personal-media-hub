@@ -5,14 +5,18 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/henrysha/personal-media-hub/internal/backup"
+	"github.com/henrysha/personal-media-hub/internal/tmdb"
 )
 
 func TestBackupExportRestoreRoundTrip(t *testing.T) {
@@ -129,8 +133,8 @@ func seedArchiveData(t *testing.T, h *libHarness, profile string) {
 			{`INSERT INTO subscription_entitlements VALUES ('s','netflix','standard',1.5)`, nil},
 			{`INSERT INTO import_jobs (id,profile_id,format,source_sha256,date_order,status,created_at,completed_at) VALUES ('j',?,'netflix_csv_gdpr','fixture','YMD','completed',?,?)`, []any{profile, stamp, stamp}},
 			{`INSERT INTO import_records (id,import_job_id,target_profile_id,source_key,payload_sha256,match_status,matched_title_id,matched_episode_id,created_at,resolved_at) VALUES ('r','j',?,'source','sha','matched',?,?,?,?)`, []any{profile, title, episode, stamp, stamp}},
-			{`INSERT INTO watch_events (id,profile_id,title_id,episode_id,provider_id,source,watched_date,watched_at,created_at,voided_at,import_record_id) VALUES ('b',?,?,?,'netflix','import','2026-03-03',?,?,?,'r')`, []any{profile, title, episode, stamp, stamp, stamp}},
-			{`INSERT INTO watch_events (id,profile_id,title_id,source,watched_date,created_at,superseded_by_id) VALUES ('a',?,?,'manual','2026-03-02',?,'b')`, []any{profile, title, stamp}},
+			{`INSERT INTO watch_events (id,profile_id,title_id,episode_id,provider_id,source,watched_date,watched_at,created_at,voided_at) VALUES ('b',?,?,?,'netflix','correction','2026-03-03',?,?,?)`, []any{profile, title, episode, stamp, stamp, stamp}},
+			{`INSERT INTO watch_events (id,profile_id,title_id,episode_id,provider_id,source,watched_date,created_at,superseded_by_id,import_record_id) VALUES ('a',?,?,?,'netflix','import','2026-03-02',?,'b','r')`, []any{profile, title, episode, stamp}},
 			{`INSERT INTO settings VALUES ('timezone','"America/New_York"',?)`, []any{stamp}},
 		} {
 			if _, err := tx.ExecContext(ctx, entry.query, entry.args...); err != nil {
@@ -140,6 +144,156 @@ func seedArchiveData(t *testing.T, h *libHarness, profile string) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRestoreRefreshesAvailabilityOnFirstOnlineLookup(t *testing.T) {
+	const titleID = "restored-movie"
+	const metadata = `{
+		"availability_refreshed_at":{"US":"2026-06-15T11:00:00Z","KR":"2026-06-15T10:00:00Z"},
+		"details_fetched":true,
+		"metadata_refreshed_at":"2026-06-15T11:00:00Z",
+		"overview":"Restored overview",
+		"future_field":{"large_integer":9007199254740993}
+	}`
+	ctx := context.Background()
+	source := newLibHarness(t)
+	if _, err := source.srv.db.Write().ExecContext(ctx, `
+		INSERT INTO media_titles (id, type, tmdb_id, title, fetched_at, metadata_json)
+		VALUES (?, 'movie', 12345, 'Restored Movie', '2026-06-15T11:00:00Z', ?)`, titleID, metadata); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.srv.db.Write().ExecContext(ctx, `
+		INSERT INTO availability (id,title_id,provider_id,tmdb_provider_id,region,offer_type,observed_at,expires_at)
+		VALUES ('cached-offer',?,'netflix',8,'US','flatrate','2026-06-15T11:00:00Z','2026-06-16T11:00:00Z')
+	`, titleID); err != nil {
+		t.Fatal(err)
+	}
+	exported := source.do("GET", "/api/export", "")
+	if exported.Code != 200 {
+		t.Fatalf("export: %d %s", exported.Code, exported.Body)
+	}
+
+	var providerCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/3/movie/12345/watch/providers" {
+			t.Errorf("unexpected TMDB request %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		providerCalls.Add(1)
+		_, _ = w.Write([]byte(`{"results":{"US":{"flatrate":[{"provider_id":8,"provider_name":"Netflix"}]}}}`))
+	}))
+	defer upstream.Close()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.Now = func() time.Time { return now }
+		opts.TMDBClient = tmdb.NewClient(tmdb.ClientOptions{ReadToken: "test-token", BaseURL: upstream.URL})
+	})
+	cookie, csrf := loginTestSession(t, srv, password)
+	dest := &libHarness{t: t, srv: srv, cookie: cookie, csrf: csrf}
+	dest.must("POST", "/api/restore", exported.Body.String(), 200, nil)
+	var offers int
+	if err := srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM availability").Scan(&offers); err != nil || offers != 0 {
+		t.Fatalf("expected an empty restored offer cache, got %d offers: %v", offers, err)
+	}
+
+	title, err := srv.db.ReadQueries().GetMediaTitle(ctx, titleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original, restored map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(metadata), &original); err != nil {
+		t.Fatal(err)
+	}
+	delete(original, "availability_refreshed_at")
+	if err := json.Unmarshal([]byte(title.MetadataJson), &restored); err != nil {
+		t.Fatal(err)
+	}
+	if len(original) != len(restored) {
+		t.Fatalf("unexpected restored metadata: %s", title.MetadataJson)
+	}
+	for key, value := range original {
+		if !bytes.Equal(value, restored[key]) {
+			t.Errorf("restore changed metadata field %s from %s to %s", key, value, restored[key])
+		}
+	}
+	var detail tmdb.TitleDetail
+	dest.must("GET", "/api/titles/"+titleID+"?region=US", "", 200, &detail)
+	if providerCalls.Load() != 1 || len(detail.Availability) != 1 || detail.Availability[0].ProviderID != "netflix" {
+		t.Fatalf("post-restore lookup made %d provider calls and returned %+v", providerCalls.Load(), detail.Availability)
+	}
+	if detail.AvailabilityRefreshedAt == nil || *detail.AvailabilityRefreshedAt != now.Format(time.RFC3339) {
+		t.Fatalf("post-restore availability freshness: %+v", detail)
+	}
+}
+
+func TestRestoreRejectsCrossRowInconsistencies(t *testing.T) {
+	ctx := context.Background()
+	dest := newLibHarness(t)
+	profile := dest.profile("Preserved profile", "")
+	seedArchiveData(t, dest, profile.ID)
+	dest.must("POST", "/api/profiles/"+profile.ID+"/select", "{}", 200, nil)
+	type tablesOnly struct {
+		Tables json.RawMessage `json:"tables"`
+	}
+	var before tablesOnly
+	dest.must("GET", "/api/export", "", 200, &before)
+
+	cases := []struct {
+		name, mutation, detail string
+	}{
+		{"episode belongs to a different title", `
+			INSERT INTO media_titles (id,type,title,fetched_at) VALUES ('other','tv','Other','2026-01-01T00:00:00Z');
+			UPDATE episodes SET title_id = 'other';
+		`, "episode_id must refer to an episode of the event's title"},
+		{"replacement is not a correction", "UPDATE watch_events SET source = 'manual' WHERE id = 'b'", "distinct correction"},
+		{"replacement belongs to a different viewing", "UPDATE watch_events SET episode_id = NULL WHERE id = 'a'", "same profile, title, and episode"},
+		{"self-referencing correction", "UPDATE watch_events SET superseded_by_id = 'b' WHERE id = 'b'", "distinct correction"},
+		{"correction cycle", "UPDATE watch_events SET source = 'correction' WHERE id = 'a'; UPDATE watch_events SET superseded_by_id = 'a' WHERE id = 'b'", "correction chain contains a cycle"},
+		{"overlapping price dates", "UPDATE subscription_price_periods SET effective_to = '2026-03-03' WHERE id = 'old'", "price periods must not overlap"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := newLibHarness(t)
+			member := source.profile("Invalid archive profile", "")
+			seedArchiveData(t, source, member.ID)
+			if _, err := source.srv.db.Write().ExecContext(ctx, tc.mutation); err != nil {
+				t.Fatal(err)
+			}
+			var foreignKeyFailures int
+			err := source.srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&foreignKeyFailures)
+			if err != nil || foreignKeyFailures != 0 {
+				t.Fatalf("test requires valid foreign keys, got %d failures: %v", foreignKeyFailures, err)
+			}
+			exported := source.do("GET", "/api/export", "")
+			if exported.Code != 200 {
+				t.Fatalf("export: %d %s", exported.Code, exported.Body)
+			}
+			rejected := dest.do("POST", "/api/restore", exported.Body.String())
+			if rejected.Code != 400 || !strings.Contains(rejected.Body.String(), tc.detail) {
+				t.Fatalf("restore: %d %s, want 400 with %q", rejected.Code, rejected.Body, tc.detail)
+			}
+			var after tablesOnly
+			dest.must("GET", "/api/export", "", 200, &after)
+			if !bytes.Equal(before.Tables, after.Tables) {
+				t.Error("restore rejection changed the live household tables")
+			}
+			var activeProfile string
+			err = dest.srv.db.Read().QueryRowContext(ctx, "SELECT active_profile_id FROM sessions").Scan(&activeProfile)
+			if err != nil || activeProfile != profile.ID {
+				t.Errorf("restore rejection changed the session's active profile: %q, error %v", activeProfile, err)
+			}
+			var offers int
+			err = dest.srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM availability").Scan(&offers)
+			if err != nil || offers != 1 {
+				t.Errorf("restore rejection changed transient availability: %d offers, error %v", offers, err)
+			}
+			snapshots, err := backup.List(dest.srv.snapshotsDirectory())
+			if err != nil || len(snapshots) != 0 {
+				t.Errorf("restore rejection reached the live backup step: %v, error %v", snapshots, err)
+			}
+		})
 	}
 }
 

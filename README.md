@@ -38,6 +38,13 @@ Settings can create and list SQLite snapshots, download a versioned household JS
 
 The CLI uses `DATA_DIR`, `DATABASE_PATH`, and `BACKUP_DIR` from the environment. Snapshots contain the full SQLite database and default to `<DataDir>/backups/`. Every restore writes a pre-restore snapshot before replacing household data. The CLI also accepts JSON archives larger than the Settings upload limit.
 
+Use these steps to recover from a `.sqlite` snapshot, including a pre-restore snapshot.
+
+1. Stop `mediahub` and any other process using the database.
+2. Move the old database and any matching `-wal` and `-shm` sidecar files to a safe location. For the default database, those sidecars are `media.sqlite-wal` and `media.sqlite-shm`.
+3. Copy the snapshot to `DATABASE_PATH` (default `./data/db/media.sqlite`) with mode `0600`, for example with `install -m 600 /path/to/snapshot.sqlite ./data/db/media.sqlite`.
+4. Restart `mediahub`.
+
 ## Development & Build
 
 ```bash

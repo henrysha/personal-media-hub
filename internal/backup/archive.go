@@ -128,10 +128,40 @@ func PrepareRestore(ctx context.Context, payload []byte) (*PreparedRestore, erro
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidArchive, err)
 	}
+	if err := clearAvailabilityFreshness(archive); err != nil {
+		return nil, err
+	}
 	if err := validateArchive(ctx, archive); err != nil {
 		return nil, err
 	}
 	return &PreparedRestore{archive: archive}, nil
+}
+
+func clearAvailabilityFreshness(archive Archive) error {
+	for _, title := range archive.Tables["media_titles"] {
+		var metadata map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(title["metadata_json"].(string)), &metadata); err != nil {
+			continue
+		}
+		changed := false
+		for key := range metadata {
+			if strings.EqualFold(key, "availability_refreshed_at") {
+				delete(metadata, key)
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		// The archive omits the offer rows. Drop their refresh markers while
+		// preserving the other metadata fields, including unknown ones.
+		updated, err := json.Marshal(metadata)
+		if err != nil {
+			return fmt.Errorf("clear availability freshness: %w", err)
+		}
+		title["metadata_json"] = string(updated)
+	}
+	return nil
 }
 
 // Apply locks out competing writers until authorization, backup and replacement
@@ -268,7 +298,11 @@ func validateArchive(ctx context.Context, archive Archive) error {
 			return err
 		}
 	}
-	if err := replaceTables(ctx, tx, archive, nil); err != nil {
+	err = replaceTables(ctx, tx, archive, nil)
+	if err == nil {
+		err = checkRestoreInvariants(ctx, tx)
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
