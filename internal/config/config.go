@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/henrysha/personal-media-hub/internal/auth"
 )
 
 const (
@@ -70,6 +72,15 @@ func (c Config) ListenAddr() string {
 func (c Config) IsLoopback() bool {
 	ip := net.ParseIP(strings.TrimSpace(c.AppHost))
 	return ip != nil && ip.IsLoopback()
+}
+
+// UsesHTTPS reports whether APP_ORIGIN is configured with an https:// scheme.
+func (c Config) UsesHTTPS() bool {
+	if c.AppOrigin == "" {
+		return false
+	}
+	u, err := url.Parse(c.AppOrigin)
+	return err == nil && strings.EqualFold(u.Scheme, "https")
 }
 
 // Load parses configuration from getenv (typically os.Getenv) and optional CLI flags.
@@ -226,26 +237,37 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// ValidateServe enforces the fail-closed startup guard (C2):
-// Non-loopback bindings are refused unless AUTH_SECRET (>= 32 bytes),
-// HOUSEHOLD_PASSWORD_HASH, APP_ORIGIN (https://...), and TRUSTED_PROXIES
-// are all explicitly configured and valid.
+// ValidateServe enforces the fail-closed startup guard (C1, C2):
+//  1. Every serve invocation requires AUTH_SECRET (>= 32 bytes) and a valid
+//     Argon2id PHC HOUSEHOLD_PASSWORD_HASH.
+//  2. Non-loopback bindings additionally require APP_ORIGIN (https://...) and
+//     TRUSTED_PROXIES (valid IP/CIDR entries).
 func (c Config) ValidateServe() error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
 
+	var missingAuth []string
+	if len(c.AuthSecret) < MinAuthSecretByteCount {
+		missingAuth = append(missingAuth, fmt.Sprintf("AUTH_SECRET (>= %d bytes)", MinAuthSecretByteCount))
+	}
+	if strings.TrimSpace(c.HouseholdPasswordHash) == "" {
+		missingAuth = append(missingAuth, "HOUSEHOLD_PASSWORD_HASH (Argon2id PHC hash)")
+	} else if err := auth.ValidatePHCHash(c.HouseholdPasswordHash); err != nil {
+		return fmt.Errorf("invalid HOUSEHOLD_PASSWORD_HASH: %w", err)
+	}
+
 	if c.IsLoopback() {
+		if len(missingAuth) > 0 {
+			return fmt.Errorf(
+				"refusing to start server without required household authentication configuration: %s",
+				strings.Join(missingAuth, ", "),
+			)
+		}
 		return nil
 	}
 
-	var missing []string
-	if len(c.AuthSecret) < MinAuthSecretByteCount {
-		missing = append(missing, fmt.Sprintf("AUTH_SECRET (>= %d bytes)", MinAuthSecretByteCount))
-	}
-	if strings.TrimSpace(c.HouseholdPasswordHash) == "" {
-		missing = append(missing, "HOUSEHOLD_PASSWORD_HASH")
-	}
+	missing := append([]string(nil), missingAuth...)
 	if c.AppOrigin == "" {
 		missing = append(missing, "APP_ORIGIN (https://...)")
 	} else if err := validateOrigin(c.AppOrigin, true); err != nil {

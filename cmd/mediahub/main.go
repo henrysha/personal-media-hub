@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -12,13 +13,16 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/henrysha/personal-media-hub/internal/api"
+	"github.com/henrysha/personal-media-hub/internal/auth"
 	"github.com/henrysha/personal-media-hub/internal/config"
 	"github.com/henrysha/personal-media-hub/internal/db"
 	"github.com/henrysha/personal-media-hub/web"
+	"golang.org/x/term"
 )
 
 func main() {
@@ -31,7 +35,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	os.Exit(run(ctx, os.Args[1:], os.Getenv, spaFS, os.Stdout, os.Stderr))
+	os.Exit(run(ctx, os.Args[1:], os.Getenv, spaFS, os.Stdin, os.Stdout, os.Stderr))
 }
 
 func run(
@@ -39,6 +43,7 @@ func run(
 	args []string,
 	getenv func(string) string,
 	spaFS fs.FS,
+	stdin io.Reader,
 	stdout, stderr io.Writer,
 ) int {
 	if len(args) == 0 {
@@ -53,7 +58,7 @@ func run(
 	case "serve":
 		return runServe(ctx, subargs, getenv, spaFS, stdout, stderr)
 	case "hash-password":
-		return runHashPassword(subargs, stdout, stderr)
+		return runHashPassword(subargs, stdin, stdout, stderr)
 	case "backup":
 		return runBackup(subargs, stdout, stderr)
 	case "restore":
@@ -90,16 +95,7 @@ func runServe(
 		return 1
 	}
 
-	if !cfg.IsLoopback() {
-		fmt.Fprintf(stderr, "startup security check failed: refusing non-loopback bind on %s until Phase 1 auth/origin/proxy middleware is enabled (Issue #4)\n", cfg.AppHost)
-		return 1
-	}
-
 	logger := newLogger(stderr, cfg.LogLevel)
-
-	if cfg.AuthSecret == "" || cfg.HouseholdPasswordHash == "" {
-		logger.Warn("household auth credentials are not configured yet; loopback-only scaffold mode active")
-	}
 
 	database, err := db.Open(ctx, db.Options{
 		DataDir:      cfg.DataDir,
@@ -116,7 +112,18 @@ func runServe(
 		}
 	}()
 
-	srv := api.NewServer(spaFS)
+	srv := api.NewServer(api.ServerOptions{
+		SPAFS:                 spaFS,
+		DB:                    database,
+		AppHost:               cfg.AppHost,
+		AppPort:               cfg.AppPort,
+		AppOrigin:             cfg.AppOrigin,
+		TrustedProxies:        cfg.TrustedProxies,
+		AuthSecret:            cfg.AuthSecret,
+		HouseholdPasswordHash: cfg.HouseholdPasswordHash,
+		SecureCookie:          cfg.UsesHTTPS(),
+	})
+
 	ln, err := net.Listen("tcp", cfg.ListenAddr())
 	if err != nil {
 		logger.Error("failed to bind HTTP listener", "addr", cfg.ListenAddr(), "error", err)
@@ -131,7 +138,7 @@ func runServe(
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("mediahub server listening", "addr", ln.Addr().String())
+		logger.Info("mediahub server listening", "addr", ln.Addr().String(), "loopback", cfg.IsLoopback())
 		fmt.Fprintf(stdout, "listening on http://%s\n", ln.Addr().String())
 		if serveErr := httpServer.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			errCh <- serveErr
@@ -158,14 +165,65 @@ func runServe(
 	}
 }
 
-func runHashPassword(args []string, stdout, stderr io.Writer) int {
+func runHashPassword(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("hash-password", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	fmt.Fprintln(stdout, "hash-password: not implemented yet (Phase 1 household auth)")
+
+	password, err := readPasswordInput(stdin, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "hash-password error: %v\n", err)
+		return 1
+	}
+	if len(password) < auth.MinPasswordLength {
+		fmt.Fprintf(stderr, "hash-password error: password must be at least %d characters\n", auth.MinPasswordLength)
+		return 1
+	}
+
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		fmt.Fprintf(stderr, "hash-password error: %v\n", err)
+		return 1
+	}
+
+	fmt.Fprintln(stdout, hash)
 	return 0
+}
+
+func readPasswordInput(stdin io.Reader, stderr io.Writer) (string, error) {
+	if stdin == nil {
+		return "", errors.New("stdin is not available")
+	}
+
+	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		fmt.Fprint(stderr, "Enter household password: ")
+		first, err := term.ReadPassword(int(f.Fd()))
+		fmt.Fprintln(stderr)
+		if err != nil {
+			return "", fmt.Errorf("read password: %w", err)
+		}
+
+		fmt.Fprint(stderr, "Confirm household password: ")
+		second, err := term.ReadPassword(int(f.Fd()))
+		fmt.Fprintln(stderr)
+		if err != nil {
+			return "", fmt.Errorf("confirm password: %w", err)
+		}
+
+		if string(first) != string(second) {
+			return "", errors.New("passwords do not match")
+		}
+		return string(first), nil
+	}
+
+	reader := bufio.NewReader(stdin)
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("read password from stdin: %w", err)
+	}
+	return strings.TrimRight(line, "\r\n"), nil
 }
 
 func runBackup(args []string, stdout, stderr io.Writer) int {
@@ -249,7 +307,7 @@ func printUsage(w io.Writer) {
 
 Commands:
   serve           Start the HTTP API and embedded PWA server
-  hash-password   Generate an Argon2id household password hash (stub)
+  hash-password   Generate an Argon2id household password hash
   backup          Create a consistent SQLite backup snapshot (stub)
   restore         Restore from a versioned JSON export bundle (stub)
   sync [--once]   Run streaming provider synchronization (stub)

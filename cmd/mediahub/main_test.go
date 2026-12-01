@@ -11,7 +11,11 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/henrysha/personal-media-hub/internal/auth"
 )
+
+const testValidHash = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 func testEnv(m map[string]string) func(string) string {
 	return func(k string) string {
@@ -27,6 +31,7 @@ func TestCLISubcommandDispatch(t *testing.T) {
 	tests := []struct {
 		name           string
 		args           []string
+		stdin          string
 		wantCode       int
 		wantStdoutPart string
 		wantStderrPart string
@@ -50,10 +55,18 @@ func TestCLISubcommandDispatch(t *testing.T) {
 			wantStdoutPart: "Usage: mediahub",
 		},
 		{
-			name:           "hash-password stub",
+			name:           "hash-password from stdin produces argon2id PHC hash",
 			args:           []string{"hash-password"},
+			stdin:          "my-secure-household-pass\n",
 			wantCode:       0,
-			wantStdoutPart: "hash-password:",
+			wantStdoutPart: "$argon2id$v=19$m=65536,t=3,p=2$",
+		},
+		{
+			name:           "hash-password rejects short password",
+			args:           []string{"hash-password"},
+			stdin:          "short\n",
+			wantCode:       1,
+			wantStderrPart: "at least 8 characters",
 		},
 		{
 			name:           "backup stub",
@@ -84,7 +97,7 @@ func TestCLISubcommandDispatch(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), tc.args, testEnv(nil), spaFS, &stdout, &stderr)
+			code := run(context.Background(), tc.args, testEnv(nil), spaFS, strings.NewReader(tc.stdin), &stdout, &stderr)
 			if code != tc.wantCode {
 				t.Fatalf("exit code = %d, want %d (stdout=%q stderr=%q)", code, tc.wantCode, stdout.String(), stderr.String())
 			}
@@ -94,20 +107,47 @@ func TestCLISubcommandDispatch(t *testing.T) {
 			if tc.wantStderrPart != "" && !strings.Contains(stderr.String(), tc.wantStderrPart) {
 				t.Errorf("stderr = %q, want substring %q", stderr.String(), tc.wantStderrPart)
 			}
+			if tc.name == "hash-password from stdin produces argon2id PHC hash" {
+				hash := strings.TrimSpace(stdout.String())
+				ok, err := auth.VerifyPassword("my-secure-household-pass", hash)
+				if err != nil || !ok {
+					t.Errorf("VerifyPassword() = (%v, %v), want (true, nil)", ok, err)
+				}
+			}
 		})
 	}
 }
 
-func TestServeRefusesNonLoopbackInScaffold(t *testing.T) {
+func TestServeFailClosedStartupGuard(t *testing.T) {
 	spaFS := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
 
-	t.Run("without security config", func(t *testing.T) {
+	t.Run("refuses loopback without auth credentials", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(
+			context.Background(),
+			[]string{"serve"},
+			testEnv(nil),
+			spaFS,
+			nil,
+			&stdout,
+			&stderr,
+		)
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		if !strings.Contains(stderr.String(), "AUTH_SECRET") {
+			t.Errorf("stderr = %q, want AUTH_SECRET refusal message", stderr.String())
+		}
+	})
+
+	t.Run("refuses non-loopback without security config", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		code := run(
 			context.Background(),
 			[]string{"serve", "-host", "0.0.0.0"},
 			testEnv(nil),
 			spaFS,
+			nil,
 			&stdout,
 			&stderr,
 		)
@@ -119,34 +159,64 @@ func TestServeRefusesNonLoopbackInScaffold(t *testing.T) {
 		}
 	})
 
-	t.Run("even when all security config values are present", func(t *testing.T) {
+	t.Run("allows validated non-loopback config", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "data")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
 		var stdout, stderr bytes.Buffer
-		code := run(
-			context.Background(),
-			[]string{"serve"},
-			testEnv(map[string]string{
-				"APP_HOST":                "0.0.0.0",
-				"APP_ORIGIN":              "https://media.internal",
-				"TRUSTED_PROXIES":         "127.0.0.1,100.64.0.0/10",
-				"AUTH_SECRET":             strings.Repeat("x", 32),
-				"HOUSEHOLD_PASSWORD_HASH": "$argon2id$v=19$m=65536,t=3,p=2$salt$hash",
-			}),
-			spaFS,
-			&stdout,
-			&stderr,
-		)
-		if code != 1 {
-			t.Fatalf("exit code = %d, want 1", code)
+		done := make(chan int, 1)
+		go func() {
+			done <- run(
+				ctx,
+				[]string{"serve", "-host", "0.0.0.0", "-port", "18090"},
+				testEnv(map[string]string{
+					"DATA_DIR":                dataDir,
+					"APP_ORIGIN":              "https://media.internal",
+					"TRUSTED_PROXIES":         "127.0.0.1,100.64.0.0/10",
+					"AUTH_SECRET":             strings.Repeat("x", 32),
+					"HOUSEHOLD_PASSWORD_HASH": testValidHash,
+				}),
+				spaFS,
+				nil,
+				&stdout,
+				&stderr,
+			)
+		}()
+
+		client := &http.Client{Timeout: time.Second}
+		var resp *http.Response
+		var err error
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:18090/api/health", nil)
+			req.Host = "media.internal"
+			resp, err = client.Do(req)
+			if err == nil {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
 		}
-		if !strings.Contains(stderr.String(), "refusing non-loopback bind") {
-			t.Errorf("stderr = %q, want non-loopback refusal message", stderr.String())
+		if err != nil {
+			cancel()
+			<-done
+			t.Fatalf("GET /api/health failed: %v (stderr=%q)", err, stderr.String())
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET /api/health status = %d, want 200", resp.StatusCode)
+		}
+
+		cancel()
+		if code := <-done; code != 0 {
+			t.Fatalf("serve exit code = %d, want 0 (stderr=%q)", code, stderr.String())
 		}
 	})
 }
 
 func TestOpenAPISubcommandProducesValidJSON(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"openapi"}, testEnv(nil), nil, &stdout, &stderr)
+	code := run(context.Background(), []string{"openapi"}, testEnv(nil), nil, nil, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
 	}
@@ -176,9 +246,12 @@ func TestServeInitializesDBAndShutsDownCleanly(t *testing.T) {
 			ctx,
 			[]string{"serve", "-host", "127.0.0.1", "-port", "18089"},
 			testEnv(map[string]string{
-				"DATA_DIR": dataDir,
+				"DATA_DIR":                dataDir,
+				"AUTH_SECRET":             strings.Repeat("s", 32),
+				"HOUSEHOLD_PASSWORD_HASH": testValidHash,
 			}),
 			spaFS,
+			nil,
 			&stdout,
 			&stderr,
 		)

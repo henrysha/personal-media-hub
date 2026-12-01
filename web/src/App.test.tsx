@@ -1,9 +1,17 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearCSRFToken } from './api/client';
 import { API_NAVIGATE_FALLBACK_DENYLIST } from './pwaConfig';
 import { createAppRouter } from './router';
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
 
 function renderApp(initialPath = '/') {
   const queryClient = new QueryClient({
@@ -23,50 +31,181 @@ function renderApp(initialPath = '/') {
   );
 }
 
-describe('Personal Media Hub PWA shell', () => {
+const sampleProfiles = [
+  {
+    id: 'prof-1',
+    name: 'Alex',
+    kind: 'individual',
+    has_pin: false,
+    member_profile_ids: [],
+    preferences: {},
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  },
+  {
+    id: 'prof-2',
+    name: 'Henry',
+    kind: 'individual',
+    has_pin: true,
+    member_profile_ids: [],
+    preferences: {},
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  },
+  {
+    id: 'prof-3',
+    name: 'Living Room',
+    kind: 'household',
+    has_pin: false,
+    member_profile_ids: ['prof-1', 'prof-2'],
+    preferences: {},
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  },
+];
+
+describe('Personal Media Hub PWA shell & auth flow', () => {
   afterEach(() => {
+    clearCSRFToken();
     vi.restoreAllMocks();
   });
 
-  it('renders the app shell and displays API health status from /api/health', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ status: 'ok' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      ),
-    );
+  it('shows Sign-in screen when unauthenticated and signs in via /api/auth/login', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/health') {
+        return jsonResponse({ status: 'ok' });
+      }
+      if (url === '/api/auth/session') {
+        return jsonResponse({ status: 401, detail: 'authentication required' }, 401);
+      }
+      if (url === '/api/auth/login' && init?.method === 'POST') {
+        return jsonResponse({
+          authenticated: true,
+          active_profile_id: null,
+          unlocked_profile_ids: [],
+          csrf_token: 'csrf-tok-123',
+          expires_at: '2027-01-01T00:00:00Z',
+        });
+      }
+      if (url === '/api/profiles') {
+        return jsonResponse({ profiles: sampleProfiles });
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
 
     renderApp('/');
+
+    expect(await screen.findByText('Household sign in')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Household password'), {
+      target: { value: 'household-secret' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    expect(await screen.findByText("Who's watching?")).toBeInTheDocument();
+    expect(await screen.findByText('Living Room')).toBeInTheDocument();
+  });
+
+  it('prompts for PIN on PIN-locked profile, sends X-CSRF-Token, and enters app shell', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/health') {
+        return jsonResponse({ status: 'ok' });
+      }
+      if (url === '/api/auth/session') {
+        return jsonResponse({
+          authenticated: true,
+          active_profile_id: null,
+          unlocked_profile_ids: [],
+          csrf_token: 'csrf-tok-abc',
+          expires_at: '2027-01-01T00:00:00Z',
+        });
+      }
+      if (url === '/api/profiles') {
+        return jsonResponse({ profiles: sampleProfiles });
+      }
+      if (url === '/api/profiles/prof-2/select' && init?.method === 'POST') {
+        const headers = init.headers as Record<string, string>;
+        expect(headers['X-CSRF-Token']).toBe('csrf-tok-abc');
+        const body = JSON.parse(String(init.body)) as { pin?: string };
+        if (body.pin !== '2580') {
+          return jsonResponse({ status: 403, detail: 'invalid profile PIN' }, 403);
+        }
+        return jsonResponse({
+          profile: sampleProfiles[1],
+          active_profile_id: 'prof-2',
+          unlocked_profile_ids: ['prof-2'],
+        });
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderApp('/');
+
+    expect(await screen.findByText("Who's watching?")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /Henry/i }));
+
+    expect(await screen.findByText('Unlock Henry')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Profile PIN'), {
+      target: { value: '0000' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('invalid profile PIN');
+
+    fireEvent.change(screen.getByLabelText('Profile PIN'), {
+      target: { value: '2580' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
 
     expect(
       await screen.findByRole('heading', { name: 'Personal Media Hub' }),
     ).toBeInTheDocument();
-    expect(await screen.findByRole('heading', { name: 'Home' })).toBeInTheDocument();
-
+    expect(screen.getByTestId('active-profile-button')).toHaveTextContent('Henry');
     await waitFor(() => {
       expect(screen.getByTestId('api-health-badge')).toHaveTextContent('API: ok');
     });
   });
 
-  it('renders client-side routes directly via TanStack Router', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ status: 'ok' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      ),
-    );
+  it('renders client-side routes directly when authenticated with an active profile and signs out cleanly', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/health') {
+        return jsonResponse({ status: 'ok' });
+      }
+      if (url === '/api/auth/session') {
+        return jsonResponse({
+          authenticated: true,
+          active_profile_id: 'prof-1',
+          unlocked_profile_ids: [],
+          csrf_token: 'csrf-signout-token',
+          expires_at: '2027-01-01T00:00:00Z',
+        });
+      }
+      if (url === '/api/profiles') {
+        return jsonResponse({ profiles: sampleProfiles });
+      }
+      if (url === '/api/auth/logout' && init?.method === 'POST') {
+        const headers = init.headers as Record<string, string>;
+        expect(headers['X-CSRF-Token']).toBe('csrf-signout-token');
+        return jsonResponse({ logged_out: true, clear_client_cache: true });
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
 
     renderApp('/subscriptions');
 
     expect(
       await screen.findByRole('heading', { name: 'Subscriptions' }),
     ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    expect(await screen.findByText('Household sign in')).toBeInTheDocument();
   });
 
   it('excludes /api, /api?..., and /api/... from Workbox SPA navigation fallback', () => {

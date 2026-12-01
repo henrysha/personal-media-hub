@@ -11,6 +11,7 @@ import (
 
 type Querier interface {
 	AddProfileMember(ctx context.Context, arg AddProfileMemberParams) error
+	ClearProfileMembers(ctx context.Context, householdProfileID string) error
 	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	CreateWatchEvent(ctx context.Context, arg CreateWatchEventParams) (WatchEvent, error)
@@ -32,6 +33,7 @@ type Querier interface {
 	GetWatchEvent(ctx context.Context, id string) (WatchEvent, error)
 	ListActiveWatchEventsByProfile(ctx context.Context, profileID sql.NullString) ([]WatchEvent, error)
 	ListAliasesByTitle(ctx context.Context, titleID string) ([]MediaTitleAlias, error)
+	ListAllProfileMembers(ctx context.Context) ([]ProfileMember, error)
 	ListAvailabilityByTitle(ctx context.Context, arg ListAvailabilityByTitleParams) ([]Availability, error)
 	ListEpisodesByTitle(ctx context.Context, titleID string) ([]Episode, error)
 	ListLibraryEntriesByProfile(ctx context.Context, profileID string) ([]LibraryEntry, error)

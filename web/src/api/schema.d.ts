@@ -4,6 +4,66 @@
  */
 
 export interface paths {
+    "/api/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Household login
+         * @description Rate-limited Argon2id household password login that sets an HttpOnly session cookie.
+         */
+        post: operations["auth-login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign out
+         * @description Deletes the current server-side session, clears the session cookie, and instructs the client to wipe offline caches.
+         */
+        post: operations["auth-logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get current session
+         * @description Returns authenticated session metadata including active profile, unlocked profile IDs, and CSRF token.
+         */
+        get: operations["auth-get-session"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -24,10 +84,95 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List viewer profiles
+         * @description Lists all individual and household viewer profiles without exposing PIN hashes.
+         */
+        get: operations["list-profiles"];
+        put?: never;
+        /**
+         * Create viewer profile
+         * @description Creates an individual or household profile with optional member mappings and optional 4-6 digit Argon2id PIN.
+         */
+        post: operations["create-profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete viewer profile
+         * @description Deletes a viewer profile. Requires the profile to be unlocked in the current session if PIN-protected.
+         */
+        delete: operations["delete-profile"];
+        options?: never;
+        head?: never;
+        /**
+         * Update viewer profile
+         * @description Updates profile name, preferences, household members, or PIN. Requires the profile to be unlocked in the current session if PIN-protected.
+         */
+        patch: operations["update-profile"];
+        trace?: never;
+    };
+    "/api/profiles/{id}/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Select active profile
+         * @description Sets the active viewer profile on the current session, verifying and recording the profile PIN when enabled.
+         */
+        post: operations["select-profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        CreateProfileInputBody: {
+            /**
+             * @description Profile kind
+             * @enum {string}
+             */
+            kind: "individual" | "household";
+            /** @description Optional member profile IDs (household profiles only) */
+            member_profile_ids?: string[] | null;
+            /** @description Unique profile display name */
+            name: string;
+            /** @description Optional 4-6 digit numeric PIN */
+            pin?: string;
+            /** @description Optional viewer preferences */
+            preferences?: {
+                [key: string]: unknown;
+            };
+        };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
             location?: string;
@@ -76,6 +221,77 @@ export interface components {
              */
             status: string;
         };
+        ListProfilesOutputBody: {
+            profiles: components["schemas"]["ProfileDTO"][] | null;
+        };
+        LoginInputBody: {
+            /** @description Household password */
+            password: string;
+        };
+        LogoutOutputBody: {
+            /** @description Instructs the PWA client to wipe IndexedDB and CacheStorage */
+            clear_client_cache: boolean;
+            /** @description Confirms the server-side session was deleted */
+            logged_out: boolean;
+        };
+        ProfileDTO: {
+            /** @description Creation timestamp (UTC RFC3339) */
+            created_at: string;
+            /** @description Whether this profile is protected by a 4-6 digit PIN */
+            has_pin: boolean;
+            /** @description Profile UUID */
+            id: string;
+            /**
+             * @description Profile kind (individual or household)
+             * @enum {string}
+             */
+            kind: "individual" | "household";
+            /** @description Member individual profile IDs (non-empty for household profiles) */
+            member_profile_ids: string[] | null;
+            /** @description Display name */
+            name: string;
+            /** @description Arbitrary non-secret viewer preferences */
+            preferences: {
+                [key: string]: unknown;
+            };
+            /** @description Last update timestamp (UTC RFC3339) */
+            updated_at: string;
+        };
+        SelectProfileInputBody: {
+            /** @description 4-6 digit PIN required when selecting a locked profile */
+            pin?: string;
+        };
+        SelectProfileOutputBody: {
+            active_profile_id: string;
+            profile: components["schemas"]["ProfileDTO"];
+            unlocked_profile_ids: string[] | null;
+        };
+        SessionResponseBody: {
+            /** @description Currently active viewer profile ID, or null if none selected */
+            active_profile_id: string | null;
+            /** @description Whether the current session is authenticated */
+            authenticated: boolean;
+            /** @description Session-bound CSRF token required in X-CSRF-Token for mutations */
+            csrf_token: string;
+            /** @description Session expiration timestamp (UTC RFC3339) */
+            expires_at: string;
+            /** @description Profile IDs unlocked with a PIN in this session */
+            unlocked_profile_ids: string[] | null;
+        };
+        UpdateProfileInputBody: {
+            /** @description Remove the existing PIN from this profile */
+            clear_pin?: boolean;
+            /** @description Replacement member profile IDs (household profiles only) */
+            member_profile_ids?: string[];
+            /** @description Updated display name */
+            name?: string;
+            /** @description New 4-6 digit numeric PIN */
+            pin?: string;
+            /** @description Replacement viewer preferences */
+            preferences?: {
+                [key: string]: unknown;
+            };
+        };
     };
     responses: never;
     parameters: never;
@@ -85,6 +301,100 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "auth-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Clear-Site-Data"?: string;
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogoutOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-get-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "get-health": {
         parameters: {
             query?: never;
@@ -101,6 +411,170 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListProfilesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProfileInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "update-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProfileInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "select-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SelectProfileInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelectProfileOutputBody"];
                 };
             };
             /** @description Error */

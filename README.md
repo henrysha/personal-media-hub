@@ -16,11 +16,14 @@ Self-hosted personal and household web/PWA application for discovering movies an
 
 ## Configuration & Local Data
 
-- Copy `.env.example` to `.env` (with `0600` file permissions) and configure `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, and `TMDB_READ_TOKEN`. `mediahub` reads configuration from process environment variables (and CLI flags), so export `.env` in your shell before starting the server:
+- Copy `.env.example` to `.env` (with `0600` file permissions) and configure `AUTH_SECRET` (>= 32 bytes), `HOUSEHOLD_PASSWORD_HASH` (generated via `./bin/mediahub hash-password`), and `TMDB_READ_TOKEN`. Always single-quote `HOUSEHOLD_PASSWORD_HASH` in `.env` so `$` characters in the Argon2id PHC string are preserved when sourcing in a shell:
   ```bash
+  # Example .env snippet:
+  # AUTH_SECRET='replace-with-at-least-32-random-bytes'
+  # HOUSEHOLD_PASSWORD_HASH='$argon2id$v=19$m=65536,t=3,p=2$...'
   set -a && source .env && set +a
   ```
-- By default, `mediahub` binds strictly to loopback (`127.0.0.1:8080`) and refuses non-loopback binding unless `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, `APP_ORIGIN`, and `TRUSTED_PROXIES` are explicitly configured (and stays loopback-only in the Phase 1 scaffold until security middleware is wired).
+- By default, `mediahub serve` binds strictly to loopback (`127.0.0.1:8080`), requires `AUTH_SECRET` and a valid Argon2id PHC `HOUSEHOLD_PASSWORD_HASH` before starting, and refuses non-loopback binding unless `APP_ORIGIN` (`https://...`) and `TRUSTED_PROXIES` are also explicitly configured and valid.
 - Mutable runtime state—SQLite database (`./data/db/media.sqlite`), cached poster thumbnails (`./data/posters/`), hot backups (`./data/backups/`), optional browser profiles (`./data/browser-profiles/`), and diagnostics (`./data/debug/`)—lives under `data/`, which is gitignored.
 
 ## Development & Build
