@@ -1,6 +1,6 @@
 # Go binaries & test artifacts
 bin/
-mediahub
+/mediahub
 *.test
 *.out
 
