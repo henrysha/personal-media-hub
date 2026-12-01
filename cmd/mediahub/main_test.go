@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func testEnv(m map[string]string) func(string) string {
@@ -155,5 +159,58 @@ func TestOpenAPISubcommandProducesValidJSON(t *testing.T) {
 	}
 	if !strings.HasPrefix(spec.OpenAPI, "3.1.") {
 		t.Errorf("openapi = %q, want 3.1.x", spec.OpenAPI)
+	}
+}
+
+func TestServeInitializesDBAndShutsDownCleanly(t *testing.T) {
+	spaFS := fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}}
+	dataDir := filepath.Join(t.TempDir(), "data")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(
+			ctx,
+			[]string{"serve", "-host", "127.0.0.1", "-port", "18089"},
+			testEnv(map[string]string{
+				"DATA_DIR": dataDir,
+			}),
+			spaFS,
+			&stdout,
+			&stderr,
+		)
+	}()
+
+	var resp *http.Response
+	var err error
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err = http.Get("http://127.0.0.1:18089/api/health")
+		if err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err != nil {
+		cancel()
+		<-done
+		t.Fatalf("GET /api/health failed: %v (stderr=%q)", err, stderr.String())
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /api/health status = %d, want 200", resp.StatusCode)
+	}
+
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("serve exit code = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+
+	dbPath := filepath.Join(dataDir, "db", "media.sqlite")
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Errorf("expected database file %s to exist: %v", dbPath, err)
 	}
 }

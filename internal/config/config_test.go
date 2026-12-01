@@ -1,6 +1,7 @@
 package config
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if !cfg.IsLoopback() {
 		t.Error("expected default host to be loopback")
+	}
+	if cfg.DataDir != DefaultDataDir {
+		t.Errorf("DataDir = %q, want %q", cfg.DataDir, DefaultDataDir)
 	}
 	if cfg.DatabasePath != DefaultDatabasePath {
 		t.Errorf("DatabasePath = %q, want %q", cfg.DatabasePath, DefaultDatabasePath)
@@ -198,6 +202,68 @@ func TestValidateServeNonLoopbackGuard(t *testing.T) {
 		}
 		if err := cfg.ValidateServe(); err != nil {
 			t.Errorf("ValidateServe() unexpected error: %v", err)
+		}
+	})
+}
+
+func TestDataDirFlagAndEnvDerivedPaths(t *testing.T) {
+	t.Run("data-dir flag derives default storage paths", func(t *testing.T) {
+		cfg, err := Load(mapGetenv(nil), []string{"-data-dir", "/custom/data"})
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if cfg.DataDir != "/custom/data" {
+			t.Errorf("DataDir = %q, want /custom/data", cfg.DataDir)
+		}
+		if want := filepath.Join("/custom/data", "db", "media.sqlite"); cfg.DatabasePath != want {
+			t.Errorf("DatabasePath = %q, want %q", cfg.DatabasePath, want)
+		}
+		if want := filepath.Join("/custom/data", "posters"); cfg.PosterCacheDir != want {
+			t.Errorf("PosterCacheDir = %q, want %q", cfg.PosterCacheDir, want)
+		}
+		if want := filepath.Join("/custom/data", "backups"); cfg.BackupDir != want {
+			t.Errorf("BackupDir = %q, want %q", cfg.BackupDir, want)
+		}
+	})
+
+	t.Run("data-dir flag overrides DATA_DIR env for derived defaults", func(t *testing.T) {
+		cfg, err := Load(
+			mapGetenv(map[string]string{"DATA_DIR": "/env/data"}),
+			[]string{"-data-dir", "/flag/data"},
+		)
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if want := filepath.Join("/flag/data", "db", "media.sqlite"); cfg.DatabasePath != want {
+			t.Errorf("DatabasePath = %q, want %q", cfg.DatabasePath, want)
+		}
+		if want := filepath.Join("/flag/data", "posters"); cfg.PosterCacheDir != want {
+			t.Errorf("PosterCacheDir = %q, want %q", cfg.PosterCacheDir, want)
+		}
+		if want := filepath.Join("/flag/data", "backups"); cfg.BackupDir != want {
+			t.Errorf("BackupDir = %q, want %q", cfg.BackupDir, want)
+		}
+	})
+
+	t.Run("explicit env and flag path overrides win over data-dir", func(t *testing.T) {
+		cfg, err := Load(
+			mapGetenv(map[string]string{
+				"DATABASE_PATH":    "/explicit/env.sqlite",
+				"POSTER_CACHE_DIR": "/explicit/env-posters",
+			}),
+			[]string{"-data-dir", "/custom/data", "-backup-dir", "/explicit/flag-backups"},
+		)
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if cfg.DatabasePath != "/explicit/env.sqlite" {
+			t.Errorf("DatabasePath = %q, want /explicit/env.sqlite", cfg.DatabasePath)
+		}
+		if cfg.PosterCacheDir != "/explicit/env-posters" {
+			t.Errorf("PosterCacheDir = %q, want /explicit/env-posters", cfg.PosterCacheDir)
+		}
+		if cfg.BackupDir != "/explicit/flag-backups" {
+			t.Errorf("BackupDir = %q, want /explicit/flag-backups", cfg.BackupDir)
 		}
 	})
 }

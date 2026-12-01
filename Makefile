@@ -1,11 +1,14 @@
-.PHONY: help openapi openapi-check web-install web-build web-test web-dev go-dev build test clean
+.PHONY: help openapi openapi-check sqlc sqlc-check web-install web-build web-test web-dev go-dev build test clean
 
 BINARY := bin/mediahub
+SQLC_VERSION := v1.29.0
 
 help:
 	@echo "Targets:"
 	@echo "  make openapi       Emit OpenAPI 3.1 spec and generate TypeScript types in web/src/api/"
 	@echo "  make openapi-check Verify committed OpenAPI spec and generated TS schema are up to date"
+	@echo "  make sqlc          Generate type-safe Go queries from internal/db/queries and migrations"
+	@echo "  make sqlc-check    Verify committed sqlc generated code is up to date"
 	@echo "  make web-build     Build Vite React PWA into web/dist"
 	@echo "  make web-test      Run Vitest test suite in web/"
 	@echo "  make web-dev       Start Vite dev server with /api proxy to http://127.0.0.1:8080"
@@ -24,6 +27,12 @@ openapi-check:
 		diff -u web/openapi.json "$$tmp_spec" && \
 		(cd web && npx --no-install openapi-typescript "$$tmp_spec" -o "$$tmp_ts" >/dev/null) && \
 		diff -u web/src/api/schema.d.ts "$$tmp_ts"
+
+sqlc:
+	go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) generate
+
+sqlc-check:
+	go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) diff
 
 web-install:
 	cd web && npm ci
