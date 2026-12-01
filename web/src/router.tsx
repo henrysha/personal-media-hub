@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Link,
   Outlet,
@@ -7,7 +8,17 @@ import {
   createRouter,
   type RouterHistory,
 } from '@tanstack/react-router';
-import { fetchHealth } from './api/client';
+import {
+  ApiError,
+  clearClientCaches,
+  fetchHealth,
+  fetchSession,
+  listProfiles,
+  logout,
+  type SessionResponse,
+} from './api/client';
+import { ProfileSwitcher } from './components/ProfileSwitcher';
+import { SignInScreen } from './components/SignInScreen';
 
 const navItems = [
   { to: '/', label: 'Home' },
@@ -18,11 +29,119 @@ const navItems = [
 ] as const;
 
 function RootLayout() {
+  const queryClient = useQueryClient();
+  const [showProfileSwitcher, setShowProfileSwitcher] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+
   const healthQuery = useQuery({
     queryKey: ['health'],
     queryFn: ({ signal }) => fetchHealth(signal),
     retry: false,
   });
+
+  const sessionQuery = useQuery({
+    queryKey: ['session'],
+    queryFn: ({ signal }) => fetchSession(signal),
+    retry: false,
+  });
+
+  const session = sessionQuery.data ?? null;
+
+  const profilesQuery = useQuery({
+    queryKey: ['profiles'],
+    queryFn: ({ signal }) => listProfiles(signal),
+    enabled: Boolean(session?.authenticated),
+    retry: false,
+  });
+
+  async function handleSignOut() {
+    setSigningOut(true);
+    setSignOutError(null);
+    try {
+      await logout();
+    } catch (err) {
+      // Only treat confirmed revocation (2xx) or an already-invalid session (401)
+      // as signed out. On retryable failures (network, 5xx, 403), keep the user
+      // signed in and surface the error so they can retry.
+      if (!(err instanceof ApiError && err.status === 401)) {
+        const detail =
+          err instanceof ApiError
+            ? err.detail
+            : 'Unable to reach the server to revoke your session.';
+        setSignOutError(
+          `Sign out failed: ${detail} Your session may still be active; please try again.`,
+        );
+        setSigningOut(false);
+        return;
+      }
+    }
+
+    await clearClientCaches();
+    setShowProfileSwitcher(false);
+    setSigningOut(false);
+    queryClient.clear();
+    queryClient.setQueryData<SessionResponse | null>(['session'], null);
+  }
+
+  function handleSignedIn(nextSession: SessionResponse) {
+    queryClient.setQueryData<SessionResponse | null>(['session'], nextSession);
+    void queryClient.invalidateQueries({ queryKey: ['profiles'] });
+  }
+
+  function handleProfileSelected(
+    activeProfileId: string,
+    unlockedProfileIds: string[],
+  ) {
+    queryClient.setQueryData<SessionResponse | null>(['session'], (prev) =>
+      prev
+        ? {
+            ...prev,
+            active_profile_id: activeProfileId,
+            unlocked_profile_ids: unlockedProfileIds,
+          }
+        : prev,
+    );
+    setShowProfileSwitcher(false);
+  }
+
+  if (sessionQuery.isPending) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (!session) {
+    return <SignInScreen onSignedIn={handleSignedIn} />;
+  }
+
+  const profiles = profilesQuery.data ?? [];
+  const activeProfile =
+    profiles.find((p) => p.id === session.active_profile_id) ?? null;
+
+  if (showProfileSwitcher || !session.active_profile_id) {
+    return (
+      <ProfileSwitcher
+        profiles={profiles}
+        activeProfileId={session.active_profile_id}
+        unlockedProfileIds={session.unlocked_profile_ids ?? []}
+        signOutError={signOutError}
+        onSelected={handleProfileSelected}
+        onProfilesChanged={() => {
+          void queryClient.invalidateQueries({ queryKey: ['profiles'] });
+          void queryClient.invalidateQueries({ queryKey: ['session'] });
+        }}
+        onSignOut={() => void handleSignOut()}
+        onCancel={
+          session.active_profile_id
+            ? () => setShowProfileSwitcher(false)
+            : undefined
+        }
+      />
+    );
+  }
 
   const statusLabel = healthQuery.isPending
     ? 'Checking API...'
@@ -52,13 +171,47 @@ function RootLayout() {
             </div>
           </div>
 
-          <span
-            data-testid="api-health-badge"
-            className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium ${statusTone}`}
-          >
-            {statusLabel}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid="api-health-badge"
+              className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium ${statusTone}`}
+            >
+              {statusLabel}
+            </span>
+
+            <button
+              type="button"
+              data-testid="active-profile-button"
+              onClick={() => setShowProfileSwitcher(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-200 transition hover:bg-sky-500/20"
+            >
+              <span>{activeProfile ? activeProfile.name : 'Switch profile'}</span>
+              {activeProfile && (
+                <span className="text-sky-400/80">({activeProfile.kind})</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
+              className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-300 transition hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-60"
+            >
+              {signingOut ? 'Signing out...' : 'Sign out'}
+            </button>
+          </div>
         </div>
+
+        {signOutError && (
+          <div className="mx-auto max-w-6xl px-4 pb-3">
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200"
+            >
+              {signOutError}
+            </div>
+          </div>
+        )}
 
         <nav aria-label="Primary" className="mx-auto max-w-6xl px-4 pb-3">
           <ul className="flex flex-wrap gap-2">

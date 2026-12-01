@@ -39,9 +39,18 @@ VALUES (?, ?);
 DELETE FROM profile_members
 WHERE household_profile_id = ? AND member_profile_id = ?;
 
+-- name: ClearProfileMembers :exec
+DELETE FROM profile_members
+WHERE household_profile_id = ?;
+
 -- name: ListProfileMembers :many
 SELECT p.*
 FROM profiles p
 INNER JOIN profile_members pm ON pm.member_profile_id = p.id
 WHERE pm.household_profile_id = ?
 ORDER BY p.name ASC;
+
+-- name: ListAllProfileMembers :many
+SELECT household_profile_id, member_profile_id
+FROM profile_members
+ORDER BY household_profile_id ASC, member_profile_id ASC;

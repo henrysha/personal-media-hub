@@ -11,6 +11,8 @@ import (
 
 type Querier interface {
 	AddProfileMember(ctx context.Context, arg AddProfileMemberParams) error
+	ClearActiveProfileForOtherSessions(ctx context.Context, arg ClearActiveProfileForOtherSessionsParams) error
+	ClearProfileMembers(ctx context.Context, householdProfileID string) error
 	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	CreateWatchEvent(ctx context.Context, arg CreateWatchEventParams) (WatchEvent, error)
@@ -27,11 +29,13 @@ type Querier interface {
 	GetMediaTitleByTMDB(ctx context.Context, arg GetMediaTitleByTMDBParams) (MediaTitle, error)
 	GetProfile(ctx context.Context, id string) (Profile, error)
 	GetProfileByName(ctx context.Context, name string) (Profile, error)
+	GetSessionByID(ctx context.Context, id string) (Session, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (Session, error)
 	GetSetting(ctx context.Context, key string) (Setting, error)
 	GetWatchEvent(ctx context.Context, id string) (WatchEvent, error)
 	ListActiveWatchEventsByProfile(ctx context.Context, profileID sql.NullString) ([]WatchEvent, error)
 	ListAliasesByTitle(ctx context.Context, titleID string) ([]MediaTitleAlias, error)
+	ListAllProfileMembers(ctx context.Context) ([]ProfileMember, error)
 	ListAvailabilityByTitle(ctx context.Context, arg ListAvailabilityByTitleParams) ([]Availability, error)
 	ListEpisodesByTitle(ctx context.Context, titleID string) ([]Episode, error)
 	ListLibraryEntriesByProfile(ctx context.Context, profileID string) ([]LibraryEntry, error)

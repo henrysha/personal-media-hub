@@ -10,6 +10,9 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/henrysha/personal-media-hub/internal/auth"
+	"github.com/henrysha/personal-media-hub/internal/config"
+	"github.com/henrysha/personal-media-hub/internal/db"
 )
 
 const (
@@ -17,10 +20,34 @@ const (
 	APIVersion = "0.2.0"
 )
 
-// Server holds the HTTP router and Huma OpenAPI 3.1 contract instance.
+// ServerOptions configures the HTTP server, security middleware, and handlers.
+type ServerOptions struct {
+	SPAFS                 fs.FS
+	DB                    *db.DB
+	AppHost               string
+	AppPort               int
+	AppOrigin             string
+	ExtraDevOrigins       []string
+	TrustedProxies        []string
+	AuthSecret            string
+	HouseholdPasswordHash string
+	SecureCookie          bool
+	LoginRateLimiter      *auth.LoginRateLimiter
+	PINRateLimiter        *auth.PINRateLimiter
+	Argon2Params          *auth.Argon2Params
+}
+
+// Server holds the HTTP router, Huma OpenAPI 3.1 contract, and auth services.
 type Server struct {
-	router chi.Router
-	api    huma.API
+	router                chi.Router
+	api                   huma.API
+	db                    *db.DB
+	sessions              *auth.SessionManager
+	trustedProxies        *auth.TrustedProxyList
+	loginLimiter          *auth.LoginRateLimiter
+	pinLimiter            *auth.PINRateLimiter
+	householdPasswordHash string
+	argon2Params          auth.Argon2Params
 }
 
 // HealthOutput is the response envelope for GET /api/health.
@@ -31,13 +58,74 @@ type HealthOutput struct {
 	}
 }
 
-// NewServer builds the chi + Huma v2 HTTP router and mounts the embedded SPA
-// fallback handler when spaFS is non-nil. Unknown /api/* routes always return
-// a JSON 404 and are never masked by the SPA fallback.
-func NewServer(spaFS fs.FS) *Server {
+// NewServer builds the chi + Huma v2 HTTP router with Host, Auth/Session,
+// Origin/CSRF, and CSP/security-header middleware, and mounts the embedded SPA
+// fallback handler when opts.SPAFS is non-nil. Unknown /api/* routes always
+// return a JSON error and are never masked by the SPA fallback.
+func NewServer(opts ServerOptions) *Server {
+	appHost := opts.AppHost
+	if appHost == "" {
+		appHost = config.DefaultAppHost
+	}
+	appPort := opts.AppPort
+	if appPort == 0 {
+		appPort = config.DefaultAppPort
+	}
+
+	trustedProxies, err := auth.ParseTrustedProxies(opts.TrustedProxies)
+	if err != nil {
+		trustedProxies = &auth.TrustedProxyList{}
+	}
+
+	loginLimiter := opts.LoginRateLimiter
+	if loginLimiter == nil {
+		loginLimiter = auth.NewLoginRateLimiter(0, 0, 0)
+	}
+
+	pinLimiter := opts.PINRateLimiter
+	if pinLimiter == nil {
+		pinLimiter = auth.NewPINRateLimiter(0, 0, 0)
+	}
+
+	argonParams := auth.DefaultArgon2Params()
+	if opts.Argon2Params != nil {
+		argonParams = *opts.Argon2Params
+	}
+
+	var sessions *auth.SessionManager
+	if opts.DB != nil && opts.AuthSecret != "" {
+		sessions = auth.NewSessionManager(opts.DB, opts.AuthSecret, opts.SecureCookie)
+	}
+
+	srv := &Server{
+		db:                    opts.DB,
+		sessions:              sessions,
+		trustedProxies:        trustedProxies,
+		loginLimiter:          loginLimiter,
+		pinLimiter:            pinLimiter,
+		householdPasswordHash: opts.HouseholdPasswordHash,
+		argon2Params:          argonParams,
+	}
+
+	devOrigins := opts.ExtraDevOrigins
+	if len(devOrigins) == 0 {
+		devOrigins = defaultDevOrigins()
+	}
+
+	secCfg := auth.SecurityConfig{
+		AppHost:         appHost,
+		AppPort:         appPort,
+		AppOrigin:       opts.AppOrigin,
+		ExtraDevOrigins: devOrigins,
+		SessionManager:  sessions,
+	}
+
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
-	r.Use(securityHeadersMiddleware)
+	r.Use(attachRequestContextMiddleware)
+	r.Use(auth.SecurityHeadersMiddleware)
+	r.Use(auth.HostAllowlistMiddleware(secCfg))
+	r.Use(auth.APIAuthAndCSRFMiddleware(secCfg))
 
 	cfg := huma.DefaultConfig(APITitle, APIVersion)
 	cfg.OpenAPIPath = "/api/openapi"
@@ -48,14 +136,13 @@ func NewServer(spaFS fs.FS) *Server {
 	cfg.Info.Description = "Private local-first Personal Media Hub REST API (OpenAPI 3.1)."
 
 	humaAPI := humachi.New(r, cfg)
-	registerRoutes(humaAPI)
+	srv.router = r
+	srv.api = humaAPI
+	srv.registerRoutes()
 
-	r.NotFound(newFallbackHandler(spaFS))
+	r.NotFound(newFallbackHandler(opts.SPAFS))
 
-	return &Server{
-		router: r,
-		api:    humaAPI,
-	}
+	return srv
 }
 
 // Handler returns the root http.Handler.
@@ -70,11 +157,11 @@ func (s *Server) OpenAPIJSON() ([]byte, error) {
 
 // OpenAPISpec returns the OpenAPI 3.1 JSON specification without needing a live listener.
 func OpenAPISpec() ([]byte, error) {
-	return NewServer(nil).OpenAPIJSON()
+	return NewServer(ServerOptions{}).OpenAPIJSON()
 }
 
-func registerRoutes(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerRoutes() {
+	huma.Register(s.api, huma.Operation{
 		OperationID: "get-health",
 		Method:      http.MethodGet,
 		Path:        "/api/health",
@@ -86,13 +173,7 @@ func registerRoutes(api huma.API) {
 		resp.Body.Status = "ok"
 		return resp, nil
 	})
-}
 
-func securityHeadersMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		next.ServeHTTP(w, r)
-	})
+	s.registerAuthRoutes()
+	s.registerProfileRoutes()
 }

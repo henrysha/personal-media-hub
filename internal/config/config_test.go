@@ -151,8 +151,37 @@ func TestLoadValidationErrors(t *testing.T) {
 }
 
 func TestValidateServeNonLoopbackGuard(t *testing.T) {
-	t.Run("loopback defaults allowed", func(t *testing.T) {
+	// Valid Argon2id PHC string with 16-byte salt and 32-byte key.
+	const validHash = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+	t.Run("loopback refused without auth credentials", func(t *testing.T) {
 		cfg, err := Load(mapGetenv(nil), nil)
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if err := cfg.ValidateServe(); err == nil {
+			t.Error("expected ValidateServe() to refuse loopback startup without AUTH_SECRET and HOUSEHOLD_PASSWORD_HASH")
+		}
+	})
+
+	t.Run("loopback refused with invalid password hash", func(t *testing.T) {
+		cfg, err := Load(mapGetenv(map[string]string{
+			"AUTH_SECRET":             strings.Repeat("x", 32),
+			"HOUSEHOLD_PASSWORD_HASH": "not-an-argon2id-hash",
+		}), nil)
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if err := cfg.ValidateServe(); err == nil {
+			t.Error("expected ValidateServe() to reject malformed HOUSEHOLD_PASSWORD_HASH")
+		}
+	})
+
+	t.Run("loopback allowed when auth credentials are valid", func(t *testing.T) {
+		cfg, err := Load(mapGetenv(map[string]string{
+			"AUTH_SECRET":             strings.Repeat("x", 32),
+			"HOUSEHOLD_PASSWORD_HASH": validHash,
+		}), nil)
 		if err != nil {
 			t.Fatalf("Load() error: %v", err)
 		}
@@ -179,7 +208,7 @@ func TestValidateServeNonLoopbackGuard(t *testing.T) {
 			"APP_ORIGIN":              "http://media.internal",
 			"TRUSTED_PROXIES":         "127.0.0.1",
 			"AUTH_SECRET":             strings.Repeat("x", 32),
-			"HOUSEHOLD_PASSWORD_HASH": "$argon2id$v=19$m=65536,t=3,p=2$salt$hash",
+			"HOUSEHOLD_PASSWORD_HASH": validHash,
 		}), nil)
 		if err != nil {
 			t.Fatalf("Load() error: %v", err)
@@ -195,13 +224,16 @@ func TestValidateServeNonLoopbackGuard(t *testing.T) {
 			"APP_ORIGIN":              "https://media.internal",
 			"TRUSTED_PROXIES":         "127.0.0.1,100.64.0.0/10",
 			"AUTH_SECRET":             strings.Repeat("x", 32),
-			"HOUSEHOLD_PASSWORD_HASH": "$argon2id$v=19$m=65536,t=3,p=2$salt$hash",
+			"HOUSEHOLD_PASSWORD_HASH": validHash,
 		}), nil)
 		if err != nil {
 			t.Fatalf("Load() error: %v", err)
 		}
 		if err := cfg.ValidateServe(); err != nil {
 			t.Errorf("ValidateServe() unexpected error: %v", err)
+		}
+		if !cfg.UsesHTTPS() {
+			t.Error("expected UsesHTTPS() = true for https:// APP_ORIGIN")
 		}
 	})
 }

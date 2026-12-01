@@ -25,6 +25,16 @@ func (q *Queries) AddProfileMember(ctx context.Context, arg AddProfileMemberPara
 	return err
 }
 
+const clearProfileMembers = `-- name: ClearProfileMembers :exec
+DELETE FROM profile_members
+WHERE household_profile_id = ?
+`
+
+func (q *Queries) ClearProfileMembers(ctx context.Context, householdProfileID string) error {
+	_, err := q.db.ExecContext(ctx, clearProfileMembers, householdProfileID)
+	return err
+}
+
 const createProfile = `-- name: CreateProfile :one
 INSERT INTO profiles (id, name, kind, pin_hash, preferences_json, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -114,6 +124,35 @@ func (q *Queries) GetProfileByName(ctx context.Context, name string) (Profile, e
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const listAllProfileMembers = `-- name: ListAllProfileMembers :many
+SELECT household_profile_id, member_profile_id
+FROM profile_members
+ORDER BY household_profile_id ASC, member_profile_id ASC
+`
+
+func (q *Queries) ListAllProfileMembers(ctx context.Context) ([]ProfileMember, error) {
+	rows, err := q.db.QueryContext(ctx, listAllProfileMembers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProfileMember{}
+	for rows.Next() {
+		var i ProfileMember
+		if err := rows.Scan(&i.HouseholdProfileID, &i.MemberProfileID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listProfileMembers = `-- name: ListProfileMembers :many

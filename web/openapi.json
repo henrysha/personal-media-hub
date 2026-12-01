@@ -1,6 +1,49 @@
 {
   "components": {
     "schemas": {
+      "CreateProfileInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "Profile kind",
+            "enum": [
+              "individual",
+              "household"
+            ],
+            "type": "string"
+          },
+          "member_profile_ids": {
+            "description": "Optional member profile IDs (household profiles only)",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Unique profile display name",
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "pin": {
+            "description": "Optional 4-6 digit numeric PIN",
+            "type": "string"
+          },
+          "preferences": {
+            "additionalProperties": {},
+            "description": "Optional viewer preferences",
+            "type": "object"
+          }
+        },
+        "required": [
+          "name",
+          "kind"
+        ],
+        "type": "object"
+      },
       "ErrorDetail": {
         "additionalProperties": false,
         "properties": {
@@ -88,6 +131,228 @@
           "status"
         ],
         "type": "object"
+      },
+      "ListProfilesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "profiles"
+        ],
+        "type": "object"
+      },
+      "LoginInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "description": "Household password",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "type": "object"
+      },
+      "LogoutOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "clear_client_cache": {
+            "description": "Instructs the PWA client to wipe IndexedDB and CacheStorage",
+            "type": "boolean"
+          },
+          "logged_out": {
+            "description": "Confirms the server-side session was deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "logged_out",
+          "clear_client_cache"
+        ],
+        "type": "object"
+      },
+      "ProfileDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "description": "Creation timestamp (UTC RFC3339)",
+            "type": "string"
+          },
+          "has_pin": {
+            "description": "Whether this profile is protected by a 4-6 digit PIN",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Profile UUID",
+            "type": "string"
+          },
+          "is_locked": {
+            "description": "Whether this profile is currently PIN-locked in the caller's session",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "Profile kind (individual or household)",
+            "enum": [
+              "individual",
+              "household"
+            ],
+            "type": "string"
+          },
+          "member_profile_ids": {
+            "description": "Member individual profile IDs (omitted when profile is PIN-locked)",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Display name",
+            "type": "string"
+          },
+          "preferences": {
+            "additionalProperties": {},
+            "description": "Arbitrary non-secret viewer preferences (omitted when profile is PIN-locked)",
+            "type": "object"
+          },
+          "updated_at": {
+            "description": "Last update timestamp (UTC RFC3339)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "has_pin",
+          "is_locked",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SelectProfileInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "pin": {
+            "description": "4-6 digit PIN required when selecting a locked profile",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SelectProfileOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "active_profile_id": {
+            "type": "string"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ProfileDTO"
+          },
+          "unlocked_profile_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "profile",
+          "active_profile_id",
+          "unlocked_profile_ids"
+        ],
+        "type": "object"
+      },
+      "SessionResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "active_profile_id": {
+            "description": "Currently active viewer profile ID, or null if none selected",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authenticated": {
+            "description": "Whether the current session is authenticated",
+            "type": "boolean"
+          },
+          "csrf_token": {
+            "description": "Session-bound CSRF token required in X-CSRF-Token for mutations",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Session expiration timestamp (UTC RFC3339)",
+            "type": "string"
+          },
+          "unlocked_profile_ids": {
+            "description": "Profile IDs unlocked with a PIN in this session",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "authenticated",
+          "active_profile_id",
+          "unlocked_profile_ids",
+          "csrf_token",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "UpdateProfileInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "clear_pin": {
+            "description": "Remove the existing PIN from this profile",
+            "type": "boolean"
+          },
+          "member_profile_ids": {
+            "description": "Replacement member profile IDs (household profiles only)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Updated display name",
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "pin": {
+            "description": "New 4-6 digit numeric PIN",
+            "type": "string"
+          },
+          "preferences": {
+            "additionalProperties": {},
+            "description": "Replacement viewer preferences",
+            "type": "object"
+          }
+        },
+        "type": "object"
       }
     }
   },
@@ -98,6 +363,131 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/auth/login": {
+      "post": {
+        "description": "Rate-limited Argon2id household password login that sets an HttpOnly session cookie.",
+        "operationId": "auth-login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Household login",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "description": "Deletes the current server-side session, clears the session cookie, and instructs the client to wipe offline caches.",
+        "operationId": "auth-logout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Clear-Site-Data": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Sign out",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/auth/session": {
+      "get": {
+        "description": "Returns authenticated session metadata including active profile, unlocked profile IDs, and CSRF token.",
+        "operationId": "auth-get-session",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get current session",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "description": "Unauthenticated liveness probe returning minimal status with zero personal metadata.",
@@ -127,6 +517,221 @@
         "summary": "Health check",
         "tags": [
           "System"
+        ]
+      }
+    },
+    "/api/profiles": {
+      "get": {
+        "description": "Lists viewer profiles for the picker, redacting preferences and household members for PIN-locked profiles until unlocked in the session.",
+        "operationId": "list-profiles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListProfilesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List viewer profiles",
+        "tags": [
+          "Profiles"
+        ]
+      },
+      "post": {
+        "description": "Creates an individual or household profile with optional member mappings and optional 4-6 digit Argon2id PIN.",
+        "operationId": "create-profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProfileInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileDTO"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create viewer profile",
+        "tags": [
+          "Profiles"
+        ]
+      }
+    },
+    "/api/profiles/{id}": {
+      "delete": {
+        "description": "Deletes a viewer profile. Requires the profile to be unlocked in the current session if PIN-protected.",
+        "operationId": "delete-profile",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete viewer profile",
+        "tags": [
+          "Profiles"
+        ]
+      },
+      "patch": {
+        "description": "Updates profile name, preferences, household members, or PIN. Requires the profile to be unlocked in the current session if PIN-protected; PIN changes invalidate prior unlock grants in other sessions.",
+        "operationId": "update-profile",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProfileInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update viewer profile",
+        "tags": [
+          "Profiles"
+        ]
+      }
+    },
+    "/api/profiles/{id}/select": {
+      "post": {
+        "description": "Sets the active viewer profile on the current session, verifying and recording a versioned unlock grant when PIN-protected (rate-limited on failed attempts).",
+        "operationId": "select-profile",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SelectProfileInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelectProfileOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Select active profile",
+        "tags": [
+          "Profiles"
         ]
       }
     }

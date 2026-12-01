@@ -18,6 +18,11 @@ SELECT *
 FROM sessions
 WHERE token_hash = ?;
 
+-- name: GetSessionByID :one
+SELECT *
+FROM sessions
+WHERE id = ?;
+
 -- name: UpdateSessionActivity :exec
 UPDATE sessions
 SET last_seen_at = ?,
@@ -30,6 +35,11 @@ SET active_profile_id = ?,
     unlocked_profiles_json = ?,
     last_seen_at = ?
 WHERE id = ?;
+
+-- name: ClearActiveProfileForOtherSessions :exec
+UPDATE sessions
+SET active_profile_id = NULL
+WHERE active_profile_id = ? AND id <> ?;
 
 -- name: DeleteSession :exec
 DELETE FROM sessions

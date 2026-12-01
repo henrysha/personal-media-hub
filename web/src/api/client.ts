@@ -1,20 +1,232 @@
-import type { paths } from './schema';
+import type { components, paths } from './schema';
 
 export type HealthResponse =
   paths['/api/health']['get']['responses']['200']['content']['application/json'];
+export type SessionResponse = components['schemas']['SessionResponseBody'];
+export type LogoutResponse = components['schemas']['LogoutOutputBody'];
+export type Profile = components['schemas']['ProfileDTO'];
+export type CreateProfileBody = components['schemas']['CreateProfileInputBody'];
+export type UpdateProfileBody = components['schemas']['UpdateProfileInputBody'];
+export type SelectProfileResponse = components['schemas']['SelectProfileOutputBody'];
 
-export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
-  const response = await fetch('/api/health', {
-    method: 'GET',
-    headers: {
-      Accept: 'application/json',
-    },
-    signal,
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: string;
+  readonly retryAfter?: string;
+
+  constructor(status: number, detail: string, retryAfter?: string) {
+    super(detail);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = detail;
+    this.retryAfter = retryAfter;
+  }
+}
+
+let currentCSRFToken: string | null = null;
+
+export function setCSRFToken(token: string | null): void {
+  currentCSRFToken = token;
+}
+
+export function getCSRFToken(): string | null {
+  return currentCSRFToken;
+}
+
+export function clearCSRFToken(): void {
+  currentCSRFToken = null;
+}
+
+async function parseErrorDetail(response: Response): Promise<string> {
+  try {
+    const data = (await response.json()) as { detail?: string; title?: string };
+    if (data.detail) {
+      return data.detail;
+    }
+    if (data.title) {
+      return data.title;
+    }
+  } catch {
+    // Fall through to status text
+  }
+  return response.statusText || `Request failed with status ${response.status}`;
+}
+
+async function apiRequest<T>(
+  path: string,
+  options: {
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+    body?: unknown;
+    signal?: AbortSignal;
+    includeCSRF?: boolean;
+  },
+): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const isMutation = options.method !== 'GET';
+  if (isMutation && options.includeCSRF !== false && currentCSRFToken) {
+    headers['X-CSRF-Token'] = currentCSRFToken;
+  }
+
+  const response = await fetch(path, {
+    method: options.method,
+    credentials: 'same-origin',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
   });
 
   if (!response.ok) {
-    throw new Error(`Health check failed with status ${response.status}`);
+    const detail = await parseErrorDetail(response);
+    throw new ApiError(
+      response.status,
+      detail,
+      response.headers.get('Retry-After') ?? undefined,
+    );
   }
 
-  return (await response.json()) as HealthResponse;
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
+  return apiRequest<HealthResponse>('/api/health', { method: 'GET', signal });
+}
+
+export async function fetchSession(
+  signal?: AbortSignal,
+): Promise<SessionResponse | null> {
+  try {
+    const session = await apiRequest<SessionResponse>('/api/auth/session', {
+      method: 'GET',
+      signal,
+    });
+    setCSRFToken(session.csrf_token);
+    return session;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      clearCSRFToken();
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function login(password: string): Promise<SessionResponse> {
+  const session = await apiRequest<SessionResponse>('/api/auth/login', {
+    method: 'POST',
+    body: { password },
+    includeCSRF: false,
+  });
+  setCSRFToken(session.csrf_token);
+  return session;
+}
+
+export async function logout(): Promise<LogoutResponse> {
+  try {
+    const resp = await apiRequest<LogoutResponse>('/api/auth/logout', {
+      method: 'POST',
+    });
+    clearCSRFToken();
+    return resp;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      clearCSRFToken();
+    }
+    throw err;
+  }
+}
+
+export async function listProfiles(signal?: AbortSignal): Promise<Profile[]> {
+  const resp = await apiRequest<{ profiles: Profile[] | null }>('/api/profiles', {
+    method: 'GET',
+    signal,
+  });
+  return resp.profiles ?? [];
+}
+
+export async function createProfile(body: CreateProfileBody): Promise<Profile> {
+  return apiRequest<Profile>('/api/profiles', {
+    method: 'POST',
+    body,
+  });
+}
+
+export async function updateProfile(
+  id: string,
+  body: UpdateProfileBody,
+): Promise<Profile> {
+  return apiRequest<Profile>(`/api/profiles/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export async function deleteProfile(id: string): Promise<void> {
+  return apiRequest<void>(`/api/profiles/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function selectProfile(
+  id: string,
+  pin?: string,
+): Promise<SelectProfileResponse> {
+  return apiRequest<SelectProfileResponse>(
+    `/api/profiles/${encodeURIComponent(id)}/select`,
+    {
+      method: 'POST',
+      body: pin ? { pin } : {},
+    },
+  );
+}
+
+/**
+ * Wipes browser CacheStorage and IndexedDB caches on sign-out per Design Doc 12.5.
+ */
+export async function clearClientCaches(): Promise<void> {
+  if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((key) => caches.delete(key)));
+    } catch {
+      // Ignore storage permission errors in restricted contexts
+    }
+  }
+
+  if (typeof indexedDB !== 'undefined') {
+    try {
+      const dbNames = new Set<string>(['keyval-store', 'mediahub-query-cache']);
+      if (typeof indexedDB.databases === 'function') {
+        const dbs = await indexedDB.databases();
+        for (const info of dbs) {
+          if (info.name) {
+            dbNames.add(info.name);
+          }
+        }
+      }
+      await Promise.all(
+        Array.from(dbNames).map(
+          (name) =>
+            new Promise<void>((resolve) => {
+              const req = indexedDB.deleteDatabase(name);
+              req.onsuccess = () => resolve();
+              req.onerror = () => resolve();
+              req.onblocked = () => resolve();
+            }),
+        ),
+      );
+    } catch {
+      // Ignore IndexedDB errors in jsdom / private browsing
+    }
+  }
 }

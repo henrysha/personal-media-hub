@@ -10,6 +10,22 @@ import (
 	"database/sql"
 )
 
+const clearActiveProfileForOtherSessions = `-- name: ClearActiveProfileForOtherSessions :exec
+UPDATE sessions
+SET active_profile_id = NULL
+WHERE active_profile_id = ? AND id <> ?
+`
+
+type ClearActiveProfileForOtherSessionsParams struct {
+	ActiveProfileID sql.NullString `json:"active_profile_id"`
+	ID              string         `json:"id"`
+}
+
+func (q *Queries) ClearActiveProfileForOtherSessions(ctx context.Context, arg ClearActiveProfileForOtherSessionsParams) error {
+	_, err := q.db.ExecContext(ctx, clearActiveProfileForOtherSessions, arg.ActiveProfileID, arg.ID)
+	return err
+}
+
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (
     id,
@@ -83,6 +99,29 @@ WHERE id = ?
 func (q *Queries) DeleteSession(ctx context.Context, id string) error {
 	_, err := q.db.ExecContext(ctx, deleteSession, id)
 	return err
+}
+
+const getSessionByID = `-- name: GetSessionByID :one
+SELECT id, token_hash, active_profile_id, unlocked_profiles_json, created_at, last_seen_at, expires_at, user_agent, ip_addr
+FROM sessions
+WHERE id = ?
+`
+
+func (q *Queries) GetSessionByID(ctx context.Context, id string) (Session, error) {
+	row := q.db.QueryRowContext(ctx, getSessionByID, id)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.TokenHash,
+		&i.ActiveProfileID,
+		&i.UnlockedProfilesJson,
+		&i.CreatedAt,
+		&i.LastSeenAt,
+		&i.ExpiresAt,
+		&i.UserAgent,
+		&i.IpAddr,
+	)
+	return i, err
 }
 
 const getSessionByTokenHash = `-- name: GetSessionByTokenHash :one
