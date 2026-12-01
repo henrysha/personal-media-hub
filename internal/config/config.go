@@ -1,0 +1,284 @@
+package config
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+const (
+	DefaultAppHost         = "127.0.0.1"
+	DefaultAppPort         = 8080
+	DefaultDatabasePath    = "./data/db/media.sqlite"
+	DefaultPosterCacheDir  = "./data/posters"
+	DefaultBackupDir       = "./data/backups"
+	DefaultLogLevel        = "info"
+	DefaultRegion          = "US"
+	DefaultLanguage        = "en-US"
+	DefaultTimezone        = "America/New_York"
+	DefaultBrowserRuntime  = "disabled"
+	MinAuthSecretByteCount = 32
+)
+
+// Config holds typed application configuration loaded from environment variables
+// and optional CLI flags, matching .env.example.
+type Config struct {
+	// Network & explicit loopback bind (C2)
+	AppHost        string
+	AppPort        int
+	AppOrigin      string
+	TrustedProxies []string
+
+	// Storage & logging
+	DatabasePath   string
+	PosterCacheDir string
+	BackupDir      string
+	LogLevel       string
+
+	// Phase 1 household authentication (C1)
+	AuthSecret            string
+	HouseholdPasswordHash string
+
+	// Catalog & regional defaults
+	TMDBReadToken   string
+	DefaultRegion   string
+	DefaultLanguage string
+	DefaultTimezone string
+
+	// Optional browser collection & scheduler (Phase 3)
+	BrowserRuntime  string
+	AsideCLIPath    string
+	SyncEnabled     bool
+	SyncIngestToken string
+}
+
+// ListenAddr returns the explicit host:port bind address.
+func (c Config) ListenAddr() string {
+	return net.JoinHostPort(c.AppHost, strconv.Itoa(c.AppPort))
+}
+
+// IsLoopback reports whether AppHost parses as a loopback IP address (127.0.0.1, ::1, etc.).
+func (c Config) IsLoopback() bool {
+	ip := net.ParseIP(strings.TrimSpace(c.AppHost))
+	return ip != nil && ip.IsLoopback()
+}
+
+// Load parses configuration from getenv (typically os.Getenv) and optional CLI flags.
+// CLI flags take precedence over environment variables, which take precedence over defaults.
+func Load(getenv func(string) string, args []string) (Config, error) {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+
+	cfg := Config{
+		AppHost:               envOrDefault(getenv, "APP_HOST", DefaultAppHost),
+		AppPort:               DefaultAppPort,
+		AppOrigin:             strings.TrimSpace(getenv("APP_ORIGIN")),
+		TrustedProxies:        parseCSV(getenv("TRUSTED_PROXIES")),
+		DatabasePath:          envOrDefault(getenv, "DATABASE_PATH", DefaultDatabasePath),
+		PosterCacheDir:        envOrDefault(getenv, "POSTER_CACHE_DIR", DefaultPosterCacheDir),
+		BackupDir:             envOrDefault(getenv, "BACKUP_DIR", DefaultBackupDir),
+		LogLevel:              strings.ToLower(envOrDefault(getenv, "LOG_LEVEL", DefaultLogLevel)),
+		AuthSecret:            getenv("AUTH_SECRET"),
+		HouseholdPasswordHash: getenv("HOUSEHOLD_PASSWORD_HASH"),
+		TMDBReadToken:         getenv("TMDB_READ_TOKEN"),
+		DefaultRegion:         envOrDefault(getenv, "DEFAULT_REGION", DefaultRegion),
+		DefaultLanguage:       envOrDefault(getenv, "DEFAULT_LANGUAGE", DefaultLanguage),
+		DefaultTimezone:       envOrDefault(getenv, "DEFAULT_TIMEZONE", DefaultTimezone),
+		BrowserRuntime:        strings.ToLower(envOrDefault(getenv, "BROWSER_RUNTIME", DefaultBrowserRuntime)),
+		AsideCLIPath:          strings.TrimSpace(getenv("ASIDE_CLI_PATH")),
+		SyncIngestToken:       getenv("SYNC_INGEST_TOKEN"),
+	}
+
+	if rawPort := strings.TrimSpace(getenv("APP_PORT")); rawPort != "" {
+		port, err := strconv.Atoi(rawPort)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid APP_PORT %q: %w", rawPort, err)
+		}
+		cfg.AppPort = port
+	}
+
+	if rawSync := strings.TrimSpace(getenv("SYNC_ENABLED")); rawSync != "" {
+		enabled, err := strconv.ParseBool(rawSync)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid SYNC_ENABLED %q: %w", rawSync, err)
+		}
+		cfg.SyncEnabled = enabled
+	}
+
+	if len(args) > 0 {
+		fs := flag.NewFlagSet("mediahub", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+
+		var trustedProxiesFlag string
+		trustedProxiesSet := false
+
+		fs.StringVar(&cfg.AppHost, "host", cfg.AppHost, "HTTP bind host (default 127.0.0.1)")
+		fs.IntVar(&cfg.AppPort, "port", cfg.AppPort, "HTTP bind port (default 8080)")
+		fs.StringVar(&cfg.AppOrigin, "origin", cfg.AppOrigin, "Explicit external origin (https://...)")
+		fs.Func("trusted-proxies", "Comma-separated trusted reverse-proxy IPs/CIDRs", func(v string) error {
+			trustedProxiesFlag = v
+			trustedProxiesSet = true
+			return nil
+		})
+		fs.StringVar(&cfg.DatabasePath, "database-path", cfg.DatabasePath, "SQLite database path")
+		fs.StringVar(&cfg.PosterCacheDir, "poster-cache-dir", cfg.PosterCacheDir, "Local poster cache directory")
+		fs.StringVar(&cfg.BackupDir, "backup-dir", cfg.BackupDir, "Backup directory")
+		fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "Log level (debug, info, warn, error)")
+
+		if err := fs.Parse(args); err != nil {
+			return Config{}, err
+		}
+		if trustedProxiesSet {
+			cfg.TrustedProxies = parseCSV(trustedProxiesFlag)
+		}
+		cfg.LogLevel = strings.ToLower(strings.TrimSpace(cfg.LogLevel))
+		cfg.AppOrigin = strings.TrimSpace(cfg.AppOrigin)
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+
+	return cfg, nil
+}
+
+// Validate checks syntactic and domain validity of all configured fields.
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.AppHost) == "" {
+		return errors.New("APP_HOST must not be empty")
+	}
+	if c.AppPort < 1 || c.AppPort > 65535 {
+		return fmt.Errorf("APP_PORT must be between 1 and 65535, got %d", c.AppPort)
+	}
+
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("LOG_LEVEL must be one of debug, info, warn, error; got %q", c.LogLevel)
+	}
+
+	switch c.BrowserRuntime {
+	case "disabled", "aside", "playwright":
+	default:
+		return fmt.Errorf("BROWSER_RUNTIME must be one of disabled, aside, playwright; got %q", c.BrowserRuntime)
+	}
+
+	if c.AppOrigin != "" {
+		if err := validateOrigin(c.AppOrigin, false); err != nil {
+			return fmt.Errorf("invalid APP_ORIGIN: %w", err)
+		}
+	}
+
+	for _, entry := range c.TrustedProxies {
+		if err := validateIPOrCIDR(entry); err != nil {
+			return fmt.Errorf("invalid TRUSTED_PROXIES entry %q: %w", entry, err)
+		}
+	}
+
+	return nil
+}
+
+// ValidateServe enforces the fail-closed startup guard (C2):
+// Non-loopback bindings are refused unless AUTH_SECRET (>= 32 bytes),
+// HOUSEHOLD_PASSWORD_HASH, APP_ORIGIN (https://...), and TRUSTED_PROXIES
+// are all explicitly configured and valid.
+func (c Config) ValidateServe() error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+
+	if c.IsLoopback() {
+		return nil
+	}
+
+	var missing []string
+	if len(c.AuthSecret) < MinAuthSecretByteCount {
+		missing = append(missing, fmt.Sprintf("AUTH_SECRET (>= %d bytes)", MinAuthSecretByteCount))
+	}
+	if strings.TrimSpace(c.HouseholdPasswordHash) == "" {
+		missing = append(missing, "HOUSEHOLD_PASSWORD_HASH")
+	}
+	if c.AppOrigin == "" {
+		missing = append(missing, "APP_ORIGIN (https://...)")
+	} else if err := validateOrigin(c.AppOrigin, true); err != nil {
+		return fmt.Errorf("refusing non-loopback bind on %s: invalid APP_ORIGIN: %w", c.AppHost, err)
+	}
+	if len(c.TrustedProxies) == 0 {
+		missing = append(missing, "TRUSTED_PROXIES")
+	}
+
+	if len(missing) > 0 {
+		return fmt.Errorf(
+			"refusing non-loopback bind on %s without required security configuration: %s",
+			c.AppHost,
+			strings.Join(missing, ", "),
+		)
+	}
+
+	return nil
+}
+
+func validateOrigin(raw string, requireHTTPS bool) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if requireHTTPS && u.Scheme != "https" {
+		return errors.New("must use https scheme")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("scheme must be http or https")
+	}
+	if u.Host == "" {
+		return errors.New("host must not be empty")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return errors.New("origin must not include a path")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("origin must not include query or fragment")
+	}
+	return nil
+}
+
+func validateIPOrCIDR(raw string) error {
+	if _, err := netip.ParseAddr(raw); err == nil {
+		return nil
+	}
+	if _, err := netip.ParsePrefix(raw); err == nil {
+		return nil
+	}
+	return errors.New("must be a valid IP address or CIDR prefix")
+}
+
+func envOrDefault(getenv func(string) string, key, fallback string) string {
+	if val := strings.TrimSpace(getenv(key)); val != "" {
+		return val
+	}
+	return fallback
+}
+
+func parseCSV(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}

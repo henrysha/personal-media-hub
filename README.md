@@ -16,6 +16,32 @@ Self-hosted personal and household web/PWA application for discovering movies an
 
 ## Configuration & Local Data
 
-- Copy `.env.example` to `.env` (with `0600` file permissions) and configure `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, and `TMDB_READ_TOKEN`.
-- By default, `mediahub` binds strictly to loopback (`127.0.0.1:8080`) and refuses non-loopback binding unless `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, `APP_ORIGIN`, and `TRUSTED_PROXIES` are explicitly configured.
+- Copy `.env.example` to `.env` (with `0600` file permissions) and configure `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, and `TMDB_READ_TOKEN`. `mediahub` reads configuration from process environment variables (and CLI flags), so export `.env` in your shell before starting the server:
+  ```bash
+  set -a && source .env && set +a
+  ```
+- By default, `mediahub` binds strictly to loopback (`127.0.0.1:8080`) and refuses non-loopback binding unless `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, `APP_ORIGIN`, and `TRUSTED_PROXIES` are explicitly configured (and stays loopback-only in the Phase 1 scaffold until security middleware is wired).
 - Mutable runtime state—SQLite database (`./data/db/media.sqlite`), cached poster thumbnails (`./data/posters/`), hot backups (`./data/backups/`), optional browser profiles (`./data/browser-profiles/`), and diagnostics (`./data/debug/`)—lives under `data/`, which is gitignored.
+
+## Development & Build
+
+```bash
+# 1. Install frontend dependencies
+cd web && npm ci && cd ..
+
+# 2. Emit OpenAPI 3.1 spec and generate TypeScript types into web/src/api/
+make openapi
+
+# 3. Run dev workflow (two terminals; works on a clean checkout without web/dist)
+#    make go-dev uses -tags dev to skip embedding web/dist while Vite proxies /api -> http://127.0.0.1:8080
+make go-dev
+make web-dev
+
+# 4. Build reproducible single binary (builds web/dist first, then embeds it via go:embed with CGO_ENABLED=0)
+#    Note: run `make web-build` before invoking `CGO_ENABLED=0 go build ./cmd/mediahub` directly.
+make build
+./bin/mediahub serve
+
+# 5. Run full test suite (OpenAPI freshness check, web production build, Vitest, and go test -race ./...)
+make test
+```
