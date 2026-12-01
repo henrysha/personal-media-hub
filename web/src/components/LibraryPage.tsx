@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { listLibrary, type LibraryTab } from '../api/client';
 import { useActiveProfileId } from '../hooks/useLibrary';
+import { useOffline } from '../offline/connection';
 import {
   ErrorAlert,
   Poster,
@@ -25,6 +26,7 @@ export const LIBRARY_TABS: { id: LibraryTab; label: string }[] = [
 const PAGE_SIZE = 12;
 
 export function LibraryPage() {
+  const offline = useOffline();
   const profileId = useActiveProfileId();
   const [tab, setTab] = useState<LibraryTab>('watching');
   const [offset, setOffset] = useState(0);
@@ -94,14 +96,17 @@ export function LibraryPage() {
         Watchlist only
       </label>
 
-      {libraryQuery.isError && (
+      {offline && !data && (
+        <p className="text-sm text-slate-400">This library view has not been cached. Open it when Media Hub reconnects.</p>
+      )}
+      {!offline && libraryQuery.isError && !data && (
         <ErrorAlert message={errorMessage(libraryQuery.error, 'Failed to load library.')} />
       )}
-      {libraryQuery.isPending && profileId && (
+      {!offline && libraryQuery.isPending && profileId && (
         <p className="text-sm text-slate-400">Loading library...</p>
       )}
 
-      {libraryQuery.isSuccess && items.length === 0 && (
+      {data && items.length === 0 && (
         <p
           data-testid="library-empty"
           className="rounded-xl border border-dashed border-slate-700 px-4 py-8 text-center text-sm text-slate-400"

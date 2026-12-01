@@ -1,3 +1,4 @@
+import { useOffline } from '../offline/connection';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -121,6 +122,7 @@ function HistoryRow({
           <div className="flex gap-2">
             <button
               type="button"
+              disabled={busy}
               onClick={() => {
                 const fields = correctionFields(event);
                 setDate(fields.date);
@@ -133,6 +135,7 @@ function HistoryRow({
             </button>
             <button
               type="button"
+              disabled={busy}
               onClick={() => setConfirmingVoid(true)}
               className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:border-rose-500/50 hover:text-rose-200"
             >
@@ -227,6 +230,7 @@ function HistoryRow({
 }
 
 export function HistoryPage() {
+  const offline = useOffline();
   const profileId = useActiveProfileId();
   const invalidate = useInvalidateTracking();
   const [offset, setOffset] = useState(0);
@@ -313,7 +317,7 @@ export function HistoryPage() {
             <HistoryRow
               key={event.id}
               event={event}
-              busy={correctMutation.isPending || voidMutation.isPending}
+              busy={offline || correctMutation.isPending || voidMutation.isPending}
               onCorrect={async (id, body) => {
                 setFeedback(null);
                 await correctMutation.mutateAsync({ id, body }).catch(() => undefined);

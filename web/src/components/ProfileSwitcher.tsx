@@ -1,3 +1,4 @@
+import { OFFLINE_MESSAGE, useOffline } from '../offline/connection';
 import { useState, type FormEvent } from 'react';
 import {
   ApiError,
@@ -49,6 +50,7 @@ export function ProfileSwitcher({
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
+  const offline = useOffline();
   const individualProfiles = profiles.filter((p) => p.kind === 'individual');
 
   async function handleCardClick(profile: Profile) {
@@ -186,6 +188,8 @@ export function ProfileSwitcher({
             {profiles.length > 0 && (
               <button
                 type="button"
+                disabled={offline}
+                title={offline ? OFFLINE_MESSAGE : undefined}
                 onClick={() => setManageMode((v) => !v)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
               >
@@ -194,6 +198,8 @@ export function ProfileSwitcher({
             )}
             <button
               type="button"
+              disabled={offline}
+              title={offline ? OFFLINE_MESSAGE : undefined}
               onClick={onSignOut}
               className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-300 transition hover:border-rose-500/50 hover:text-rose-200"
             >
@@ -230,7 +236,7 @@ export function ProfileSwitcher({
               >
                 <button
                   type="button"
-                  disabled={busyId === profile.id}
+                  disabled={offline || busyId === profile.id}
                   onClick={() => handleCardClick(profile)}
                   className="flex flex-col items-center text-center focus:outline-none disabled:opacity-60"
                 >
@@ -268,7 +274,7 @@ export function ProfileSwitcher({
                   <div className="mt-4 border-t border-slate-800 pt-3 text-center">
                     <button
                       type="button"
-                      disabled={busyId === profile.id}
+                      disabled={offline || busyId === profile.id}
                       onClick={() => handleDelete(profile)}
                       className="text-xs font-medium text-rose-300 hover:text-rose-200 disabled:opacity-50"
                     >
@@ -390,7 +396,7 @@ export function ProfileSwitcher({
               </button>
               <button
                 type="submit"
-                disabled={creating}
+                disabled={offline || creating}
                 className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
               >
                 {creating ? 'Creating...' : 'Create profile'}
@@ -457,7 +463,7 @@ export function ProfileSwitcher({
                 </button>
                 <button
                   type="submit"
-                  disabled={busyId === pinTarget.id || pinValue.length < 4}
+                  disabled={offline || busyId === pinTarget.id || pinValue.length < 4}
                   className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
                 >
                   {busyId === pinTarget.id ? 'Unlocking...' : 'Unlock'}

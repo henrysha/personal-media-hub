@@ -1,3 +1,4 @@
+import { OFFLINE_MESSAGE, useOffline } from '../offline/connection';
 import { useState, type FormEvent } from 'react';
 import { ApiError, login, type SessionResponse } from '../api/client';
 
@@ -6,6 +7,7 @@ interface SignInScreenProps {
 }
 
 export function SignInScreen({ onSignedIn }: SignInScreenProps) {
+  const offline = useOffline();
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -76,7 +78,7 @@ export function SignInScreen({ onSignedIn }: SignInScreenProps) {
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              disabled={submitting}
+              disabled={offline || submitting}
               placeholder="Enter household password"
               className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-400/30 disabled:opacity-60"
             />
@@ -93,7 +95,8 @@ export function SignInScreen({ onSignedIn }: SignInScreenProps) {
 
           <button
             type="submit"
-            disabled={submitting}
+            title={offline ? OFFLINE_MESSAGE : undefined}
+            disabled={offline || submitting}
             className="w-full rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-400/50 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {submitting ? 'Signing in...' : 'Sign in'}

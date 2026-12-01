@@ -237,17 +237,23 @@ func TestSecurityMatrix_LoginRateLimitingAndTrustedProxies(t *testing.T) {
 func TestSecurityMatrix_HTTPSCookiePrefixAndAttributes(t *testing.T) {
 	srv, password := newTestServer(t, func(opts *ServerOptions) {
 		opts.AppOrigin = "https://media.internal"
+		opts.TrustedProxies = []string{"127.0.0.1/32"}
 		opts.SecureCookie = true
+		opts.LoginRateLimiter = auth.NewLoginRateLimiter(1, 10, time.Minute)
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"`+password+`"}`))
-	req.Host = "media.internal"
-	req.RemoteAddr = "127.0.0.1:50000"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "https://media.internal")
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	attempt := func(clientIP string) *httptest.ResponseRecorder {
+		req := newLocalRequest(http.MethodPost, "/api/auth/login", `{"password":"`+password+`"}`)
+		req.Host = "media.internal"
+		req.Header.Set("Origin", "https://media.internal")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("X-Forwarded-For", clientIP)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
 
+	rec := attempt("192.168.1.10")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("login status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -260,8 +266,44 @@ func TestSecurityMatrix_HTTPSCookiePrefixAndAttributes(t *testing.T) {
 	if c.Name != auth.SessionCookieNameSecure {
 		t.Errorf("cookie name = %q, want %q", c.Name, auth.SessionCookieNameSecure)
 	}
-	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {
-		t.Errorf("unexpected cookie attributes: HttpOnly=%v Secure=%v SameSite=%v Path=%q", c.HttpOnly, c.Secure, c.SameSite, c.Path)
+	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" {
+		t.Errorf("unexpected cookie attributes: HttpOnly=%v Secure=%v SameSite=%v Path=%q Domain=%q", c.HttpOnly, c.Secure, c.SameSite, c.Path, c.Domain)
+	}
+	if rec := attempt("192.168.1.10"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("same forwarded IP status = %d, want 429", rec.Code)
+	}
+	if rec := attempt("192.168.1.11"); rec.Code != http.StatusOK {
+		t.Errorf("different forwarded IP status = %d, want 200", rec.Code)
+	}
+}
+
+func TestSecurityMatrix_UntrustedPeerCannotSpoofHTTPS(t *testing.T) {
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.TrustedProxies = []string{"127.0.0.1/32"}
+	})
+	req := newLocalRequest(http.MethodPost, "/api/auth/login", `{"password":"`+password+`"}`)
+	req.RemoteAddr = "192.168.1.99:50000"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-Forwarded-Host", "media.internal")
+	req.Header.Set("Origin", "https://media.internal")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("spoofed HTTPS origin status = %d, want 403", rec.Code)
+	}
+
+	req = newLocalRequest(http.MethodPost, "/api/auth/login", `{"password":"`+password+`"}`)
+	req.RemoteAddr = "192.168.1.99:50000"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("Origin", "http://127.0.0.1:8080")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	cookies := rec.Result().Cookies()
+	if rec.Code != http.StatusOK || len(cookies) != 1 {
+		t.Fatalf("login status = %d, cookies = %d, want 200 and one cookie", rec.Code, len(cookies))
+	}
+	if cookies[0].Name != auth.SessionCookieNamePlain || cookies[0].Secure {
+		t.Error("spoofed X-Forwarded-Proto changed HTTP cookie attributes")
 	}
 }
 

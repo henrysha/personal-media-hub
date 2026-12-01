@@ -56,8 +56,9 @@ func newFallbackHandler(spaFS fs.FS) http.HandlerFunc {
 
 		cleanPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 
-		// Serve an exact static asset if present (and not a directory).
-		if cleanPath != "" {
+		// Serve index.html below so Workbox can fetch it without the file
+		// server's implicit redirect to the root directory.
+		if cleanPath != "" && cleanPath != "index.html" {
 			if info, err := fs.Stat(spaFS, cleanPath); err == nil && !info.IsDir() {
 				fileServer.ServeHTTP(w, r)
 				return

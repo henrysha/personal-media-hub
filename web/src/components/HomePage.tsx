@@ -1,3 +1,4 @@
+import { useOffline } from '../offline/connection';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -227,6 +228,7 @@ function NewlyAiredRow({
 }
 
 export function HomePage() {
+  const offline = useOffline();
   const profileId = useActiveProfileId();
   const invalidate = useInvalidateTracking();
   const [rewatch, setRewatch] = useState(false);
@@ -285,14 +287,16 @@ export function HomePage() {
           )}
         />
       )}
-      {homeQuery.isError && (
+      {!offline && homeQuery.isError && !homeQuery.data && (
         <ErrorAlert message={errorMessage(homeQuery.error, 'Failed to load Home.')} />
       )}
-      {homeQuery.isPending && profileId && (
-        <p className="text-sm text-slate-400">Loading your shows...</p>
+      {!homeQuery.data && profileId && (offline || homeQuery.isPending) && (
+        <p className="text-sm text-slate-400">
+          {offline ? 'Your Home view has not been cached.' : 'Loading your shows...'}
+        </p>
       )}
 
-      {homeQuery.isSuccess && (
+      {homeQuery.data && (
         <>
           <section aria-labelledby="continue-heading" className="space-y-3">
             <h3 id="continue-heading" className="text-base font-semibold text-white">
@@ -312,7 +316,7 @@ export function HomePage() {
                   <ContinueCard
                     key={item.title_id}
                     item={item}
-                    pending={markMutation.isPending}
+                    pending={offline || markMutation.isPending}
                     onMark={(body) => markMutation.mutate(body)}
                   />
                 ))}
@@ -355,7 +359,7 @@ export function HomePage() {
               </p>
             )}
 
-            {recsQuery.isSuccess && recItems.length === 0 && staleRecItems.length === 0 ? (
+            {recsQuery.data && recItems.length === 0 && staleRecItems.length === 0 ? (
               <p
                 data-testid="recommended-empty"
                 className="rounded-xl border border-dashed border-slate-700 px-4 py-6 text-sm text-slate-400"
@@ -366,7 +370,7 @@ export function HomePage() {
                 </Link>{' '}
                 or add active subscriptions to build your personalized picks.
               </p>
-            ) : recsQuery.isSuccess ? (
+            ) : recsQuery.data ? (
               <div className="space-y-4">
                 {recItems.length > 0 && (
                   <ul className="grid gap-4 md:grid-cols-2">
@@ -374,7 +378,7 @@ export function HomePage() {
                       <RecommendationCard
                         key={item.title_id}
                         item={item}
-                        pending={libraryActionMutation.isPending}
+                        pending={offline || libraryActionMutation.isPending}
                         onAddWatchlist={(titleId) =>
                           libraryActionMutation.mutate({
                             titleId,
@@ -402,7 +406,7 @@ export function HomePage() {
                         <RecommendationCard
                           key={item.title_id}
                           item={item}
-                          pending={libraryActionMutation.isPending}
+                          pending={offline || libraryActionMutation.isPending}
                           onAddWatchlist={(titleId) =>
                             libraryActionMutation.mutate({
                               titleId,
@@ -441,7 +445,7 @@ export function HomePage() {
                   <NewlyAiredRow
                     key={ep.episode_id}
                     ep={ep}
-                    pending={markMutation.isPending}
+                    pending={offline || markMutation.isPending}
                     onMark={(body) => markMutation.mutate(body)}
                   />
                 ))}

@@ -1,3 +1,4 @@
+import { OFFLINE_MESSAGE, useOffline } from '../offline/connection';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -332,6 +333,7 @@ function ReviewRecordCard({
 }
 
 export function ImportsPage() {
+  const offline = useOffline();
   const queryClient = useQueryClient();
   const activeProfileId = useActiveProfileId();
   const invalidateTracking = useInvalidateTracking();
@@ -547,7 +549,8 @@ export function ImportsPage() {
 
           <button
             type="submit"
-            disabled={uploadMutation.isPending}
+            disabled={offline || uploadMutation.isPending}
+            title={offline ? OFFLINE_MESSAGE : undefined}
             className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-50"
           >
             {uploadMutation.isPending ? 'Importing...' : 'Upload & Import'}
@@ -631,7 +634,8 @@ export function ImportsPage() {
               <div className="flex flex-wrap gap-3">
                 <button
                   type="button"
-                  disabled={confirmMutation.isPending}
+                  disabled={offline || confirmMutation.isPending}
+                  title={offline ? OFFLINE_MESSAGE : undefined}
                   onClick={() =>
                     confirmMutation.mutate({
                       jobId: activeJob.id,
@@ -644,7 +648,8 @@ export function ImportsPage() {
                 </button>
                 <button
                   type="button"
-                  disabled={confirmMutation.isPending}
+                  disabled={offline || confirmMutation.isPending}
+                  title={offline ? OFFLINE_MESSAGE : undefined}
                   onClick={() =>
                     confirmMutation.mutate({
                       jobId: activeJob.id,
@@ -673,7 +678,7 @@ export function ImportsPage() {
                     defaultProfileId={
                       activeJob.profile_id || activeProfileId || ''
                     }
-                    busy={confirmMutation.isPending}
+                    busy={offline || confirmMutation.isPending}
                     onResolve={({
                       recordId,
                       profileId,

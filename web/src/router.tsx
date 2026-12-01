@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Link,
@@ -10,13 +10,21 @@ import {
 } from '@tanstack/react-router';
 import {
   ApiError,
-  clearClientCaches,
+  clearCSRFToken,
   fetchHealth,
   fetchSession,
   listProfiles,
   logout,
   type SessionResponse,
 } from './api/client';
+import {
+  enableOfflineCache,
+  offlineRevocation,
+  OFFLINE_REVOCATION_KEY,
+  suspendOfflineCache,
+  wipeOfflineCache,
+} from './offline/cache';
+import { isOffline, OFFLINE_MESSAGE, setHostUnavailable, useOffline } from './offline/connection';
 import { DiscoverPage } from './components/DiscoverPage';
 import { HistoryPage } from './components/HistoryPage';
 import { HomePage } from './components/HomePage';
@@ -26,6 +34,7 @@ import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { SignInScreen } from './components/SignInScreen';
 import { SubscriptionsPage } from './components/SubscriptionsPage';
 import { TitleDetailPage } from './components/TitleDetailPage';
+import { ActiveProfileContext } from './hooks/useLibrary';
 
 const navItems = [
   { to: '/', label: 'Home' },
@@ -38,6 +47,7 @@ const navItems = [
 
 function RootLayout() {
   const queryClient = useQueryClient();
+  const offline = useOffline();
   const [showProfileSwitcher, setShowProfileSwitcher] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
@@ -54,16 +64,102 @@ function RootLayout() {
 
   const sessionQuery = useQuery({
     queryKey: ['session'],
-    queryFn: ({ signal }) => fetchSession(signal),
+    queryFn: async ({ signal }) => {
+      const revocation = offlineRevocation();
+      const next = await fetchSession(signal);
+      if (signal.aborted) return next;
+      if (revocation !== offlineRevocation()) {
+        clearCSRFToken();
+        return null;
+      }
+      const previous = queryClient.getQueryData<SessionResponse>(['session']);
+      const reconnecting = isOffline();
+      if (next) {
+        enableOfflineCache(queryClient);
+        const lostAccess = previous?.unlocked_profile_ids?.some(
+          (id) => !next.unlocked_profile_ids?.includes(id),
+        );
+        if (lostAccess) {
+          void queryClient.invalidateQueries({
+            predicate: (query) => ['home', 'recommendations', 'subscription-insights', 'profiles']
+              .includes(String(query.queryKey[0])),
+          });
+        }
+      } else {
+        queryClient.setQueryData(['session'], null);
+        await wipeOfflineCache(queryClient, Boolean(previous));
+      }
+      setHostUnavailable(false);
+      if (next && reconnecting) {
+        void queryClient.invalidateQueries({
+          predicate: (query) => query.queryKey[0] !== 'session',
+        });
+      }
+      return next;
+    },
+    networkMode: 'always',
+    refetchOnMount: 'always',
+    refetchInterval: (query) => query.state.data === null && !offline
+      ? false
+      : offline ? 5_000 : 15_000,
     retry: false,
   });
 
-  const session = sessionQuery.data ?? null;
+  const cachedSession = sessionQuery.data;
+  const session = (offline || cachedSession?.csrf_token) ? cachedSession : null;
+  const sessionReady = offline || sessionQuery.isFetchedAfterMount;
+
+  useEffect(() => {
+    if (cachedSession !== null) return;
+    // Clear after the authenticated routes have unmounted, so an active
+    // observer cannot recreate its query while sign-out is being processed.
+    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
+    queryClient.getMutationCache().clear();
+  }, [cachedSession, queryClient]);
+
+  const refetchSession = sessionQuery.refetch;
+  useEffect(() => {
+    const disconnected = () => setHostUnavailable(true);
+    function recheck() {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        void refetchSession();
+      }
+    }
+    function signOutOtherTab(event: StorageEvent) {
+      if (event.key !== OFFLINE_REVOCATION_KEY) return;
+      suspendOfflineCache(queryClient);
+      void queryClient.cancelQueries({ queryKey: ['session'], exact: true });
+      clearCSRFToken();
+      queryClient.setQueryData(['session'], null);
+    }
+    window.addEventListener('offline', disconnected);
+    window.addEventListener('online', recheck);
+    window.addEventListener('storage', signOutOtherTab);
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      window.removeEventListener('offline', disconnected);
+      window.removeEventListener('online', recheck);
+      window.removeEventListener('storage', signOutOtherTab);
+      document.removeEventListener('visibilitychange', recheck);
+    };
+  }, [queryClient, refetchSession]);
+
+  const authenticatedOnline = Boolean(session?.csrf_token && !offline);
+  useEffect(() => {
+    if (!authenticatedOnline || !navigator.serviceWorker) return;
+    let cancelled = false;
+    void navigator.serviceWorker.ready.then((registration) => {
+      if (!cancelled) registration.active?.postMessage('PRECACHE_SHELL');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authenticatedOnline]);
 
   const profilesQuery = useQuery({
     queryKey: ['profiles'],
     queryFn: ({ signal }) => listProfiles(signal),
-    enabled: Boolean(session?.authenticated),
+    enabled: Boolean(session?.authenticated && sessionReady),
     retry: false,
   });
 
@@ -89,14 +185,16 @@ function RootLayout() {
       }
     }
 
-    await clearClientCaches();
+    await queryClient.cancelQueries({ queryKey: ['session'], exact: true });
+    clearCSRFToken();
+    queryClient.setQueryData<SessionResponse | null>(['session'], null);
+    await wipeOfflineCache(queryClient, true);
     setShowProfileSwitcher(false);
     setSigningOut(false);
-    queryClient.clear();
-    queryClient.setQueryData<SessionResponse | null>(['session'], null);
   }
 
   function handleSignedIn(nextSession: SessionResponse) {
+    enableOfflineCache(queryClient);
     queryClient.setQueryData<SessionResponse | null>(['session'], nextSession);
     void queryClient.invalidateQueries({ queryKey: ['profiles'] });
   }
@@ -114,10 +212,12 @@ function RootLayout() {
           }
         : prev,
     );
+    // Refresh lock metadata after granting access to a PIN-protected profile.
+    void queryClient.invalidateQueries({ queryKey: ['profiles'] });
     setShowProfileSwitcher(false);
   }
 
-  if (sessionQuery.isPending) {
+  if (!sessionReady || (sessionQuery.isPending && !offline)) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300">
         Checking session...
@@ -126,7 +226,12 @@ function RootLayout() {
   }
 
   if (!session) {
-    return <SignInScreen onSignedIn={handleSignedIn} />;
+    return (
+      <>
+        {offline && <OfflineBanner />}
+        <SignInScreen onSignedIn={handleSignedIn} />
+      </>
+    );
   }
 
   const profiles = profilesQuery.data ?? [];
@@ -136,6 +241,7 @@ function RootLayout() {
   if (showProfileSwitcher || !session.active_profile_id) {
     return (
       <>
+        {offline && <OfflineBanner />}
         {!session.active_profile_id && completedRestores.length > 0 && (
           <p role="status" className="bg-slate-950 px-4 py-3 text-center text-sm text-emerald-200">
             Household data restored. Choose a profile to continue.
@@ -162,13 +268,13 @@ function RootLayout() {
     );
   }
 
-  const statusLabel = healthQuery.isPending
-    ? 'Checking API...'
+  const statusLabel = offline
+    ? 'Offline / API unavailable'
     : healthQuery.isError
-      ? 'Offline / API unavailable'
-      : `API: ${healthQuery.data.status}`;
+      ? 'API unavailable'
+      : healthQuery.data ? `API: ${healthQuery.data.status}` : 'Checking API...';
 
-  const statusTone = healthQuery.isError
+  const statusTone = offline || healthQuery.isError
     ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
     : healthQuery.isSuccess
       ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
@@ -176,6 +282,7 @@ function RootLayout() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
+      {offline && <OfflineBanner />}
       <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4">
           <div className="flex items-center gap-3">
@@ -201,6 +308,8 @@ function RootLayout() {
             <button
               type="button"
               data-testid="active-profile-button"
+              disabled={offline}
+              title={offline ? OFFLINE_MESSAGE : undefined}
               onClick={() => setShowProfileSwitcher(true)}
               className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-200 transition hover:bg-sky-500/20"
             >
@@ -212,7 +321,8 @@ function RootLayout() {
 
             <button
               type="button"
-              disabled={signingOut}
+              disabled={signingOut || offline}
+              title={offline ? OFFLINE_MESSAGE : undefined}
               onClick={() => void handleSignOut()}
               className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-300 transition hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-60"
             >
@@ -257,9 +367,20 @@ function RootLayout() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-8">
-        <Outlet />
+        <ActiveProfileContext.Provider value={session.active_profile_id}>
+          <Outlet />
+        </ActiveProfileContext.Provider>
       </main>
     </div>
+  );
+}
+
+function OfflineBanner() {
+  return (
+    <p role="status" className="border-b border-amber-500/40 bg-slate-900 px-4 py-3 text-center text-sm text-amber-200">
+      <strong>Offline / Read-only mode.</strong> You can browse cached views.
+      Changes are disabled until Media Hub reconnects.
+    </p>
   );
 }
 

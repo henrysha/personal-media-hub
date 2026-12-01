@@ -221,6 +221,16 @@ func TestSPAStaticAssetsAndFallback(t *testing.T) {
 		}
 	})
 
+	t.Run("Workbox can precache index.html without a redirect", func(t *testing.T) {
+		req := newLocalRequest(http.MethodGet, "/index.html?__WB_REVISION__=test", "")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Personal Media Hub") {
+			t.Fatalf("precache response status=%d body=%q", rec.Code, rec.Body.String())
+		}
+	})
+
 	t.Run("existing static asset is served directly", func(t *testing.T) {
 		req := newLocalRequest(http.MethodGet, "/assets/app.js", "")
 		rec := httptest.NewRecorder()

@@ -1,4 +1,5 @@
 import type { components, paths } from './schema';
+import { isOffline, OFFLINE_MESSAGE, setHostUnavailable } from '../offline/connection';
 
 export type HealthResponse =
   paths['/api/health']['get']['responses']['200']['content']['application/json'];
@@ -134,17 +135,37 @@ async function apiResponse(path: string, options: ApiRequestOptions): Promise<Re
   }
 
   const isMutation = options.method !== 'GET';
+  if (isMutation && isOffline()) throw new Error(OFFLINE_MESSAGE);
   if (isMutation && options.includeCSRF !== false && currentCSRFToken) {
     headers['X-CSRF-Token'] = currentCSRFToken;
   }
 
-  const response = await fetch(path, {
-    method: options.method,
-    credentials: 'same-origin',
-    headers,
-    body: options.rawBody ?? (options.body !== undefined ? JSON.stringify(options.body) : undefined),
-    signal: options.signal,
-  });
+  const sessionProbe = path === '/api/auth/session';
+  const controller = sessionProbe ? new AbortController() : undefined;
+  const abort = () => controller?.abort();
+  if (controller && options.signal?.aborted) abort();
+  else if (controller) options.signal?.addEventListener('abort', abort, { once: true });
+  const timeout = controller ? window.setTimeout(abort, 5000) : undefined;
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: options.method,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers,
+      body: options.rawBody ?? (options.body !== undefined ? JSON.stringify(options.body) : undefined),
+      signal: controller?.signal ?? options.signal,
+    });
+  } catch (error) {
+    if (!options.signal?.aborted) setHostUnavailable(true);
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', abort);
+  }
+
+  // The proxy may still be reachable when the upstream mediahub process is down.
+  if (sessionProbe && response.status >= 500) setHostUnavailable(true);
 
   if (!response.ok) {
     const detail = await parseErrorDetail(response);
@@ -178,11 +199,11 @@ export async function fetchSession(
       method: 'GET',
       signal,
     });
-    setCSRFToken(session.csrf_token);
+    if (!signal?.aborted) setCSRFToken(session.csrf_token);
     return session;
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      clearCSRFToken();
+      if (!signal?.aborted) clearCSRFToken();
       return null;
     }
     throw err;
@@ -196,6 +217,7 @@ export async function login(password: string): Promise<SessionResponse> {
     includeCSRF: false,
   });
   setCSRFToken(session.csrf_token);
+  setHostUnavailable(false);
   return session;
 }
 
@@ -804,45 +826,4 @@ export async function confirmImport(
       body,
     },
   );
-}
-
-/**
- * Wipes browser CacheStorage and IndexedDB caches on sign-out per Design Doc 12.5.
- */
-export async function clearClientCaches(): Promise<void> {
-  if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
-    try {
-      const keys = await caches.keys();
-      await Promise.all(keys.map((key) => caches.delete(key)));
-    } catch {
-      // Ignore storage permission errors in restricted contexts
-    }
-  }
-
-  if (typeof indexedDB !== 'undefined') {
-    try {
-      const dbNames = new Set<string>(['keyval-store', 'mediahub-query-cache']);
-      if (typeof indexedDB.databases === 'function') {
-        const dbs = await indexedDB.databases();
-        for (const info of dbs) {
-          if (info.name) {
-            dbNames.add(info.name);
-          }
-        }
-      }
-      await Promise.all(
-        Array.from(dbNames).map(
-          (name) =>
-            new Promise<void>((resolve) => {
-              const req = indexedDB.deleteDatabase(name);
-              req.onsuccess = () => resolve();
-              req.onerror = () => resolve();
-              req.onblocked = () => resolve();
-            }),
-        ),
-      );
-    } catch {
-      // Ignore IndexedDB errors in jsdom / private browsing
-    }
-  }
 }

@@ -13,6 +13,7 @@ Self-hosted personal and household web/PWA application for discovering movies an
 ## Documentation
 
 - [Technical Design Document (v0.2)](docs/personal-media-hub-design.md) — Architecture, 23-table relational data model, Phase 1 household auth & loopback security posture, Netflix CSV & browser reconciliation rules, OpenAPI surface, and phased implementation roadmap.
+- [Private HTTPS LAN/VPN deployment](docs/lan-vpn-deployment.md) — Caddy internal CA and DNS-01 configs, Tailscale Serve, and iPhone/iPad offline PWA setup.
 
 ## Configuration & Local Data
 
@@ -66,4 +67,11 @@ make build
 
 # 5. Run full test suite (OpenAPI freshness check, web production build, Vitest, and go test -race ./...)
 make test
+```
+
+The Playwright test uses the built Go binary and a temporary SQLite database. It requires an FTS5-enabled `sqlite3` with the trigram tokenizer on your PATH. The commands below install the browsers and run the test.
+
+```bash
+cd web && npx playwright install chromium webkit && cd ..
+make test-e2e
 ```
