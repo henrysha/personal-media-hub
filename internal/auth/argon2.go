@@ -2,8 +2,10 @@ package auth
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -190,4 +192,16 @@ func VerifyPIN(pin, encodedHash string) (bool, error) {
 		return false, nil
 	}
 	return VerifyPassword(pin, encodedHash)
+}
+
+// PINFingerprint returns a non-secret SHA-256 hex fingerprint of a profile's
+// Argon2id pin_hash, used to version session unlock grants so PIN changes
+// immediately invalidate earlier unlocks in all sessions.
+func PINFingerprint(pinHash string) string {
+	pinHash = strings.TrimSpace(pinHash)
+	if pinHash == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(pinHash))
+	return hex.EncodeToString(sum[:])
 }

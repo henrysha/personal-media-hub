@@ -27,11 +27,13 @@ type ServerOptions struct {
 	AppHost               string
 	AppPort               int
 	AppOrigin             string
+	ExtraDevOrigins       []string
 	TrustedProxies        []string
 	AuthSecret            string
 	HouseholdPasswordHash string
 	SecureCookie          bool
 	LoginRateLimiter      *auth.LoginRateLimiter
+	PINRateLimiter        *auth.PINRateLimiter
 	Argon2Params          *auth.Argon2Params
 }
 
@@ -43,6 +45,7 @@ type Server struct {
 	sessions              *auth.SessionManager
 	trustedProxies        *auth.TrustedProxyList
 	loginLimiter          *auth.LoginRateLimiter
+	pinLimiter            *auth.PINRateLimiter
 	householdPasswordHash string
 	argon2Params          auth.Argon2Params
 }
@@ -79,6 +82,11 @@ func NewServer(opts ServerOptions) *Server {
 		loginLimiter = auth.NewLoginRateLimiter(0, 0, 0)
 	}
 
+	pinLimiter := opts.PINRateLimiter
+	if pinLimiter == nil {
+		pinLimiter = auth.NewPINRateLimiter(0, 0, 0)
+	}
+
 	argonParams := auth.DefaultArgon2Params()
 	if opts.Argon2Params != nil {
 		argonParams = *opts.Argon2Params
@@ -94,15 +102,22 @@ func NewServer(opts ServerOptions) *Server {
 		sessions:              sessions,
 		trustedProxies:        trustedProxies,
 		loginLimiter:          loginLimiter,
+		pinLimiter:            pinLimiter,
 		householdPasswordHash: opts.HouseholdPasswordHash,
 		argon2Params:          argonParams,
 	}
 
+	devOrigins := opts.ExtraDevOrigins
+	if len(devOrigins) == 0 {
+		devOrigins = defaultDevOrigins()
+	}
+
 	secCfg := auth.SecurityConfig{
-		AppHost:        appHost,
-		AppPort:        appPort,
-		AppOrigin:      opts.AppOrigin,
-		SessionManager: sessions,
+		AppHost:         appHost,
+		AppPort:         appPort,
+		AppOrigin:       opts.AppOrigin,
+		ExtraDevOrigins: devOrigins,
+		SessionManager:  sessions,
 	}
 
 	r := chi.NewRouter()

@@ -197,6 +197,10 @@
             "description": "Profile UUID",
             "type": "string"
           },
+          "is_locked": {
+            "description": "Whether this profile is currently PIN-locked in the caller's session",
+            "type": "boolean"
+          },
           "kind": {
             "description": "Profile kind (individual or household)",
             "enum": [
@@ -206,7 +210,7 @@
             "type": "string"
           },
           "member_profile_ids": {
-            "description": "Member individual profile IDs (non-empty for household profiles)",
+            "description": "Member individual profile IDs (omitted when profile is PIN-locked)",
             "items": {
               "type": "string"
             },
@@ -221,7 +225,7 @@
           },
           "preferences": {
             "additionalProperties": {},
-            "description": "Arbitrary non-secret viewer preferences",
+            "description": "Arbitrary non-secret viewer preferences (omitted when profile is PIN-locked)",
             "type": "object"
           },
           "updated_at": {
@@ -234,8 +238,7 @@
           "name",
           "kind",
           "has_pin",
-          "member_profile_ids",
-          "preferences",
+          "is_locked",
           "created_at",
           "updated_at"
         ],
@@ -519,7 +522,7 @@
     },
     "/api/profiles": {
       "get": {
-        "description": "Lists all individual and household viewer profiles without exposing PIN hashes.",
+        "description": "Lists viewer profiles for the picker, redacting preferences and household members for PIN-locked profiles until unlocked in the session.",
         "operationId": "list-profiles",
         "responses": {
           "200": {
@@ -626,7 +629,7 @@
         ]
       },
       "patch": {
-        "description": "Updates profile name, preferences, household members, or PIN. Requires the profile to be unlocked in the current session if PIN-protected.",
+        "description": "Updates profile name, preferences, household members, or PIN. Requires the profile to be unlocked in the current session if PIN-protected; PIN changes invalidate prior unlock grants in other sessions.",
         "operationId": "update-profile",
         "parameters": [
           {
@@ -680,7 +683,7 @@
     },
     "/api/profiles/{id}/select": {
       "post": {
-        "description": "Sets the active viewer profile on the current session, verifying and recording the profile PIN when enabled.",
+        "description": "Sets the active viewer profile on the current session, verifying and recording a versioned unlock grant when PIN-protected (rate-limited on failed attempts).",
         "operationId": "select-profile",
         "parameters": [
           {

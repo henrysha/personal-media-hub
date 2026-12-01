@@ -9,6 +9,7 @@ import {
   type RouterHistory,
 } from '@tanstack/react-router';
 import {
+  ApiError,
   clearClientCaches,
   fetchHealth,
   fetchSession,
@@ -30,6 +31,8 @@ const navItems = [
 function RootLayout() {
   const queryClient = useQueryClient();
   const [showProfileSwitcher, setShowProfileSwitcher] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
 
   const healthQuery = useQuery({
     queryKey: ['health'],
@@ -53,13 +56,30 @@ function RootLayout() {
   });
 
   async function handleSignOut() {
+    setSigningOut(true);
+    setSignOutError(null);
     try {
       await logout();
-    } catch {
-      // Even if server call fails, clear local session and caches
+    } catch (err) {
+      // Only treat confirmed revocation (2xx) or an already-invalid session (401)
+      // as signed out. On retryable failures (network, 5xx, 403), keep the user
+      // signed in and surface the error so they can retry.
+      if (!(err instanceof ApiError && err.status === 401)) {
+        const detail =
+          err instanceof ApiError
+            ? err.detail
+            : 'Unable to reach the server to revoke your session.';
+        setSignOutError(
+          `Sign out failed: ${detail} Your session may still be active; please try again.`,
+        );
+        setSigningOut(false);
+        return;
+      }
     }
+
     await clearClientCaches();
     setShowProfileSwitcher(false);
+    setSigningOut(false);
     queryClient.clear();
     queryClient.setQueryData<SessionResponse | null>(['session'], null);
   }
@@ -107,6 +127,7 @@ function RootLayout() {
         profiles={profiles}
         activeProfileId={session.active_profile_id}
         unlockedProfileIds={session.unlocked_profile_ids ?? []}
+        signOutError={signOutError}
         onSelected={handleProfileSelected}
         onProfilesChanged={() => {
           void queryClient.invalidateQueries({ queryKey: ['profiles'] });
@@ -172,13 +193,25 @@ function RootLayout() {
 
             <button
               type="button"
+              disabled={signingOut}
               onClick={() => void handleSignOut()}
-              className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-300 transition hover:border-rose-500/50 hover:text-rose-200"
+              className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-300 transition hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-60"
             >
-              Sign out
+              {signingOut ? 'Signing out...' : 'Sign out'}
             </button>
           </div>
         </div>
+
+        {signOutError && (
+          <div className="mx-auto max-w-6xl px-4 pb-3">
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200"
+            >
+              {signOutError}
+            </div>
+          </div>
+        )}
 
         <nav aria-label="Primary" className="mx-auto max-w-6xl px-4 pb-3">
           <ul className="flex flex-wrap gap-2">

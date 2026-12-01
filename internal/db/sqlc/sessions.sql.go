@@ -10,6 +10,22 @@ import (
 	"database/sql"
 )
 
+const clearActiveProfileForOtherSessions = `-- name: ClearActiveProfileForOtherSessions :exec
+UPDATE sessions
+SET active_profile_id = NULL
+WHERE active_profile_id = ? AND id <> ?
+`
+
+type ClearActiveProfileForOtherSessionsParams struct {
+	ActiveProfileID sql.NullString `json:"active_profile_id"`
+	ID              string         `json:"id"`
+}
+
+func (q *Queries) ClearActiveProfileForOtherSessions(ctx context.Context, arg ClearActiveProfileForOtherSessionsParams) error {
+	_, err := q.db.ExecContext(ctx, clearActiveProfileForOtherSessions, arg.ActiveProfileID, arg.ID)
+	return err
+}
+
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (
     id,

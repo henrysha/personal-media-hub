@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,7 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,21 +32,59 @@ type sessionContextKey struct{}
 
 // Session represents an authenticated household session.
 type Session struct {
-	ID               string
-	ActiveProfileID  *string
-	UnlockedProfiles []string
-	CSRFToken        string
-	CreatedAt        time.Time
-	LastSeenAt       time.Time
-	ExpiresAt        time.Time
+	ID                   string
+	ActiveProfileID      *string
+	UnlockedProfileGrant map[string]string
+	CSRFToken            string
+	CreatedAt            time.Time
+	LastSeenAt           time.Time
+	ExpiresAt            time.Time
 }
 
-// HasUnlockedProfile reports whether profileID has been unlocked in this session.
-func (s *Session) HasUnlockedProfile(profileID string) bool {
-	if s == nil {
+// HasUnlockedProfile reports whether profileID has a valid unlock grant in this
+// session matching the profile's current Argon2id pin_hash. When currentPinHash
+// is empty, the profile is not PIN-protected and this returns true.
+func (s *Session) HasUnlockedProfile(profileID, currentPinHash string) bool {
+	if currentPinHash == "" {
+		return true
+	}
+	if s == nil || len(s.UnlockedProfileGrant) == 0 {
 		return false
 	}
-	return slices.Contains(s.UnlockedProfiles, profileID)
+	granted, ok := s.UnlockedProfileGrant[profileID]
+	if !ok || granted == "" {
+		return false
+	}
+	expected := PINFingerprint(currentPinHash)
+	if expected == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(granted), []byte(expected)) == 1
+}
+
+// UnlockedProfileIDs returns the sorted list of profile IDs with grants in this session.
+func (s *Session) UnlockedProfileIDs() []string {
+	if s == nil || len(s.UnlockedProfileGrant) == 0 {
+		return []string{}
+	}
+	ids := make([]string, 0, len(s.UnlockedProfileGrant))
+	for id := range s.UnlockedProfileGrant {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// CloneUnlockedGrants returns a shallow copy of the session's unlock grants map.
+func (s *Session) CloneUnlockedGrants() map[string]string {
+	out := make(map[string]string)
+	if s == nil {
+		return out
+	}
+	for k, v := range s.UnlockedProfileGrant {
+		out[k] = v
+	}
+	return out
 }
 
 // WithSession attaches sess to ctx.
@@ -119,7 +158,7 @@ func (m *SessionManager) CreateSession(ctx context.Context, userAgent, ipAddr st
 		ID:                   sessionID,
 		TokenHash:            tokenHash,
 		ActiveProfileID:      sql.NullString{},
-		UnlockedProfilesJson: "[]",
+		UnlockedProfilesJson: "{}",
 		CreatedAt:            now.Format(time.RFC3339),
 		LastSeenAt:           now.Format(time.RFC3339),
 		ExpiresAt:            expiresAt.Format(time.RFC3339),
@@ -131,13 +170,13 @@ func (m *SessionManager) CreateSession(ctx context.Context, userAgent, ipAddr st
 	}
 
 	sess := &Session{
-		ID:               sessionID,
-		ActiveProfileID:  nil,
-		UnlockedProfiles: []string{},
-		CSRFToken:        m.CSRFToken(sessionID),
-		CreatedAt:        now,
-		LastSeenAt:       now,
-		ExpiresAt:        expiresAt,
+		ID:                   sessionID,
+		ActiveProfileID:      nil,
+		UnlockedProfileGrant: map[string]string{},
+		CSRFToken:            m.CSRFToken(sessionID),
+		CreatedAt:            now,
+		LastSeenAt:           now,
+		ExpiresAt:            expiresAt,
 	}
 	return rawToken, sess, nil
 }
@@ -167,13 +206,7 @@ func (m *SessionManager) GetSession(ctx context.Context, rawToken string) (*Sess
 	createdAt, _ := time.Parse(time.RFC3339, row.CreatedAt)
 	lastSeenAt, _ := time.Parse(time.RFC3339, row.LastSeenAt)
 
-	var unlocked []string
-	if row.UnlockedProfilesJson != "" {
-		_ = json.Unmarshal([]byte(row.UnlockedProfilesJson), &unlocked)
-	}
-	if unlocked == nil {
-		unlocked = []string{}
-	}
+	grants := parseUnlockedGrants(row.UnlockedProfilesJson)
 
 	var activeProfileID *string
 	if row.ActiveProfileID.Valid && row.ActiveProfileID.String != "" {
@@ -182,13 +215,13 @@ func (m *SessionManager) GetSession(ctx context.Context, rawToken string) (*Sess
 	}
 
 	return &Session{
-		ID:               row.ID,
-		ActiveProfileID:  activeProfileID,
-		UnlockedProfiles: unlocked,
-		CSRFToken:        m.CSRFToken(row.ID),
-		CreatedAt:        createdAt,
-		LastSeenAt:       lastSeenAt,
-		ExpiresAt:        expiresAt,
+		ID:                   row.ID,
+		ActiveProfileID:      activeProfileID,
+		UnlockedProfileGrant: grants,
+		CSRFToken:            m.CSRFToken(row.ID),
+		CreatedAt:            createdAt,
+		LastSeenAt:           lastSeenAt,
+		ExpiresAt:            expiresAt,
 	}, nil
 }
 
@@ -200,20 +233,33 @@ func (m *SessionManager) DeleteSession(ctx context.Context, sessionID string) er
 	return m.db.WriteQueries().DeleteSession(ctx, sessionID)
 }
 
-// UpdateActiveProfile updates the session's active_profile_id and unlocked_profiles_json.
+// UpdateActiveProfile updates the session's active_profile_id and versioned
+// unlocked_profiles_json map.
 func (m *SessionManager) UpdateActiveProfile(
 	ctx context.Context,
 	sessionID string,
 	activeProfileID *string,
-	unlockedProfiles []string,
+	unlockedGrants map[string]string,
 ) error {
 	if m.db == nil {
 		return errors.New("database is not initialized")
 	}
-	if unlockedProfiles == nil {
-		unlockedProfiles = []string{}
+	return m.UpdateActiveProfileTx(ctx, m.db.WriteQueries(), sessionID, activeProfileID, unlockedGrants)
+}
+
+// UpdateActiveProfileTx updates active_profile_id and unlocked_profiles_json
+// using the caller's transaction-scoped sqlc.Queries handle.
+func (m *SessionManager) UpdateActiveProfileTx(
+	ctx context.Context,
+	q *sqlc.Queries,
+	sessionID string,
+	activeProfileID *string,
+	unlockedGrants map[string]string,
+) error {
+	if unlockedGrants == nil {
+		unlockedGrants = map[string]string{}
 	}
-	unlockedJSON, err := json.Marshal(unlockedProfiles)
+	unlockedJSON, err := json.Marshal(unlockedGrants)
 	if err != nil {
 		return fmt.Errorf("marshal unlocked profiles: %w", err)
 	}
@@ -223,7 +269,7 @@ func (m *SessionManager) UpdateActiveProfile(
 		active = sql.NullString{String: *activeProfileID, Valid: true}
 	}
 
-	return m.db.WriteQueries().UpdateSessionActiveProfile(ctx, sqlc.UpdateSessionActiveProfileParams{
+	return q.UpdateSessionActiveProfile(ctx, sqlc.UpdateSessionActiveProfileParams{
 		ActiveProfileID:      active,
 		UnlockedProfilesJson: string(unlockedJSON),
 		LastSeenAt:           m.now().UTC().Format(time.RFC3339),
@@ -275,6 +321,18 @@ func (m *SessionManager) ClearSessionCookie(w http.ResponseWriter) {
 		Secure:   m.secureCookie,
 		SameSite: http.SameSiteLaxMode,
 	})
+}
+
+func parseUnlockedGrants(raw string) map[string]string {
+	grants := map[string]string{}
+	if raw == "" {
+		return grants
+	}
+	if err := json.Unmarshal([]byte(raw), &grants); err == nil && grants != nil {
+		return grants
+	}
+	// Legacy unversioned []string format cannot satisfy PIN fingerprint checks.
+	return map[string]string{}
 }
 
 func hashSessionToken(rawToken string) string {

@@ -37,6 +37,7 @@ const sampleProfiles = [
     name: 'Alex',
     kind: 'individual',
     has_pin: false,
+    is_locked: false,
     member_profile_ids: [],
     preferences: {},
     created_at: '2026-12-01T00:00:00Z',
@@ -47,8 +48,7 @@ const sampleProfiles = [
     name: 'Henry',
     kind: 'individual',
     has_pin: true,
-    member_profile_ids: [],
-    preferences: {},
+    is_locked: true,
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',
   },
@@ -57,6 +57,7 @@ const sampleProfiles = [
     name: 'Living Room',
     kind: 'household',
     has_pin: false,
+    is_locked: false,
     member_profile_ids: ['prof-1', 'prof-2'],
     preferences: {},
     created_at: '2026-12-01T00:00:00Z',
@@ -205,6 +206,90 @@ describe('Personal Media Hub PWA shell & auth flow', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
 
+    expect(await screen.findByText('Household sign in')).toBeInTheDocument();
+  });
+
+  it('keeps user signed in and surfaces error on failed logout, allowing retry', async () => {
+    let logoutAttempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/health') {
+        return jsonResponse({ status: 'ok' });
+      }
+      if (url === '/api/auth/session') {
+        return jsonResponse({
+          authenticated: true,
+          active_profile_id: 'prof-1',
+          unlocked_profile_ids: [],
+          csrf_token: 'csrf-retry-token',
+          expires_at: '2027-01-01T00:00:00Z',
+        });
+      }
+      if (url === '/api/profiles') {
+        return jsonResponse({ profiles: sampleProfiles });
+      }
+      if (url === '/api/auth/logout' && init?.method === 'POST') {
+        const headers = init.headers as Record<string, string>;
+        expect(headers['X-CSRF-Token']).toBe('csrf-retry-token');
+        logoutAttempts += 1;
+        if (logoutAttempts === 1) {
+          return jsonResponse({ status: 500, detail: 'database busy' }, 500);
+        }
+        return jsonResponse({ logged_out: true, clear_client_cache: true });
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderApp('/subscriptions');
+
+    expect(
+      await screen.findByRole('heading', { name: 'Subscriptions' }),
+    ).toBeInTheDocument();
+
+    // First sign-out attempt fails with 500: stay signed in and show alert.
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Sign out failed: database busy/i,
+    );
+    expect(
+      screen.getByRole('heading', { name: 'Subscriptions' }),
+    ).toBeInTheDocument();
+
+    // Retry succeeds with preserved CSRF token and transitions to Sign-in screen.
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByText('Household sign in')).toBeInTheDocument();
+  });
+
+  it('treats 401 on logout as already revoked and transitions to Sign-in screen', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/health') {
+        return jsonResponse({ status: 'ok' });
+      }
+      if (url === '/api/auth/session') {
+        return jsonResponse({
+          authenticated: true,
+          active_profile_id: 'prof-1',
+          unlocked_profile_ids: [],
+          csrf_token: 'csrf-expired-token',
+          expires_at: '2027-01-01T00:00:00Z',
+        });
+      }
+      if (url === '/api/profiles') {
+        return jsonResponse({ profiles: sampleProfiles });
+      }
+      if (url === '/api/auth/logout' && init?.method === 'POST') {
+        return jsonResponse({ status: 401, detail: 'invalid or expired session' }, 401);
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderApp('/');
+    expect(await screen.findByRole('heading', { name: 'Home' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(await screen.findByText('Household sign in')).toBeInTheDocument();
   });
 

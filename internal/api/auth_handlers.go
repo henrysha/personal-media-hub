@@ -135,7 +135,7 @@ func (s *Server) handleLogin(ctx context.Context, input *LoginInput) (*LoginOutp
 		Body: SessionResponseBody{
 			Authenticated:      true,
 			ActiveProfileID:    sess.ActiveProfileID,
-			UnlockedProfileIDs: sess.UnlockedProfiles,
+			UnlockedProfileIDs: sess.UnlockedProfileIDs(),
 			CSRFToken:          sess.CSRFToken,
 			ExpiresAt:          sess.ExpiresAt.Format(time.RFC3339),
 		},
@@ -178,10 +178,7 @@ func (s *Server) handleGetSession(ctx context.Context, _ *struct{}) (*SessionOut
 		return nil, huma.Error401Unauthorized("authentication required")
 	}
 
-	unlocked := sess.UnlockedProfiles
-	if unlocked == nil {
-		unlocked = []string{}
-	}
+	unlocked := s.validUnlockedProfileIDs(ctx, sess)
 
 	return &SessionOutput{
 		Body: SessionResponseBody{
@@ -192,4 +189,21 @@ func (s *Server) handleGetSession(ctx context.Context, _ *struct{}) (*SessionOut
 			ExpiresAt:          sess.ExpiresAt.Format(time.RFC3339),
 		},
 	}, nil
+}
+
+func (s *Server) validUnlockedProfileIDs(ctx context.Context, sess *auth.Session) []string {
+	if s.db == nil || sess == nil || len(sess.UnlockedProfileGrant) == 0 {
+		return []string{}
+	}
+	profiles, err := s.db.ReadQueries().ListProfiles(ctx)
+	if err != nil {
+		return []string{}
+	}
+	valid := make([]string, 0, len(sess.UnlockedProfileGrant))
+	for _, p := range profiles {
+		if p.PinHash.Valid && p.PinHash.String != "" && sess.HasUnlockedProfile(p.ID, p.PinHash.String) {
+			valid = append(valid, p.ID)
+		}
+	}
+	return valid
 }

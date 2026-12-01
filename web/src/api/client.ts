@@ -133,11 +133,16 @@ export async function login(password: string): Promise<SessionResponse> {
 
 export async function logout(): Promise<LogoutResponse> {
   try {
-    return await apiRequest<LogoutResponse>('/api/auth/logout', {
+    const resp = await apiRequest<LogoutResponse>('/api/auth/logout', {
       method: 'POST',
     });
-  } finally {
     clearCSRFToken();
+    return resp;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      clearCSRFToken();
+    }
+    throw err;
   }
 }
 

@@ -14,10 +14,11 @@ const ContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 
 
 // SecurityConfig configures the HTTP security middleware chain.
 type SecurityConfig struct {
-	AppHost        string
-	AppPort        int
-	AppOrigin      string
-	SessionManager *SessionManager
+	AppHost         string
+	AppPort         int
+	AppOrigin       string
+	ExtraDevOrigins []string
+	SessionManager  *SessionManager
 }
 
 type problemResponse struct {
@@ -228,9 +229,29 @@ func buildAllowedOrigins(cfg SecurityConfig) map[string]bool {
 				origins["http://"+loopbackHost] = true
 			}
 		}
+		for _, devOrigin := range cfg.ExtraDevOrigins {
+			if isLoopbackHTTPOrigin(devOrigin) {
+				if norm := normalizeOrigin(devOrigin); norm != "" {
+					origins[norm] = true
+				}
+			}
+		}
 	}
 
 	return origins
+}
+
+func isLoopbackHTTPOrigin(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "http") || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func normalizeOrigin(raw string) string {

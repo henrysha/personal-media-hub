@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
-	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,14 +19,17 @@ import (
 )
 
 // ProfileDTO is the public representation of a viewer profile.
-// It never exposes pin_hash; callers inspect has_pin instead.
+// It never exposes pin_hash; callers inspect has_pin and is_locked instead.
+// When is_locked is true, protected fields (member_profile_ids, preferences)
+// are omitted/redacted until the profile is unlocked in the current session.
 type ProfileDTO struct {
 	ID               string         `json:"id" doc:"Profile UUID"`
 	Name             string         `json:"name" doc:"Display name"`
 	Kind             string         `json:"kind" enum:"individual,household" doc:"Profile kind (individual or household)"`
 	HasPIN           bool           `json:"has_pin" doc:"Whether this profile is protected by a 4-6 digit PIN"`
-	MemberProfileIDs []string       `json:"member_profile_ids" doc:"Member individual profile IDs (non-empty for household profiles)"`
-	Preferences      map[string]any `json:"preferences" doc:"Arbitrary non-secret viewer preferences"`
+	IsLocked         bool           `json:"is_locked" doc:"Whether this profile is currently PIN-locked in the caller's session"`
+	MemberProfileIDs []string       `json:"member_profile_ids,omitempty" doc:"Member individual profile IDs (omitted when profile is PIN-locked)"`
+	Preferences      map[string]any `json:"preferences,omitempty" doc:"Arbitrary non-secret viewer preferences (omitted when profile is PIN-locked)"`
 	CreatedAt        string         `json:"created_at" doc:"Creation timestamp (UTC RFC3339)"`
 	UpdatedAt        string         `json:"updated_at" doc:"Last update timestamp (UTC RFC3339)"`
 }
@@ -85,7 +90,7 @@ func (s *Server) registerProfileRoutes() {
 		Method:      http.MethodGet,
 		Path:        "/api/profiles",
 		Summary:     "List viewer profiles",
-		Description: "Lists all individual and household viewer profiles without exposing PIN hashes.",
+		Description: "Lists viewer profiles for the picker, redacting preferences and household members for PIN-locked profiles until unlocked in the session.",
 		Tags:        []string{"Profiles"},
 	}, s.handleListProfiles)
 
@@ -104,7 +109,7 @@ func (s *Server) registerProfileRoutes() {
 		Method:      http.MethodPatch,
 		Path:        "/api/profiles/{id}",
 		Summary:     "Update viewer profile",
-		Description: "Updates profile name, preferences, household members, or PIN. Requires the profile to be unlocked in the current session if PIN-protected.",
+		Description: "Updates profile name, preferences, household members, or PIN. Requires the profile to be unlocked in the current session if PIN-protected; PIN changes invalidate prior unlock grants in other sessions.",
 		Tags:        []string{"Profiles"},
 	}, s.handleUpdateProfile)
 
@@ -123,7 +128,7 @@ func (s *Server) registerProfileRoutes() {
 		Method:      http.MethodPost,
 		Path:        "/api/profiles/{id}/select",
 		Summary:     "Select active profile",
-		Description: "Sets the active viewer profile on the current session, verifying and recording the profile PIN when enabled.",
+		Description: "Sets the active viewer profile on the current session, verifying and recording a versioned unlock grant when PIN-protected (rate-limited on failed attempts).",
 		Tags:        []string{"Profiles"},
 	}, s.handleSelectProfile)
 }
@@ -132,6 +137,8 @@ func (s *Server) handleListProfiles(ctx context.Context, _ *struct{}) (*ListProf
 	if s.db == nil {
 		return nil, huma.Error500InternalServerError("database is not initialized")
 	}
+
+	sess, _ := auth.SessionFromContext(ctx)
 
 	profiles, err := s.db.ReadQueries().ListProfiles(ctx)
 	if err != nil {
@@ -150,7 +157,8 @@ func (s *Server) handleListProfiles(ctx context.Context, _ *struct{}) (*ListProf
 	out := &ListProfilesOutput{}
 	out.Body.Profiles = make([]ProfileDTO, 0, len(profiles))
 	for _, p := range profiles {
-		out.Body.Profiles = append(out.Body.Profiles, profileToDTO(p, membersByHousehold[p.ID]))
+		isLocked := isProfileLockedForSession(sess, p)
+		out.Body.Profiles = append(out.Body.Profiles, profileToDTO(p, membersByHousehold[p.ID], isLocked))
 	}
 	return out, nil
 }
@@ -236,8 +244,9 @@ func (s *Server) handleCreateProfile(ctx context.Context, input *CreateProfileIn
 		return nil, err
 	}
 
+	isLocked := created.PinHash.Valid && created.PinHash.String != ""
 	return &ProfileOutput{
-		Body: profileToDTO(created, memberIDs),
+		Body: profileToDTO(created, memberIDs, isLocked),
 	}, nil
 }
 
@@ -246,60 +255,84 @@ func (s *Server) handleUpdateProfile(ctx context.Context, input *UpdateProfileIn
 		return nil, huma.Error500InternalServerError("database is not initialized")
 	}
 
-	existing, err := s.db.ReadQueries().GetProfile(ctx, input.ID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, huma.Error404NotFound("profile not found")
-		}
-		return nil, huma.Error500InternalServerError("failed to fetch profile")
+	sess, ok := auth.SessionFromContext(ctx)
+	if !ok {
+		return nil, huma.Error401Unauthorized("authentication required")
 	}
 
-	if err := s.RequireProfileUnlocked(ctx, existing); err != nil {
-		return nil, err
-	}
-
-	name := existing.Name
-	if input.Body.Name != nil {
-		trimmed := strings.TrimSpace(*input.Body.Name)
-		if trimmed == "" {
-			return nil, huma.Error400BadRequest("profile name must not be empty")
-		}
-		name = trimmed
-	}
-
-	pinHash := existing.PinHash
+	// Pre-hash any new PIN outside the BEGIN IMMEDIATE write transaction so
+	// Argon2id CPU work does not hold the SQLite write lock.
+	var newPinHash sql.NullString
+	pinSpecified := false
 	if input.Body.ClearPIN {
-		pinHash = sql.NullString{}
+		pinSpecified = true
+		newPinHash = sql.NullString{}
 	} else if input.Body.PIN != nil {
+		pinSpecified = true
 		if *input.Body.PIN == "" {
-			pinHash = sql.NullString{}
+			newPinHash = sql.NullString{}
 		} else {
 			hashed, hashErr := auth.HashPINWithParams(*input.Body.PIN, s.argon2Params)
 			if hashErr != nil {
 				return nil, huma.Error400BadRequest(hashErr.Error())
 			}
-			pinHash = sql.NullString{String: hashed, Valid: true}
+			newPinHash = sql.NullString{String: hashed, Valid: true}
 		}
 	}
 
-	prefsJSON := existing.PreferencesJson
+	var encodedPrefs string
+	prefsSpecified := false
 	if input.Body.Preferences != nil {
 		encoded, marshalErr := json.Marshal(input.Body.Preferences)
 		if marshalErr != nil {
 			return nil, huma.Error400BadRequest("invalid preferences JSON")
 		}
-		prefsJSON = string(encoded)
-	}
-
-	if input.Body.MemberProfileIDs != nil && existing.Kind != "household" {
-		return nil, huma.Error400BadRequest("member_profile_ids is only valid for household profiles")
+		encodedPrefs = string(encoded)
+		prefsSpecified = true
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	var updated sqlc.Profile
 	var finalMemberIDs []string
 
-	err = s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+	err := s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		existing, err := q.GetProfile(ctx, input.ID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return huma.Error404NotFound("profile not found")
+			}
+			return huma.Error500InternalServerError("failed to fetch profile")
+		}
+
+		// Validate current PIN fingerprint inside the write transaction to
+		// prevent concurrent PIN-change races.
+		if err := s.RequireProfileUnlocked(ctx, existing); err != nil {
+			return err
+		}
+
+		name := existing.Name
+		if input.Body.Name != nil {
+			trimmed := strings.TrimSpace(*input.Body.Name)
+			if trimmed == "" {
+				return huma.Error400BadRequest("profile name must not be empty")
+			}
+			name = trimmed
+		}
+
+		pinHash := existing.PinHash
+		if pinSpecified {
+			pinHash = newPinHash
+		}
+
+		prefsJSON := existing.PreferencesJson
+		if prefsSpecified {
+			prefsJSON = encodedPrefs
+		}
+
+		if input.Body.MemberProfileIDs != nil && existing.Kind != "household" {
+			return huma.Error400BadRequest("member_profile_ids is only valid for household profiles")
+		}
+
 		if name != existing.Name {
 			if other, lookupErr := q.GetProfileByName(ctx, name); lookupErr == nil && other.ID != existing.ID {
 				return huma.Error409Conflict("a profile with that name already exists")
@@ -325,6 +358,14 @@ func (s *Server) handleUpdateProfile(ctx context.Context, input *UpdateProfileIn
 				}
 			}
 			finalMemberIDs = memberIDs
+		} else {
+			members, err := q.ListProfileMembers(ctx, existing.ID)
+			if err == nil {
+				finalMemberIDs = make([]string, 0, len(members))
+				for _, m := range members {
+					finalMemberIDs = append(finalMemberIDs, m.ID)
+				}
+			}
 		}
 
 		var updateErr error
@@ -338,24 +379,38 @@ func (s *Server) handleUpdateProfile(ctx context.Context, input *UpdateProfileIn
 		if updateErr != nil {
 			return huma.Error500InternalServerError("failed to update profile")
 		}
+
+		// When a PIN is set, changed, or cleared, update the caller's session
+		// grant and clear active_profile_id on other sessions when a PIN is
+		// set/changed so stale unlocks cannot access or mutate the profile.
+		if pinSpecified && pinHash != existing.PinHash {
+			nextGrants := sess.CloneUnlockedGrants()
+			if pinHash.Valid && pinHash.String != "" {
+				nextGrants[existing.ID] = auth.PINFingerprint(pinHash.String)
+				if err := q.ClearActiveProfileForOtherSessions(ctx, sqlc.ClearActiveProfileForOtherSessionsParams{
+					ActiveProfileID: sql.NullString{String: existing.ID, Valid: true},
+					ID:              sess.ID,
+				}); err != nil {
+					return huma.Error500InternalServerError("failed to revoke other sessions for PIN-updated profile")
+				}
+			} else {
+				delete(nextGrants, existing.ID)
+			}
+			if s.sessions != nil {
+				if err := s.sessions.UpdateActiveProfileTx(ctx, q, sess.ID, sess.ActiveProfileID, nextGrants); err != nil {
+					return huma.Error500InternalServerError("failed to update session unlock grants")
+				}
+			}
+		}
+
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	if input.Body.MemberProfileIDs == nil {
-		members, err := s.db.ReadQueries().ListProfileMembers(ctx, existing.ID)
-		if err == nil {
-			finalMemberIDs = make([]string, 0, len(members))
-			for _, m := range members {
-				finalMemberIDs = append(finalMemberIDs, m.ID)
-			}
-		}
-	}
-
 	return &ProfileOutput{
-		Body: profileToDTO(updated, finalMemberIDs),
+		Body: profileToDTO(updated, finalMemberIDs, false),
 	}, nil
 }
 
@@ -364,34 +419,43 @@ func (s *Server) handleDeleteProfile(ctx context.Context, input *DeleteProfileIn
 		return nil, huma.Error500InternalServerError("database is not initialized")
 	}
 
-	existing, err := s.db.ReadQueries().GetProfile(ctx, input.ID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, huma.Error404NotFound("profile not found")
+	sess, ok := auth.SessionFromContext(ctx)
+	if !ok {
+		return nil, huma.Error401Unauthorized("authentication required")
+	}
+
+	err := s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		existing, err := q.GetProfile(ctx, input.ID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return huma.Error404NotFound("profile not found")
+			}
+			return huma.Error500InternalServerError("failed to fetch profile")
 		}
-		return nil, huma.Error500InternalServerError("failed to fetch profile")
-	}
 
-	if err := s.RequireProfileUnlocked(ctx, existing); err != nil {
-		return nil, err
-	}
-
-	if err := s.db.WriteQueries().DeleteProfile(ctx, existing.ID); err != nil {
-		return nil, huma.Error500InternalServerError("failed to delete profile")
-	}
-
-	if sess, ok := auth.SessionFromContext(ctx); ok && s.sessions != nil {
-		nextActive := sess.ActiveProfileID
-		if nextActive != nil && *nextActive == existing.ID {
-			nextActive = nil
+		if err := s.RequireProfileUnlocked(ctx, existing); err != nil {
+			return err
 		}
-		nextUnlocked := make([]string, 0, len(sess.UnlockedProfiles))
-		for _, id := range sess.UnlockedProfiles {
-			if id != existing.ID {
-				nextUnlocked = append(nextUnlocked, id)
+
+		if err := q.DeleteProfile(ctx, existing.ID); err != nil {
+			return huma.Error500InternalServerError("failed to delete profile")
+		}
+
+		if s.sessions != nil {
+			nextActive := sess.ActiveProfileID
+			if nextActive != nil && *nextActive == existing.ID {
+				nextActive = nil
+			}
+			nextGrants := sess.CloneUnlockedGrants()
+			delete(nextGrants, existing.ID)
+			if err := s.sessions.UpdateActiveProfileTx(ctx, q, sess.ID, nextActive, nextGrants); err != nil {
+				return huma.Error500InternalServerError("failed to update session after profile deletion")
 			}
 		}
-		_ = s.sessions.UpdateActiveProfile(ctx, sess.ID, nextActive, nextUnlocked)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return &struct{}{}, nil
@@ -415,22 +479,47 @@ func (s *Server) handleSelectProfile(ctx context.Context, input *SelectProfileIn
 		return nil, huma.Error500InternalServerError("failed to fetch profile")
 	}
 
-	unlocked := append([]string(nil), sess.UnlockedProfiles...)
+	clientIP := ""
+	if req := requestFromContext(ctx); req != nil {
+		clientIP = s.trustedProxies.ClientIP(req)
+	}
+
+	grants := sess.CloneUnlockedGrants()
 	if profile.PinHash.Valid && profile.PinHash.String != "" {
-		if !slices.Contains(unlocked, profile.ID) {
+		if !sess.HasUnlockedProfile(profile.ID, profile.PinHash.String) {
+			if s.pinLimiter != nil {
+				allowed, retryAfter := s.pinLimiter.Check(profile.ID, sess.ID, clientIP)
+				if !allowed {
+					secs := int(math.Ceil(retryAfter.Seconds()))
+					if secs < 1 {
+						secs = 1
+					}
+					return nil, huma.ErrorWithHeaders(
+						huma.Error429TooManyRequests("too many failed profile PIN attempts; please try again later"),
+						http.Header{"Retry-After": []string{strconv.Itoa(secs)}},
+					)
+				}
+			}
+
 			if input.Body.PIN == nil || *input.Body.PIN == "" {
 				return nil, huma.Error403Forbidden("profile PIN required")
 			}
 			valid, verifyErr := auth.VerifyPIN(*input.Body.PIN, profile.PinHash.String)
 			if verifyErr != nil || !valid {
+				if s.pinLimiter != nil {
+					s.pinLimiter.RecordFailure(profile.ID, sess.ID, clientIP)
+				}
 				return nil, huma.Error403Forbidden("invalid profile PIN")
 			}
-			unlocked = append(unlocked, profile.ID)
+			if s.pinLimiter != nil {
+				s.pinLimiter.Reset(profile.ID, sess.ID, clientIP)
+			}
+			grants[profile.ID] = auth.PINFingerprint(profile.PinHash.String)
 		}
 	}
 
 	activeID := profile.ID
-	if err := s.sessions.UpdateActiveProfile(ctx, sess.ID, &activeID, unlocked); err != nil {
+	if err := s.sessions.UpdateActiveProfile(ctx, sess.ID, &activeID, grants); err != nil {
 		return nil, huma.Error500InternalServerError("failed to update active profile")
 	}
 
@@ -442,15 +531,22 @@ func (s *Server) handleSelectProfile(ctx context.Context, input *SelectProfileIn
 		}
 	}
 
+	unlockedIDs := make([]string, 0, len(grants))
+	for id := range grants {
+		unlockedIDs = append(unlockedIDs, id)
+	}
+	sort.Strings(unlockedIDs)
+
 	out := &SelectProfileOutput{}
-	out.Body.Profile = profileToDTO(profile, memberIDs)
+	out.Body.Profile = profileToDTO(profile, memberIDs, false)
 	out.Body.ActiveProfileID = profile.ID
-	out.Body.UnlockedProfileIDs = unlocked
+	out.Body.UnlockedProfileIDs = unlockedIDs
 	return out, nil
 }
 
 // RequireProfileUnlocked enforces server-side PIN protection on PIN-locked profiles.
-// Returns 403 Forbidden if profile has a PIN and has not been unlocked in the session.
+// Returns 403 Forbidden if profile has a PIN and the session does not hold a
+// grant matching the profile's current pin_hash fingerprint.
 func (s *Server) RequireProfileUnlocked(ctx context.Context, profile sqlc.Profile) error {
 	if !profile.PinHash.Valid || profile.PinHash.String == "" {
 		return nil
@@ -459,10 +555,17 @@ func (s *Server) RequireProfileUnlocked(ctx context.Context, profile sqlc.Profil
 	if !ok {
 		return huma.Error401Unauthorized("authentication required")
 	}
-	if !sess.HasUnlockedProfile(profile.ID) {
+	if !sess.HasUnlockedProfile(profile.ID, profile.PinHash.String) {
 		return huma.Error403Forbidden("profile is PIN-locked; unlock it before accessing or modifying")
 	}
 	return nil
+}
+
+func isProfileLockedForSession(sess *auth.Session, profile sqlc.Profile) bool {
+	if !profile.PinHash.Valid || profile.PinHash.String == "" {
+		return false
+	}
+	return !sess.HasUnlockedProfile(profile.ID, profile.PinHash.String)
 }
 
 func validateHouseholdMembers(ctx context.Context, q *sqlc.Queries, householdID string, memberIDs []string) error {
@@ -484,7 +587,21 @@ func validateHouseholdMembers(ctx context.Context, q *sqlc.Queries, householdID 
 	return nil
 }
 
-func profileToDTO(p sqlc.Profile, memberIDs []string) ProfileDTO {
+func profileToDTO(p sqlc.Profile, memberIDs []string, isLocked bool) ProfileDTO {
+	dto := ProfileDTO{
+		ID:        p.ID,
+		Name:      p.Name,
+		Kind:      p.Kind,
+		HasPIN:    p.PinHash.Valid && p.PinHash.String != "",
+		IsLocked:  isLocked,
+		CreatedAt: p.CreatedAt,
+		UpdatedAt: p.UpdatedAt,
+	}
+	if isLocked {
+		// Redact protected metadata (preferences and household members) until unlocked.
+		return dto
+	}
+
 	if memberIDs == nil {
 		memberIDs = []string{}
 	}
@@ -492,16 +609,9 @@ func profileToDTO(p sqlc.Profile, memberIDs []string) ProfileDTO {
 	if p.PreferencesJson != "" {
 		_ = json.Unmarshal([]byte(p.PreferencesJson), &prefs)
 	}
-	return ProfileDTO{
-		ID:               p.ID,
-		Name:             p.Name,
-		Kind:             p.Kind,
-		HasPIN:           p.PinHash.Valid && p.PinHash.String != "",
-		MemberProfileIDs: memberIDs,
-		Preferences:      prefs,
-		CreatedAt:        p.CreatedAt,
-		UpdatedAt:        p.UpdatedAt,
-	}
+	dto.MemberProfileIDs = memberIDs
+	dto.Preferences = prefs
+	return dto
 }
 
 func dedupeStrings(in []string) []string {

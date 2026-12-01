@@ -31,6 +31,11 @@ SET active_profile_id = ?,
     last_seen_at = ?
 WHERE id = ?;
 
+-- name: ClearActiveProfileForOtherSessions :exec
+UPDATE sessions
+SET active_profile_id = NULL
+WHERE active_profile_id = ? AND id <> ?;
+
 -- name: DeleteSession :exec
 DELETE FROM sessions
 WHERE id = ?;

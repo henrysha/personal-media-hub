@@ -11,6 +11,7 @@ interface ProfileSwitcherProps {
   profiles: Profile[];
   activeProfileId: string | null;
   unlockedProfileIds: string[];
+  signOutError?: string | null;
   onSelected: (activeProfileId: string, unlockedProfileIds: string[]) => void;
   onProfilesChanged: () => void;
   onSignOut: () => void;
@@ -28,6 +29,7 @@ export function ProfileSwitcher({
   profiles,
   activeProfileId,
   unlockedProfileIds,
+  signOutError,
   onSelected,
   onProfilesChanged,
   onSignOut,
@@ -51,8 +53,9 @@ export function ProfileSwitcher({
 
   async function handleCardClick(profile: Profile) {
     setFormError(null);
-    const isUnlocked = unlockedProfileIds.includes(profile.id);
-    if (profile.has_pin && !isUnlocked) {
+    const isLocked =
+      profile.is_locked ?? (profile.has_pin && !unlockedProfileIds.includes(profile.id));
+    if (isLocked) {
       setPinTarget(profile);
       setPinValue('');
       setPinError(null);
@@ -199,18 +202,20 @@ export function ProfileSwitcher({
           </div>
         </div>
 
-        {formError && (
+        {(formError || signOutError) && (
           <div
             role="alert"
             className="mt-6 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
           >
-            {formError}
+            {formError ?? signOutError}
           </div>
         )}
 
         <div className="mt-8 grid gap-4 sm:grid-cols-2 md:grid-cols-3">
           {profiles.map((profile) => {
-            const isUnlocked = unlockedProfileIds.includes(profile.id);
+            const isLocked =
+              profile.is_locked ??
+              (profile.has_pin && !unlockedProfileIds.includes(profile.id));
             const isActive = activeProfileId === profile.id;
             const isHousehold = profile.kind === 'household';
 
@@ -253,7 +258,7 @@ export function ProfileSwitcher({
                     </span>
                     {profile.has_pin && (
                       <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-300">
-                        {isUnlocked ? 'PIN unlocked' : 'PIN locked'}
+                        {isLocked ? 'PIN locked' : 'PIN unlocked'}
                       </span>
                     )}
                   </div>

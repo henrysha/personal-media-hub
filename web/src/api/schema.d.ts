@@ -93,7 +93,7 @@ export interface paths {
         };
         /**
          * List viewer profiles
-         * @description Lists all individual and household viewer profiles without exposing PIN hashes.
+         * @description Lists viewer profiles for the picker, redacting preferences and household members for PIN-locked profiles until unlocked in the session.
          */
         get: operations["list-profiles"];
         put?: never;
@@ -127,7 +127,7 @@ export interface paths {
         head?: never;
         /**
          * Update viewer profile
-         * @description Updates profile name, preferences, household members, or PIN. Requires the profile to be unlocked in the current session if PIN-protected.
+         * @description Updates profile name, preferences, household members, or PIN. Requires the profile to be unlocked in the current session if PIN-protected; PIN changes invalidate prior unlock grants in other sessions.
          */
         patch: operations["update-profile"];
         trace?: never;
@@ -143,7 +143,7 @@ export interface paths {
         put?: never;
         /**
          * Select active profile
-         * @description Sets the active viewer profile on the current session, verifying and recording the profile PIN when enabled.
+         * @description Sets the active viewer profile on the current session, verifying and recording a versioned unlock grant when PIN-protected (rate-limited on failed attempts).
          */
         post: operations["select-profile"];
         delete?: never;
@@ -241,17 +241,19 @@ export interface components {
             has_pin: boolean;
             /** @description Profile UUID */
             id: string;
+            /** @description Whether this profile is currently PIN-locked in the caller's session */
+            is_locked: boolean;
             /**
              * @description Profile kind (individual or household)
              * @enum {string}
              */
             kind: "individual" | "household";
-            /** @description Member individual profile IDs (non-empty for household profiles) */
-            member_profile_ids: string[] | null;
+            /** @description Member individual profile IDs (omitted when profile is PIN-locked) */
+            member_profile_ids?: string[] | null;
             /** @description Display name */
             name: string;
-            /** @description Arbitrary non-secret viewer preferences */
-            preferences: {
+            /** @description Arbitrary non-secret viewer preferences (omitted when profile is PIN-locked) */
+            preferences?: {
                 [key: string]: unknown;
             };
             /** @description Last update timestamp (UTC RFC3339) */

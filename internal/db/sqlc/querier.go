@@ -11,6 +11,7 @@ import (
 
 type Querier interface {
 	AddProfileMember(ctx context.Context, arg AddProfileMemberParams) error
+	ClearActiveProfileForOtherSessions(ctx context.Context, arg ClearActiveProfileForOtherSessionsParams) error
 	ClearProfileMembers(ctx context.Context, householdProfileID string) error
 	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
