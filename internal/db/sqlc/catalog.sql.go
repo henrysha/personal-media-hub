@@ -10,6 +10,21 @@ import (
 	"database/sql"
 )
 
+const deleteAvailabilityByTitleRegion = `-- name: DeleteAvailabilityByTitleRegion :exec
+DELETE FROM availability
+WHERE title_id = ? AND region = ?
+`
+
+type DeleteAvailabilityByTitleRegionParams struct {
+	TitleID string `json:"title_id"`
+	Region  string `json:"region"`
+}
+
+func (q *Queries) DeleteAvailabilityByTitleRegion(ctx context.Context, arg DeleteAvailabilityByTitleRegionParams) error {
+	_, err := q.db.ExecContext(ctx, deleteAvailabilityByTitleRegion, arg.TitleID, arg.Region)
+	return err
+}
+
 const deleteMediaTitle = `-- name: DeleteMediaTitle :exec
 DELETE FROM media_titles
 WHERE id = ?
@@ -346,6 +361,65 @@ func (q *Queries) UpdateMediaTitleAlias(ctx context.Context, arg UpdateMediaTitl
 		&i.Source,
 	)
 	return i, err
+}
+
+const updateMediaTitleEpisodesFetchedAt = `-- name: UpdateMediaTitleEpisodesFetchedAt :one
+UPDATE media_titles
+SET series_status = ?,
+    season_count = ?,
+    episodes_fetched_at = ?
+WHERE id = ?
+RETURNING id, type, tmdb_id, title, original_title, original_language, release_year, runtime_minutes, series_status, season_count, poster_local_path, metadata_json, fetched_at, episodes_fetched_at
+`
+
+type UpdateMediaTitleEpisodesFetchedAtParams struct {
+	SeriesStatus      sql.NullString `json:"series_status"`
+	SeasonCount       sql.NullInt64  `json:"season_count"`
+	EpisodesFetchedAt sql.NullString `json:"episodes_fetched_at"`
+	ID                string         `json:"id"`
+}
+
+func (q *Queries) UpdateMediaTitleEpisodesFetchedAt(ctx context.Context, arg UpdateMediaTitleEpisodesFetchedAtParams) (MediaTitle, error) {
+	row := q.db.QueryRowContext(ctx, updateMediaTitleEpisodesFetchedAt,
+		arg.SeriesStatus,
+		arg.SeasonCount,
+		arg.EpisodesFetchedAt,
+		arg.ID,
+	)
+	var i MediaTitle
+	err := row.Scan(
+		&i.ID,
+		&i.Type,
+		&i.TmdbID,
+		&i.Title,
+		&i.OriginalTitle,
+		&i.OriginalLanguage,
+		&i.ReleaseYear,
+		&i.RuntimeMinutes,
+		&i.SeriesStatus,
+		&i.SeasonCount,
+		&i.PosterLocalPath,
+		&i.MetadataJson,
+		&i.FetchedAt,
+		&i.EpisodesFetchedAt,
+	)
+	return i, err
+}
+
+const updateMediaTitlePosterPath = `-- name: UpdateMediaTitlePosterPath :exec
+UPDATE media_titles
+SET poster_local_path = ?
+WHERE id = ?
+`
+
+type UpdateMediaTitlePosterPathParams struct {
+	PosterLocalPath sql.NullString `json:"poster_local_path"`
+	ID              string         `json:"id"`
+}
+
+func (q *Queries) UpdateMediaTitlePosterPath(ctx context.Context, arg UpdateMediaTitlePosterPathParams) error {
+	_, err := q.db.ExecContext(ctx, updateMediaTitlePosterPath, arg.PosterLocalPath, arg.ID)
+	return err
 }
 
 const upsertAvailability = `-- name: UpsertAvailability :one

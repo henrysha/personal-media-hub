@@ -18,14 +18,18 @@ func isAPIPath(urlPath string) bool {
 	return urlPath == "/api" || strings.HasPrefix(urlPath, "/api/")
 }
 
-func writeAPINotFound(w http.ResponseWriter) {
+func writeJSONError(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(http.StatusNotFound)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(apiErrorResponse{
-		Status: http.StatusNotFound,
-		Title:  http.StatusText(http.StatusNotFound),
-		Detail: "API endpoint not found",
+		Status: status,
+		Title:  http.StatusText(status),
+		Detail: detail,
 	})
+}
+
+func writeAPINotFound(w http.ResponseWriter) {
+	writeJSONError(w, http.StatusNotFound, "API endpoint not found")
 }
 
 func newFallbackHandler(spaFS fs.FS) http.HandlerFunc {

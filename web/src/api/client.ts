@@ -8,6 +8,13 @@ export type Profile = components['schemas']['ProfileDTO'];
 export type CreateProfileBody = components['schemas']['CreateProfileInputBody'];
 export type UpdateProfileBody = components['schemas']['UpdateProfileInputBody'];
 export type SelectProfileResponse = components['schemas']['SelectProfileOutputBody'];
+export type SearchResponse = components['schemas']['SearchResponse'];
+export type SearchHit = components['schemas']['SearchHit'];
+export type TitleDetail = components['schemas']['TitleDetail'];
+export type SeasonGroup = components['schemas']['SeasonGroup'];
+export type EpisodeItem = components['schemas']['EpisodeItem'];
+export type AvailabilityOffer = components['schemas']['AvailabilityOffer'];
+export type TitleAlias = components['schemas']['TitleAlias'];
 
 export class ApiError extends Error {
   readonly status: number;
@@ -186,6 +193,77 @@ export async function selectProfile(
     {
       method: 'POST',
       body: pin ? { pin } : {},
+    },
+  );
+}
+
+export async function searchCatalog(
+  params: {
+    q: string;
+    region?: string;
+    language?: string;
+    limit?: number;
+  },
+  signal?: AbortSignal,
+): Promise<SearchResponse> {
+  const qs = new URLSearchParams();
+  qs.set('q', params.q);
+  if (params.region) {
+    qs.set('region', params.region);
+  }
+  if (params.language) {
+    qs.set('language', params.language);
+  }
+  if (params.limit) {
+    qs.set('limit', String(params.limit));
+  }
+  return apiRequest<SearchResponse>(`/api/search?${qs.toString()}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export async function getTitleDetails(
+  id: string,
+  params?: { region?: string; language?: string },
+  signal?: AbortSignal,
+): Promise<TitleDetail> {
+  const qs = new URLSearchParams();
+  if (params?.region) {
+    qs.set('region', params.region);
+  }
+  if (params?.language) {
+    qs.set('language', params.language);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<TitleDetail>(
+    `/api/titles/${encodeURIComponent(id)}${suffix}`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
+export async function getTitleByTMDB(
+  mediaType: 'movie' | 'tv',
+  tmdbId: number,
+  params?: { region?: string; language?: string },
+  signal?: AbortSignal,
+): Promise<TitleDetail> {
+  const qs = new URLSearchParams();
+  if (params?.region) {
+    qs.set('region', params.region);
+  }
+  if (params?.language) {
+    qs.set('language', params.language);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<TitleDetail>(
+    `/api/titles/tmdb/${encodeURIComponent(mediaType)}/${tmdbId}${suffix}`,
+    {
+      method: 'GET',
+      signal,
     },
   );
 }

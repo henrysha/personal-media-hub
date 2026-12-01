@@ -1,6 +1,66 @@
 {
   "components": {
     "schemas": {
+      "Attribution": {
+        "additionalProperties": false,
+        "properties": {
+          "justwatch_notice": {
+            "type": "string"
+          },
+          "tmdb_notice": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tmdb_notice",
+          "justwatch_notice"
+        ],
+        "type": "object"
+      },
+      "AvailabilityOffer": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "type": "string"
+          },
+          "is_stale": {
+            "type": "boolean"
+          },
+          "observed_at": {
+            "type": "string"
+          },
+          "offer_type": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "source_link": {
+            "type": "string"
+          },
+          "tmdb_provider_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider_id",
+          "provider_name",
+          "tmdb_provider_id",
+          "region",
+          "offer_type",
+          "observed_at",
+          "expires_at",
+          "is_stale"
+        ],
+        "type": "object"
+      },
       "CreateProfileInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -41,6 +101,39 @@
         "required": [
           "name",
           "kind"
+        ],
+        "type": "object"
+      },
+      "EpisodeItem": {
+        "additionalProperties": false,
+        "properties": {
+          "air_date": {
+            "type": "string"
+          },
+          "episode_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "runtime_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "season_number": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "season_number",
+          "episode_number",
+          "name"
         ],
         "type": "object"
       },
@@ -244,6 +337,136 @@
         ],
         "type": "object"
       },
+      "SearchHit": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "matched_alias": {
+            "type": "string"
+          },
+          "original_language": {
+            "type": "string"
+          },
+          "original_title": {
+            "type": "string"
+          },
+          "overview": {
+            "type": "string"
+          },
+          "poster_url": {
+            "type": "string"
+          },
+          "release_year": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tmdb_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          },
+          "vote_average": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "title",
+          "original_title",
+          "original_language",
+          "source"
+        ],
+        "type": "object"
+      },
+      "SearchResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "attribution": {
+            "$ref": "#/components/schemas/Attribution"
+          },
+          "language": {
+            "type": "string"
+          },
+          "offline": {
+            "type": "boolean"
+          },
+          "query": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "region",
+          "language",
+          "results",
+          "source",
+          "offline",
+          "stale",
+          "attribution"
+        ],
+        "type": "object"
+      },
+      "SeasonGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "episode_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "episodes": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "season_number": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "season_number",
+          "episode_count",
+          "episodes"
+        ],
+        "type": "object"
+      },
       "SelectProfileInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -319,6 +542,163 @@
           "unlocked_profile_ids",
           "csrf_token",
           "expires_at"
+        ],
+        "type": "object"
+      },
+      "TitleAlias": {
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "language_tag": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias",
+          "language_tag",
+          "source"
+        ],
+        "type": "object"
+      },
+      "TitleDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "aliases": {
+            "items": {
+              "$ref": "#/components/schemas/TitleAlias"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/Attribution"
+          },
+          "availability": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "availability_refreshed_at": {
+            "type": "string"
+          },
+          "episodes_fetched_at": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "type": "string"
+          },
+          "genres": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "hydration_status": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "metadata_refreshed_at": {
+            "type": "string"
+          },
+          "offline": {
+            "type": "boolean"
+          },
+          "original_language": {
+            "type": "string"
+          },
+          "original_title": {
+            "type": "string"
+          },
+          "overview": {
+            "type": "string"
+          },
+          "poster_url": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "release_year": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "runtime_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "season_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "seasons": {
+            "items": {
+              "$ref": "#/components/schemas/SeasonGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "series_status": {
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "tagline": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tmdb_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          },
+          "vote_average": {
+            "format": "double",
+            "type": "number"
+          },
+          "warning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "title",
+          "original_title",
+          "original_language",
+          "overview",
+          "genres",
+          "fetched_at",
+          "hydration_status",
+          "region",
+          "aliases",
+          "seasons",
+          "availability",
+          "offline",
+          "stale",
+          "attribution"
         ],
         "type": "object"
       },
@@ -732,6 +1112,234 @@
         "summary": "Select active profile",
         "tags": [
           "Profiles"
+        ]
+      }
+    },
+    "/api/search": {
+      "get": {
+        "description": "Searches local FTS5 trigram / short-query prefix cache and merges with rate-limited TMDB /3/search/multi results when configured and online.",
+        "operationId": "search-catalog",
+        "parameters": [
+          {
+            "description": "Search query in English, Korean, original, or localized script",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Search query in English, Korean, original, or localized script",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional ISO 3166-1 region override (defaults to DEFAULT_REGION)",
+            "explode": false,
+            "in": "query",
+            "name": "region",
+            "schema": {
+              "description": "Optional ISO 3166-1 region override (defaults to DEFAULT_REGION)",
+              "maxLength": 8,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional BCP 47 language override (defaults to DEFAULT_LANGUAGE)",
+            "explode": false,
+            "in": "query",
+            "name": "language",
+            "schema": {
+              "description": "Optional BCP 47 language override (defaults to DEFAULT_LANGUAGE)",
+              "maxLength": 16,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of results to return",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "description": "Maximum number of results to return",
+              "format": "int64",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Search movies and TV series",
+        "tags": [
+          "Catalog"
+        ]
+      }
+    },
+    "/api/titles/tmdb/{mediaType}/{tmdbId}": {
+      "get": {
+        "description": "Resolves or imports a movie or TV series by TMDB ID, caches its w342 poster locally, refreshes metadata/availability per TTL, and triggers async TV season hydration.",
+        "operationId": "get-title-by-tmdb",
+        "parameters": [
+          {
+            "description": "TMDB media type (movie or tv)",
+            "in": "path",
+            "name": "mediaType",
+            "required": true,
+            "schema": {
+              "description": "TMDB media type (movie or tv)",
+              "enum": [
+                "movie",
+                "tv"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "TMDB numeric title ID",
+            "in": "path",
+            "name": "tmdbId",
+            "required": true,
+            "schema": {
+              "description": "TMDB numeric title ID",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional ISO 3166-1 region override for watch providers",
+            "explode": false,
+            "in": "query",
+            "name": "region",
+            "schema": {
+              "description": "Optional ISO 3166-1 region override for watch providers",
+              "maxLength": 8,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional BCP 47 language override for TMDB metadata",
+            "explode": false,
+            "in": "query",
+            "name": "language",
+            "schema": {
+              "description": "Optional BCP 47 language override for TMDB metadata",
+              "maxLength": 16,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get or import title details by TMDB ID",
+        "tags": [
+          "Catalog"
+        ]
+      }
+    },
+    "/api/titles/{id}": {
+      "get": {
+        "description": "Returns title metadata, localized aliases, seasons and episodes, hydration status, regional availability with https-only links, and TMDB/JustWatch attribution.",
+        "operationId": "get-title",
+        "parameters": [
+          {
+            "description": "Local media_titles UUID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Local media_titles UUID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional ISO 3166-1 region override for watch providers",
+            "explode": false,
+            "in": "query",
+            "name": "region",
+            "schema": {
+              "description": "Optional ISO 3166-1 region override for watch providers",
+              "maxLength": 8,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional BCP 47 language override for TMDB metadata",
+            "explode": false,
+            "in": "query",
+            "name": "language",
+            "schema": {
+              "description": "Optional BCP 47 language override for TMDB metadata",
+              "maxLength": 16,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get title details",
+        "tags": [
+          "Catalog"
         ]
       }
     }

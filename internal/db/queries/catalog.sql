@@ -179,3 +179,20 @@ SELECT *
 FROM availability
 WHERE title_id = ? AND region = ?
 ORDER BY provider_id ASC, offer_type ASC;
+
+-- name: DeleteAvailabilityByTitleRegion :exec
+DELETE FROM availability
+WHERE title_id = ? AND region = ?;
+
+-- name: UpdateMediaTitleEpisodesFetchedAt :one
+UPDATE media_titles
+SET series_status = ?,
+    season_count = ?,
+    episodes_fetched_at = ?
+WHERE id = ?
+RETURNING *;
+
+-- name: UpdateMediaTitlePosterPath :exec
+UPDATE media_titles
+SET poster_local_path = ?
+WHERE id = ?;
