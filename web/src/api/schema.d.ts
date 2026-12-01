@@ -605,10 +605,13 @@ export interface components {
             results: components["schemas"]["DiscoverItem"][] | null;
             source: string;
             stale: boolean;
+            unverified_or_stale_results: components["schemas"]["DiscoverItem"][] | null;
             warning?: string;
         };
         DiscoverItem: {
             availability_stale: boolean;
+            /** @enum {string} */
+            availability_status: "verified" | "stale" | "unverified";
             availability_unverified: boolean;
             entitled_offers: components["schemas"]["AvailabilityOffer"][] | null;
             /** Format: int64 */
@@ -626,6 +629,7 @@ export interface components {
             runtime_minutes?: number;
             series_status?: string;
             source: string;
+            stale_entitled_offers: components["schemas"]["AvailabilityOffer"][] | null;
             streaming_offers: components["schemas"]["AvailabilityOffer"][] | null;
             title: string;
             /** Format: int64 */
@@ -995,6 +999,8 @@ export interface components {
         };
         RecommendationItemDTO: {
             availability_stale: boolean;
+            /** @enum {string} */
+            availability_status: "verified" | "stale" | "unverified";
             entitled_offers: components["schemas"]["AvailabilityOffer"][] | null;
             /** Format: int64 */
             episode_count?: number;
@@ -1012,6 +1018,7 @@ export interface components {
             /** Format: int64 */
             runtime_minutes?: number;
             series_status?: string;
+            stale_entitled_offers: components["schemas"]["AvailabilityOffer"][] | null;
             streaming_offers: components["schemas"]["AvailabilityOffer"][] | null;
             title: string;
             title_id: string;
@@ -1039,6 +1046,8 @@ export interface components {
             profile_name: string;
             region: string;
             rewatch: boolean;
+            /** @description Stale-only entitled candidates separated from confirmed subscription-only recommendations */
+            stale_items: components["schemas"]["RecommendationItemDTO"][] | null;
         };
         RotationOptionDTO: {
             /** Format: int64 */

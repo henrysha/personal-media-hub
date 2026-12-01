@@ -204,21 +204,55 @@ func TestDiscoverAPI_EntitledFilteringAddonsRentBuyStaleAndSubscriptionUpdates(t
 	for _, it := range disc.Results {
 		byID[it.ID] = it
 	}
-	if _, ok := byID["title-netflix-fresh"]; !ok {
-		t.Error("expected title-netflix-fresh in entitled discover results")
+	staleByID := map[string]tmdb.DiscoverItem{}
+	for _, it := range disc.UnverifiedOrStaleResults {
+		staleByID[it.ID] = it
 	}
-	if legacy, ok := byID["title-netflix-legacy-stale"]; !ok {
-		t.Error("expected legacy tmdb-1796 title to reconcile to netflix and appear in discover results")
+
+	if fresh, ok := byID["title-netflix-fresh"]; !ok {
+		t.Error("expected title-netflix-fresh in confirmed entitled discover results")
+	} else if fresh.AvailabilityStatus != tmdb.AvailabilityStatusVerified {
+		t.Errorf("fresh availability_status = %q, want verified", fresh.AvailabilityStatus)
+	}
+	if _, ok := byID["title-netflix-legacy-stale"]; ok {
+		t.Error("stale-only title MUST NOT appear in confirmed subscription-only Results")
+	}
+	if legacy, ok := staleByID["title-netflix-legacy-stale"]; !ok {
+		t.Error("expected legacy tmdb-1796 stale-only title to reconcile to netflix and appear in UnverifiedOrStaleResults")
 	} else {
-		if !legacy.AvailabilityStale {
-			t.Error("expected stale availability (expires_at <= now) to be flagged on title-netflix-legacy-stale")
+		if !legacy.AvailabilityStale || legacy.AvailabilityStatus != tmdb.AvailabilityStatusStale {
+			t.Errorf("expected stale availability status on legacy title, got stale=%v status=%q", legacy.AvailabilityStale, legacy.AvailabilityStatus)
 		}
-		if len(legacy.EntitledOffers) == 0 || legacy.EntitledOffers[0].ProviderID != "netflix" {
-			t.Errorf("expected reconciled canonical provider_id=netflix, got %+v", legacy.EntitledOffers)
+		if len(legacy.EntitledOffers) != 0 {
+			t.Errorf("stale-only title must have 0 fresh entitled_offers, got %+v", legacy.EntitledOffers)
 		}
+		if len(legacy.StaleEntitledOffers) == 0 || legacy.StaleEntitledOffers[0].ProviderID != "netflix" {
+			t.Errorf("expected reconciled canonical provider_id=netflix in stale_entitled_offers, got %+v", legacy.StaleEntitledOffers)
+		}
+	}
+	// Unverified upstream TMDB Discover match must stay in UnverifiedOrStaleResults, not confirmed Results.
+	foundUnverifiedTMDB := false
+	for _, it := range disc.Results {
+		if it.Title == "TMDB Entitled Movie" {
+			t.Error("unverified cold-cache TMDB Discover hit must not appear in confirmed Results")
+		}
+	}
+	for _, it := range disc.UnverifiedOrStaleResults {
+		if it.Title == "TMDB Entitled Movie" {
+			foundUnverifiedTMDB = true
+			if it.AvailabilityStatus != tmdb.AvailabilityStatusUnverified || !it.AvailabilityUnverified {
+				t.Errorf("expected unverified status on cold-cache TMDB hit, got status=%q unverified=%v", it.AvailabilityStatus, it.AvailabilityUnverified)
+			}
+		}
+	}
+	if !foundUnverifiedTMDB {
+		t.Error("expected cold-cache TMDB Entitled Movie in UnverifiedOrStaleResults")
 	}
 	if _, ok := byID["title-max-addon"]; ok {
 		t.Error("unentitled addon_channel (1825) title MUST be excluded from entitled discover")
+	}
+	if _, ok := staleByID["title-max-addon"]; ok {
+		t.Error("unentitled addon_channel (1825) title MUST be excluded from unverified/stale discover too")
 	}
 	if _, ok := byID["title-rent-only"]; ok {
 		t.Error("rent-only title MUST be excluded from entitled streaming discover")
@@ -453,5 +487,455 @@ func TestRecommendationsAPI_PINEnforcementAndHouseholdMemberIsolation(t *testing
 	_ = json.Unmarshal(rec.Body.Bytes(), &afterPause)
 	if len(afterPause.Items) != 0 {
 		t.Fatalf("expected 0 entitled recommendations after pausing Netflix, got %+v", afterPause.Items)
+	}
+}
+
+func TestDiscoverAndRecommendations_SubscriptionStartAndEndDates(t *testing.T) {
+	now := time.Date(2026, 6, 15, 16, 0, 0, 0, time.UTC) // today = 2026-06-15
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.DefaultRegion = "US"
+		opts.DefaultTimezone = "UTC"
+		opts.Now = func() time.Time { return now }
+	})
+	defer srv.Close()
+
+	cookie, csrf := loginTestSession(t, srv, password)
+	doAuth := func(method, path, body string) *httptest.ResponseRecorder {
+		req := newLocalRequest(method, path, body)
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Create viewer profile.
+	rec := doAuth(http.MethodPost, "/api/profiles", `{"name":"DateTester","kind":"individual"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create profile status = %d", rec.Code)
+	}
+	var prof ProfileDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &prof)
+
+	// 1. Future plan (started_on = 2026-06-20 > today): Netflix -> must be EXCLUDED.
+	rec = doAuth(http.MethodPost, "/api/subscriptions", `{
+		"name":"Future Netflix","billing_interval":"monthly","started_on":"2026-06-20","status":"active",
+		"price_periods":[{"currency":"USD","amount_minor":1599,"effective_from":"2026-06-20"}],
+		"entitlements":[{"provider_id":"netflix"}]
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create future sub status = %d (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Expired plan (ended_on = 2026-06-14 < today, status still 'active'): Hulu -> must be EXCLUDED.
+	rec = doAuth(http.MethodPost, "/api/subscriptions", `{
+		"name":"Expired Hulu","billing_interval":"monthly","started_on":"2026-01-01","ended_on":"2026-06-14","status":"active",
+		"price_periods":[{"currency":"USD","amount_minor":999,"effective_from":"2026-01-01"}],
+		"entitlements":[{"provider_id":"hulu"}]
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create expired sub status = %d (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// 3. Inclusive end date (ended_on = 2026-06-15 == today): Disney+ -> must be INCLUDED.
+	rec = doAuth(http.MethodPost, "/api/subscriptions", `{
+		"name":"Ending Today Disney+","billing_interval":"monthly","started_on":"2026-01-01","ended_on":"2026-06-15","status":"active",
+		"price_periods":[{"currency":"USD","amount_minor":1399,"effective_from":"2026-01-01"}],
+		"entitlements":[{"provider_id":"disney-plus"}]
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create ending-today sub status = %d (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	obs := now.Add(-time.Hour).Format(time.RFC3339)
+	exp := now.Add(24 * time.Hour).Format(time.RFC3339)
+	err := srv.db.WithWriteQueries(context.Background(), func(ctx context.Context, q *sqlc.Queries) error {
+		for _, tc := range []struct {
+			id, title, pid string
+			tmdbPID        int64
+		}{
+			{"t-future", "Future Plan Movie", "netflix", 8},
+			{"t-expired", "Expired Plan Movie", "hulu", 15},
+			{"t-inclusive", "Ending Today Movie", "disney-plus", 337},
+		} {
+			meta, _ := json.Marshal(tmdb.TitleMetadata{Genres: []string{"Drama"}, VoteAverage: 8.2, VoteCount: 500, Popularity: 80})
+			if _, err := q.UpsertMediaTitle(ctx, sqlc.UpsertMediaTitleParams{
+				ID: tc.id, Type: "movie", TmdbID: sql.NullInt64{Int64: tc.tmdbPID * 100, Valid: true},
+				Title: tc.title, OriginalTitle: tc.title, OriginalLanguage: "en",
+				ReleaseYear: sql.NullInt64{Int64: 2025, Valid: true}, MetadataJson: string(meta), FetchedAt: obs,
+			}); err != nil {
+				return err
+			}
+			if _, err := q.UpsertAvailability(ctx, sqlc.UpsertAvailabilityParams{
+				ID: "av-" + tc.id, TitleID: tc.id, ProviderID: tc.pid, TmdbProviderID: tc.tmdbPID,
+				Region: "US", OfferType: "flatrate", ObservedAt: obs, ExpiresAt: exp,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed titles: %v", err)
+	}
+
+	// Verify Discover honors start/end dates.
+	discRec := doAuth(http.MethodGet, "/api/discover?local_only=true&entitled_only=true", "")
+	if discRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/discover status = %d", discRec.Code)
+	}
+	var disc tmdb.DiscoverCatalogResponse
+	_ = json.Unmarshal(discRec.Body.Bytes(), &disc)
+	if len(disc.Results) != 1 || disc.Results[0].ID != "t-inclusive" {
+		t.Fatalf("Discover results = %+v, want only [t-inclusive]", disc.Results)
+	}
+
+	// Verify Recommendations honors start/end dates.
+	recResp := doAuth(http.MethodGet, "/api/profiles/"+prof.ID+"/recommendations?entitled_only=true", "")
+	if recResp.Code != http.StatusOK {
+		t.Fatalf("GET recommendations status = %d", recResp.Code)
+	}
+	var recs struct {
+		Items []RecommendationItemDTO `json:"items"`
+	}
+	_ = json.Unmarshal(recResp.Body.Bytes(), &recs)
+	if len(recs.Items) != 1 || recs.Items[0].TitleID != "t-inclusive" {
+		t.Fatalf("Recommendations items = %+v, want only [t-inclusive]", recs.Items)
+	}
+}
+
+func TestDiscover_ExplicitPerMappingAddonEligibility(t *testing.T) {
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	var seenTMDBProviders []string
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenTMDBProviders = append(seenTMDBProviders, r.URL.Query().Get("with_watch_providers"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"page":1,"results":[],"total_pages":1,"total_results":0}`))
+	}))
+	defer tmdbSrv.Close()
+
+	tmdbClient := tmdb.NewClient(tmdb.ClientOptions{
+		ReadToken: "test-token", BaseURL: tmdbSrv.URL, ImageBaseURL: tmdbSrv.URL,
+		Now: func() time.Time { return now },
+	})
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.TMDBClient = tmdbClient
+		opts.DefaultRegion = "US"
+		opts.Now = func() time.Time { return now }
+	})
+	defer srv.Close()
+
+	cookie, csrf := loginTestSession(t, srv, password)
+	doAuth := func(method, path, body string) *httptest.ResponseRecorder {
+		req := newLocalRequest(method, path, body)
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Seed sibling addon_channel (1826) and a non-default standard mapping (1827, include_by_default=0) for Max.
+	obs := now.Add(-time.Hour).Format(time.RFC3339)
+	exp := now.Add(24 * time.Hour).Format(time.RFC3339)
+	err := srv.db.WithWriteQueries(context.Background(), func(ctx context.Context, q *sqlc.Queries) error {
+		if _, err := q.UpsertProviderTMDBMapping(ctx, sqlc.UpsertProviderTMDBMappingParams{
+			ProviderID: "max", Region: "US", TmdbProviderID: 1826, TierKind: "addon_channel", IncludeByDefault: 0,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.UpsertProviderTMDBMapping(ctx, sqlc.UpsertProviderTMDBMappingParams{
+			ProviderID: "max", Region: "US", TmdbProviderID: 1827, TierKind: "standard", IncludeByDefault: 0,
+		}); err != nil {
+			return err
+		}
+
+		for _, tc := range []struct {
+			id      string
+			tmdbPID int64
+		}{
+			{"t-max-std", 1899},
+			{"t-max-addon1", 1825},
+			{"t-max-addon2", 1826},
+			{"t-max-nondef", 1827},
+		} {
+			meta, _ := json.Marshal(tmdb.TitleMetadata{Genres: []string{"Drama"}, VoteAverage: 8.0, VoteCount: 200})
+			if _, err := q.UpsertMediaTitle(ctx, sqlc.UpsertMediaTitleParams{
+				ID: tc.id, Type: "movie", TmdbID: sql.NullInt64{Int64: tc.tmdbPID, Valid: true},
+				Title: tc.id, OriginalTitle: tc.id, OriginalLanguage: "en",
+				ReleaseYear: sql.NullInt64{Int64: 2025, Valid: true}, MetadataJson: string(meta), FetchedAt: obs,
+			}); err != nil {
+				return err
+			}
+			if _, err := q.UpsertAvailability(ctx, sqlc.UpsertAvailabilityParams{
+				ID: "av-" + tc.id, TitleID: tc.id, ProviderID: "max", TmdbProviderID: tc.tmdbPID,
+				Region: "US", OfferType: "flatrate", ObservedAt: obs, ExpiresAt: exp,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed mappings and titles: %v", err)
+	}
+
+	// 1. Free-text plan_tier "no add-on channels" must grant ZERO add-ons and ZERO non-default mappings.
+	rec := doAuth(http.MethodPost, "/api/subscriptions", `{
+		"name":"Max Base","billing_interval":"monthly","started_on":"2026-01-01",
+		"price_periods":[{"currency":"USD","amount_minor":1699,"effective_from":"2026-01-01"}],
+		"entitlements":[{"provider_id":"max","plan_tier":"no add-on channels"}]
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Max Base status = %d", rec.Code)
+	}
+	var maxSub SubscriptionDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &maxSub)
+
+	discRec := doAuth(http.MethodGet, "/api/discover?media_type=movie", "")
+	if discRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/discover status = %d", discRec.Code)
+	}
+	if len(seenTMDBProviders) == 0 || seenTMDBProviders[0] != "1899" {
+		t.Fatalf("upstream with_watch_providers = %v, want [1899] (free-text 'no add-on channels' must not unlock add-ons)", seenTMDBProviders)
+	}
+	var disc tmdb.DiscoverCatalogResponse
+	_ = json.Unmarshal(discRec.Body.Bytes(), &disc)
+	if len(disc.Results) != 1 || disc.Results[0].ID != "t-max-std" {
+		t.Fatalf("cached results = %+v, want only [t-max-std] (must exclude addon 1825, 1826, and non-default 1827)", disc.Results)
+	}
+
+	// 2. Explicitly targeting addon_channel:1825 unlocks ONLY 1825 (plus default 1899), NOT sibling 1826 or non-default 1827.
+	seenTMDBProviders = nil
+	rec = doAuth(http.MethodPatch, "/api/subscriptions/"+maxSub.ID, `{
+		"entitlements":[{"provider_id":"max","plan_tier":"addon_channel:1825"}]
+	}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch Max entitlement status = %d (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	discRec = doAuth(http.MethodGet, "/api/discover?media_type=movie", "")
+	if discRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/discover status = %d", discRec.Code)
+	}
+	if len(seenTMDBProviders) == 0 || seenTMDBProviders[0] != "1825|1899" {
+		t.Fatalf("upstream with_watch_providers = %v, want [1825|1899] (must not unlock sibling 1826 or non-default 1827)", seenTMDBProviders)
+	}
+	var disc2 tmdb.DiscoverCatalogResponse
+	_ = json.Unmarshal(discRec.Body.Bytes(), &disc2)
+	gotIDs := map[string]bool{}
+	for _, r := range disc2.Results {
+		gotIDs[r.ID] = true
+	}
+	if !gotIDs["t-max-std"] || !gotIDs["t-max-addon1"] || gotIDs["t-max-addon2"] || gotIDs["t-max-nondef"] {
+		t.Fatalf("explicit addon 1825 results = %v, want only t-max-std and t-max-addon1", gotIDs)
+	}
+}
+
+func TestDiscover_ColdCacheFiltersMaxRuntimeCompletedOnlyMaxEpisodes(t *testing.T) {
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+
+	// Realistic TMDB discover list payloads omit runtime, status, and number_of_episodes.
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/discover/movie":
+			if r.URL.Query().Get("with_runtime.lte") != "100" {
+				t.Errorf("expected with_runtime.lte=100, got %q", r.URL.Query().Get("with_runtime.lte"))
+			}
+			_, _ = w.Write([]byte(`{"page":1,"results":[{"id":7001,"title":"Tight 90m Movie","original_title":"Tight 90m Movie","original_language":"en","release_date":"2025-02-01","vote_average":8.0,"vote_count":300,"popularity":75.0,"genre_ids":[53]}],"total_pages":1,"total_results":1}`))
+		case "/3/discover/tv":
+			_, _ = w.Write([]byte(`{"page":1,"results":[
+				{"id":8001,"name":"Short Mini Series","original_name":"Short Mini Series","original_language":"en","first_air_date":"2024-03-01","vote_average":8.4,"vote_count":400,"popularity":90.0,"genre_ids":[18]},
+				{"id":8002,"name":"Long Soap Series","original_name":"Long Soap Series","original_language":"en","first_air_date":"2020-01-01","vote_average":7.2,"vote_count":200,"popularity":60.0,"genre_ids":[18]}
+			],"total_pages":1,"total_results":2}`))
+		case "/3/tv/8001":
+			_, _ = w.Write([]byte(`{"id":8001,"name":"Short Mini Series","original_name":"Short Mini Series","original_language":"en","first_air_date":"2024-03-01","status":"Ended","number_of_seasons":1,"number_of_episodes":6,"genres":[{"id":18,"name":"Drama"}],"watch/providers":{"results":{"US":{"flatrate":[{"provider_id":8,"provider_name":"Netflix"}]}}}}`))
+		case "/3/tv/8002":
+			_, _ = w.Write([]byte(`{"id":8002,"name":"Long Soap Series","original_name":"Long Soap Series","original_language":"en","first_air_date":"2020-01-01","status":"Ended","number_of_seasons":3,"number_of_episodes":36,"genres":[{"id":18,"name":"Drama"}],"watch/providers":{"results":{"US":{"flatrate":[{"provider_id":8,"provider_name":"Netflix"}]}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	tmdbClient := tmdb.NewClient(tmdb.ClientOptions{
+		ReadToken: "test-token", BaseURL: tmdbSrv.URL, ImageBaseURL: tmdbSrv.URL,
+		Now: func() time.Time { return now },
+	})
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.TMDBClient = tmdbClient
+		opts.DefaultRegion = "US"
+		opts.Now = func() time.Time { return now }
+	})
+	defer srv.Close()
+
+	cookie, csrf := loginTestSession(t, srv, password)
+	doAuth := func(method, path, body string) *httptest.ResponseRecorder {
+		req := newLocalRequest(method, path, body)
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Subscribe to Netflix on an empty SQLite catalog.
+	rec := doAuth(http.MethodPost, "/api/subscriptions", `{
+		"name":"Netflix","billing_interval":"monthly","started_on":"2026-01-01",
+		"price_periods":[{"currency":"USD","amount_minor":1599,"effective_from":"2026-01-01"}],
+		"entitlements":[{"provider_id":"netflix"}]
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Netflix status = %d", rec.Code)
+	}
+
+	// 1. Cold-cache max_runtime=100 must preserve upstream movie match (in UnverifiedOrStaleResults).
+	rec = doAuth(http.MethodGet, "/api/discover?media_type=movie&max_runtime=100", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cold-cache max_runtime status = %d", rec.Code)
+	}
+	var rtResp tmdb.DiscoverCatalogResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &rtResp)
+	if len(rtResp.UnverifiedOrStaleResults) != 1 || rtResp.UnverifiedOrStaleResults[0].Title != "Tight 90m Movie" {
+		t.Fatalf("cold-cache max_runtime unverified results = %+v, want [Tight 90m Movie]", rtResp.UnverifiedOrStaleResults)
+	}
+
+	// 2. Cold-cache completed_only=true must preserve upstream TV matches.
+	rec = doAuth(http.MethodGet, "/api/discover?media_type=tv&completed_only=true", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cold-cache completed_only status = %d", rec.Code)
+	}
+	var compResp tmdb.DiscoverCatalogResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &compResp)
+	if len(compResp.UnverifiedOrStaleResults) != 2 {
+		t.Fatalf("cold-cache completed_only unverified results = %d, want 2", len(compResp.UnverifiedOrStaleResults))
+	}
+
+	// 3. Cold-cache max_episodes=8 resolves TV details, keeps Short Mini Series (6 eps) and excludes Long Soap Series (36 eps).
+	rec = doAuth(http.MethodGet, "/api/discover?media_type=tv&max_episodes=8", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cold-cache max_episodes status = %d", rec.Code)
+	}
+	var epResp tmdb.DiscoverCatalogResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &epResp)
+	if len(epResp.Results) != 1 || epResp.Results[0].Title != "Short Mini Series" {
+		t.Fatalf("cold-cache max_episodes confirmed results = %+v, want [Short Mini Series]", epResp.Results)
+	}
+}
+
+func TestRecommendations_StaleOnlyExcludedFromConfirmedAndNoAvailableOnReason(t *testing.T) {
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.DefaultRegion = "US"
+		opts.Now = func() time.Time { return now }
+	})
+	defer srv.Close()
+
+	cookie, csrf := loginTestSession(t, srv, password)
+	doAuth := func(method, path, body string) *httptest.ResponseRecorder {
+		req := newLocalRequest(method, path, body)
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := doAuth(http.MethodPost, "/api/profiles", `{"name":"StaleTester","kind":"individual"}`)
+	var prof ProfileDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &prof)
+
+	rec = doAuth(http.MethodPost, "/api/subscriptions", `{
+		"name":"Netflix","billing_interval":"monthly","started_on":"2026-01-01",
+		"price_periods":[{"currency":"USD","amount_minor":1599,"effective_from":"2026-01-01"}],
+		"entitlements":[{"provider_id":"netflix"}]
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Netflix status = %d", rec.Code)
+	}
+
+	obs := now.Add(-48 * time.Hour).Format(time.RFC3339)
+	freshExp := now.Add(12 * time.Hour).Format(time.RFC3339)
+	staleExp := now.Add(-1 * time.Hour).Format(time.RFC3339)
+
+	err := srv.db.WithWriteQueries(context.Background(), func(ctx context.Context, q *sqlc.Queries) error {
+		for _, tc := range []struct {
+			id, title, exp string
+			tmdbID         int64
+		}{
+			{"t-fresh", "Fresh Pick", freshExp, 9001},
+			{"t-stale", "Expired Pick", staleExp, 9002},
+		} {
+			meta, _ := json.Marshal(tmdb.TitleMetadata{Genres: []string{"Sci-Fi"}, VoteAverage: 8.5, VoteCount: 600, Popularity: 100})
+			if _, err := q.UpsertMediaTitle(ctx, sqlc.UpsertMediaTitleParams{
+				ID: tc.id, Type: "movie", TmdbID: sql.NullInt64{Int64: tc.tmdbID, Valid: true},
+				Title: tc.title, OriginalTitle: tc.title, OriginalLanguage: "en",
+				ReleaseYear: sql.NullInt64{Int64: 2025, Valid: true}, MetadataJson: string(meta), FetchedAt: obs,
+			}); err != nil {
+				return err
+			}
+			if _, err := q.UpsertAvailability(ctx, sqlc.UpsertAvailabilityParams{
+				ID: "av-" + tc.id, TitleID: tc.id, ProviderID: "netflix", TmdbProviderID: 8,
+				Region: "US", OfferType: "flatrate", ObservedAt: obs, ExpiresAt: tc.exp,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed titles: %v", err)
+	}
+
+	respRec := doAuth(http.MethodGet, "/api/profiles/"+prof.ID+"/recommendations?entitled_only=true", "")
+	if respRec.Code != http.StatusOK {
+		t.Fatalf("GET recommendations status = %d", respRec.Code)
+	}
+	var out struct {
+		Items      []RecommendationItemDTO `json:"items"`
+		StaleItems []RecommendationItemDTO `json:"stale_items"`
+	}
+	if err := json.Unmarshal(respRec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode recommendations: %v", err)
+	}
+
+	if len(out.Items) != 1 || out.Items[0].TitleID != "t-fresh" {
+		t.Fatalf("confirmed items = %+v, want only [t-fresh]", out.Items)
+	}
+	if out.Items[0].AvailabilityStatus != tmdb.AvailabilityStatusVerified {
+		t.Errorf("t-fresh availability_status = %q, want verified", out.Items[0].AvailabilityStatus)
+	}
+
+	if len(out.StaleItems) != 1 || out.StaleItems[0].TitleID != "t-stale" {
+		t.Fatalf("stale_items = %+v, want only [t-stale]", out.StaleItems)
+	}
+	staleItem := out.StaleItems[0]
+	if staleItem.AvailabilityStatus != tmdb.AvailabilityStatusStale || !staleItem.AvailabilityStale {
+		t.Errorf("t-stale status=%q stale=%v, want stale/true", staleItem.AvailabilityStatus, staleItem.AvailabilityStale)
+	}
+	if len(staleItem.EntitledOffers) != 0 || len(staleItem.StaleEntitledOffers) != 1 {
+		t.Errorf("t-stale offers = (fresh=%d, stale=%d), want (0, 1)", len(staleItem.EntitledOffers), len(staleItem.StaleEntitledOffers))
+	}
+	for _, r := range staleItem.Reasons {
+		if strings.HasPrefix(r, "Available on ") {
+			t.Errorf("stale-only title must NEVER emit 'Available on' reason, got %v", staleItem.Reasons)
+		}
 	}
 }

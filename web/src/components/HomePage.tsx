@@ -268,6 +268,7 @@ export function HomePage() {
   const upcomingRenewals: UpcomingRenewal[] = homeQuery.data?.upcoming_renewals ?? [];
   const recsData = recsQuery.data;
   const recItems = recsData?.items ?? [];
+  const staleRecItems = recsData?.stale_items ?? [];
 
   return (
     <div className="space-y-8">
@@ -354,7 +355,7 @@ export function HomePage() {
               </p>
             )}
 
-            {recsQuery.isSuccess && recItems.length === 0 ? (
+            {recsQuery.isSuccess && recItems.length === 0 && staleRecItems.length === 0 ? (
               <p
                 data-testid="recommended-empty"
                 className="rounded-xl border border-dashed border-slate-700 px-4 py-6 text-sm text-slate-400"
@@ -366,27 +367,60 @@ export function HomePage() {
                 or add active subscriptions to build your personalized picks.
               </p>
             ) : recsQuery.isSuccess ? (
-              <ul className="grid gap-4 md:grid-cols-2">
-                {recItems.map((item) => (
-                  <RecommendationCard
-                    key={item.title_id}
-                    item={item}
-                    pending={libraryActionMutation.isPending}
-                    onAddWatchlist={(titleId) =>
-                      libraryActionMutation.mutate({
-                        titleId,
-                        body: { in_watchlist: true },
-                      })
-                    }
-                    onDismiss={(titleId) =>
-                      libraryActionMutation.mutate({
-                        titleId,
-                        body: { dismissed: true },
-                      })
-                    }
-                  />
-                ))}
-              </ul>
+              <div className="space-y-4">
+                {recItems.length > 0 && (
+                  <ul className="grid gap-4 md:grid-cols-2">
+                    {recItems.map((item) => (
+                      <RecommendationCard
+                        key={item.title_id}
+                        item={item}
+                        pending={libraryActionMutation.isPending}
+                        onAddWatchlist={(titleId) =>
+                          libraryActionMutation.mutate({
+                            titleId,
+                            body: { in_watchlist: true },
+                          })
+                        }
+                        onDismiss={(titleId) =>
+                          libraryActionMutation.mutate({
+                            titleId,
+                            body: { dismissed: true },
+                          })
+                        }
+                      />
+                    ))}
+                  </ul>
+                )}
+
+                {staleRecItems.length > 0 && (
+                  <div data-testid="recommended-stale-section" className="space-y-2">
+                    <p className="text-xs font-medium text-amber-200">
+                      Needs availability refresh (cached offers expired)
+                    </p>
+                    <ul className="grid gap-4 md:grid-cols-2">
+                      {staleRecItems.map((item) => (
+                        <RecommendationCard
+                          key={item.title_id}
+                          item={item}
+                          pending={libraryActionMutation.isPending}
+                          onAddWatchlist={(titleId) =>
+                            libraryActionMutation.mutate({
+                              titleId,
+                              body: { in_watchlist: true },
+                            })
+                          }
+                          onDismiss={(titleId) =>
+                            libraryActionMutation.mutate({
+                              titleId,
+                              body: { dismissed: true },
+                            })
+                          }
+                        />
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
             ) : null}
           </section>
 

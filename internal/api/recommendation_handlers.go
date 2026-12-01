@@ -50,8 +50,10 @@ type RecommendationItemDTO struct {
 	InWatchlist         bool                     `json:"in_watchlist"`
 	Reasons             []string                 `json:"reasons" doc:"Deterministic human-readable recommendation reasons"`
 	EntitledOffers      []tmdb.AvailabilityOffer `json:"entitled_offers"`
+	StaleEntitledOffers []tmdb.AvailabilityOffer `json:"stale_entitled_offers"`
 	StreamingOffers     []tmdb.AvailabilityOffer `json:"streaming_offers"`
 	TransactionalOffers []tmdb.AvailabilityOffer `json:"transactional_offers"`
+	AvailabilityStatus  string                   `json:"availability_status" enum:"verified,stale,unverified"`
 	AvailabilityStale   bool                     `json:"availability_stale"`
 }
 
@@ -67,6 +69,7 @@ type RecommendationsOutput struct {
 		LockedMemberCount       int                            `json:"locked_member_count" doc:"Count of PIN-locked household member profiles excluded until unlocked"`
 		ActiveEntitledProviders []tmdb.EntitledProviderSummary `json:"active_entitled_providers"`
 		Items                   []RecommendationItemDTO        `json:"items"`
+		StaleItems              []RecommendationItemDTO        `json:"stale_items" doc:"Stale-only entitled candidates separated from confirmed subscription-only recommendations"`
 		Attribution             tmdb.Attribution               `json:"attribution"`
 	}
 }
@@ -113,7 +116,7 @@ func (s *Server) handleGetRecommendations(ctx context.Context, input *Recommenda
 	today, _ := s.localToday(ctx, q)
 	now := s.clock().UTC()
 
-	ent, err := tmdb.ResolveEntitledProviders(ctx, q, region)
+	ent, err := tmdb.ResolveEntitledProviders(ctx, q, region, today)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("failed to resolve subscription entitlements")
 	}
@@ -219,44 +222,57 @@ func (s *Server) handleGetRecommendations(ctx context.Context, input *Recommenda
 		}
 
 		var entitledPIDs, entitledNames []string
+		var staleEntitledPIDs, staleEntitledNames []string
 		primaryProvider := ""
 		availStale := true
 		if rec := availByTitle[t.ID]; rec != nil {
 			availStale = rec.AvailabilityStale
-			seenP := make(map[string]struct{})
+			seenFresh := make(map[string]struct{})
 			for _, o := range rec.EntitledOffers {
-				if _, dup := seenP[o.ProviderID]; !dup {
-					seenP[o.ProviderID] = struct{}{}
+				if _, dup := seenFresh[o.ProviderID]; !dup {
+					seenFresh[o.ProviderID] = struct{}{}
 					entitledPIDs = append(entitledPIDs, o.ProviderID)
 					entitledNames = append(entitledNames, o.ProviderName)
 				}
 			}
+			seenStale := make(map[string]struct{})
+			for _, o := range rec.StaleEntitledOffers {
+				if _, dup := seenStale[o.ProviderID]; !dup {
+					seenStale[o.ProviderID] = struct{}{}
+					staleEntitledPIDs = append(staleEntitledPIDs, o.ProviderID)
+					staleEntitledNames = append(staleEntitledNames, o.ProviderName)
+				}
+			}
 			if len(entitledPIDs) > 0 {
 				primaryProvider = entitledPIDs[0]
+			} else if len(staleEntitledPIDs) > 0 {
+				primaryProvider = staleEntitledPIDs[0]
 			} else if len(rec.StreamingOffers) > 0 {
 				primaryProvider = rec.StreamingOffers[0].ProviderID
 			}
 		}
 
 		cand := recommendations.Candidate{
-			TitleID:               t.ID,
-			Type:                  t.Type,
-			Title:                 t.Title,
-			OriginalLanguage:      t.OriginalLanguage,
-			ReleaseYear:           int(t.ReleaseYear.Int64),
-			RuntimeMinutes:        int(t.RuntimeMinutes.Int64),
-			SeriesStatus:          nullStr(t.SeriesStatus),
-			EpisodeCount:          epCount,
-			Genres:                meta.Genres,
-			Keywords:              meta.Keywords,
-			FranchiseID:           franchiseID,
-			VoteAverage:           meta.VoteAverage,
-			VoteCount:             meta.VoteCount,
-			Popularity:            meta.Popularity,
-			EntitledProviderIDs:   entitledPIDs,
-			EntitledProviderNames: entitledNames,
-			PrimaryProviderID:     primaryProvider,
-			AvailabilityStale:     availStale,
+			TitleID:                    t.ID,
+			Type:                       t.Type,
+			Title:                      t.Title,
+			OriginalLanguage:           t.OriginalLanguage,
+			ReleaseYear:                int(t.ReleaseYear.Int64),
+			RuntimeMinutes:             int(t.RuntimeMinutes.Int64),
+			SeriesStatus:               nullStr(t.SeriesStatus),
+			EpisodeCount:               epCount,
+			Genres:                     meta.Genres,
+			Keywords:                   meta.Keywords,
+			FranchiseID:                franchiseID,
+			VoteAverage:                meta.VoteAverage,
+			VoteCount:                  meta.VoteCount,
+			Popularity:                 meta.Popularity,
+			EntitledProviderIDs:        entitledPIDs,
+			EntitledProviderNames:      entitledNames,
+			StaleEntitledProviderIDs:   staleEntitledPIDs,
+			StaleEntitledProviderNames: staleEntitledNames,
+			PrimaryProviderID:          primaryProvider,
+			AvailabilityStale:          availStale,
 		}
 		catalogMeta[t.ID] = cand
 		candidates = append(candidates, cand)
@@ -270,7 +286,9 @@ func (s *Server) handleGetRecommendations(ctx context.Context, input *Recommenda
 	// If a household profile has locked members and zero unlocked members,
 	// return an empty recommendation list rather than guessing from locked data.
 	var ranked []recommendations.ResultItem
-	if !(profile.Kind == "household" && lockedMemberCount > 0 && len(members) == 0) {
+	var staleRanked []recommendations.ResultItem
+	canRank := !(profile.Kind == "household" && lockedMemberCount > 0 && len(members) == 0)
+	if canRank {
 		ranked = recommendations.Recommend(recommendations.Request{
 			ProfileKind:      profile.Kind,
 			ProfileName:      profile.Name,
@@ -295,69 +313,126 @@ func (s *Server) handleGetRecommendations(ctx context.Context, input *Recommenda
 			TopK:    recommendations.DefaultTopK,
 			Lambda:  recommendations.DefaultLambda,
 		})
+
+		// When entitled_only=true, keep stale-only entitled candidates separate from
+		// confirmed fresh recommendations, without emitting "Available on" reasons.
+		if entitledOnly {
+			staleOnlyCandidates := make([]recommendations.Candidate, 0)
+			for _, c := range candidates {
+				if len(c.EntitledProviderIDs) == 0 && len(c.StaleEntitledProviderIDs) > 0 {
+					staleOnlyCandidates = append(staleOnlyCandidates, c)
+				}
+			}
+			if len(staleOnlyCandidates) > 0 {
+				staleRanked = recommendations.Recommend(recommendations.Request{
+					ProfileKind:      profile.Kind,
+					ProfileName:      profile.Name,
+					HouseholdSignals: householdSignals,
+					Members:          members,
+					Candidates:       staleOnlyCandidates,
+					CatalogMeta:      catalogMeta,
+					Filters: recommendations.Filters{
+						EntitledOnly:  false,
+						Rewatch:       input.Rewatch,
+						MediaType:     input.MediaType,
+						Language:      input.Language,
+						Genre:         input.Genre,
+						MaxRuntime:    input.MaxRuntime,
+						YearMin:       input.YearMin,
+						YearMax:       input.YearMax,
+						CompletedOnly: input.CompletedOnly,
+						MaxEpisodes:   input.MaxEpisodes,
+					},
+					Limit:   limit,
+					NowYear: now.Year(),
+					TopK:    recommendations.DefaultTopK,
+					Lambda:  recommendations.DefaultLambda,
+				})
+			}
+		}
 	}
 
-	items := make([]RecommendationItemDTO, 0, len(ranked))
-	for _, r := range ranked {
-		t := titleByID[r.Candidate.TitleID]
-		meta := metaByID[r.Candidate.TitleID]
-		genres := meta.Genres
-		if genres == nil {
-			genres = []string{}
-		}
-		entOffers := []tmdb.AvailabilityOffer{}
-		streamOffers := []tmdb.AvailabilityOffer{}
-		transOffers := []tmdb.AvailabilityOffer{}
-		if rec := availByTitle[t.ID]; rec != nil {
-			entOffers = rec.EntitledOffers
-			streamOffers = rec.StreamingOffers
-			transOffers = rec.TransactionalOffers
-		}
-
-		dto := RecommendationItemDTO{
-			TitleID:             t.ID,
-			Type:                t.Type,
-			Title:               t.Title,
-			OriginalTitle:       t.OriginalTitle,
-			OriginalLanguage:    t.OriginalLanguage,
-			Genres:              genres,
-			Overview:            meta.Overview,
-			InWatchlist:         r.InWatchlist,
-			Reasons:             r.Reasons,
-			EntitledOffers:      entOffers,
-			StreamingOffers:     streamOffers,
-			TransactionalOffers: transOffers,
-			AvailabilityStale:   r.AvailabilityStale,
-		}
-		if t.ReleaseYear.Valid {
-			v := t.ReleaseYear.Int64
-			dto.ReleaseYear = &v
-		}
-		if t.RuntimeMinutes.Valid {
-			v := t.RuntimeMinutes.Int64
-			dto.RuntimeMinutes = &v
-		}
-		if t.SeriesStatus.Valid && t.SeriesStatus.String != "" {
-			v := t.SeriesStatus.String
-			dto.SeriesStatus = &v
-		}
-		if r.Candidate.EpisodeCount > 0 {
-			v := r.Candidate.EpisodeCount
-			dto.EpisodeCount = &v
-		}
-		if meta.VoteAverage > 0 {
-			v := meta.VoteAverage
-			dto.VoteAverage = &v
-		}
-		if t.PosterLocalPath.Valid && t.PosterLocalPath.String != "" {
-			if apiURL := tmdb.PosterAPIURL(t.PosterLocalPath.String); apiURL != "" {
-				dto.PosterURL = &apiURL
+	toDTOs := func(list []recommendations.ResultItem) []RecommendationItemDTO {
+		outItems := make([]RecommendationItemDTO, 0, len(list))
+		for _, r := range list {
+			t := titleByID[r.Candidate.TitleID]
+			meta := metaByID[r.Candidate.TitleID]
+			genres := meta.Genres
+			if genres == nil {
+				genres = []string{}
 			}
-		} else if s.posterPrefetcher != nil && s.posterPrefetcher.IsPending(t.ID) {
-			dto.PosterPending = true
-		}
+			entOffers := []tmdb.AvailabilityOffer{}
+			staleEntOffers := []tmdb.AvailabilityOffer{}
+			streamOffers := []tmdb.AvailabilityOffer{}
+			transOffers := []tmdb.AvailabilityOffer{}
+			availStatus := tmdb.AvailabilityStatusUnverified
+			if rec := availByTitle[t.ID]; rec != nil {
+				entOffers = rec.EntitledOffers
+				staleEntOffers = rec.StaleEntitledOffers
+				streamOffers = rec.StreamingOffers
+				transOffers = rec.TransactionalOffers
+				switch {
+				case rec.HasFreshEntitled:
+					availStatus = tmdb.AvailabilityStatusVerified
+				case rec.HasStaleEntitled:
+					availStatus = tmdb.AvailabilityStatusStale
+				case len(rec.StreamingOffers) > 0 || len(rec.TransactionalOffers) > 0:
+					if rec.AvailabilityStale {
+						availStatus = tmdb.AvailabilityStatusStale
+					} else {
+						availStatus = tmdb.AvailabilityStatusVerified
+					}
+				}
+			}
 
-		items = append(items, dto)
+			dto := RecommendationItemDTO{
+				TitleID:             t.ID,
+				Type:                t.Type,
+				Title:               t.Title,
+				OriginalTitle:       t.OriginalTitle,
+				OriginalLanguage:    t.OriginalLanguage,
+				Genres:              genres,
+				Overview:            meta.Overview,
+				InWatchlist:         r.InWatchlist,
+				Reasons:             r.Reasons,
+				EntitledOffers:      entOffers,
+				StaleEntitledOffers: staleEntOffers,
+				StreamingOffers:     streamOffers,
+				TransactionalOffers: transOffers,
+				AvailabilityStatus:  availStatus,
+				AvailabilityStale:   r.AvailabilityStale,
+			}
+			if t.ReleaseYear.Valid {
+				v := t.ReleaseYear.Int64
+				dto.ReleaseYear = &v
+			}
+			if t.RuntimeMinutes.Valid {
+				v := t.RuntimeMinutes.Int64
+				dto.RuntimeMinutes = &v
+			}
+			if t.SeriesStatus.Valid && t.SeriesStatus.String != "" {
+				v := t.SeriesStatus.String
+				dto.SeriesStatus = &v
+			}
+			if r.Candidate.EpisodeCount > 0 {
+				v := r.Candidate.EpisodeCount
+				dto.EpisodeCount = &v
+			}
+			if meta.VoteAverage > 0 {
+				v := meta.VoteAverage
+				dto.VoteAverage = &v
+			}
+			if t.PosterLocalPath.Valid && t.PosterLocalPath.String != "" {
+				if apiURL := tmdb.PosterAPIURL(t.PosterLocalPath.String); apiURL != "" {
+					dto.PosterURL = &apiURL
+				}
+			} else if s.posterPrefetcher != nil && s.posterPrefetcher.IsPending(t.ID) {
+				dto.PosterPending = true
+			}
+
+			outItems = append(outItems, dto)
+		}
+		return outItems
 	}
 
 	out := &RecommendationsOutput{}
@@ -370,7 +445,8 @@ func (s *Server) handleGetRecommendations(ctx context.Context, input *Recommenda
 	out.Body.IncludedMemberCount = len(members)
 	out.Body.LockedMemberCount = lockedMemberCount
 	out.Body.ActiveEntitledProviders = ent.Summaries
-	out.Body.Items = items
+	out.Body.Items = toDTOs(ranked)
+	out.Body.StaleItems = toDTOs(staleRanked)
 	out.Body.Attribution = tmdb.Attribution{
 		TMDBNotice:      tmdb.TMDBAttributionNotice,
 		JustWatchNotice: tmdb.JustWatchAttributionNotice,

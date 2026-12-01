@@ -490,6 +490,22 @@ func PeriodEffectiveOn(periods []PricePeriod, date string) *PricePeriod {
 	return nil
 }
 
+// IsActiveOn reports whether a subscription with the given status and calendar
+// date bounds is active on today (YYYY-MM-DD, inclusive of both started_on and
+// ended_on).
+func IsActiveOn(status, startedOn, endedOn, today string) bool {
+	if status != StatusActive {
+		return false
+	}
+	if startedOn != "" && startedOn > today {
+		return false
+	}
+	if endedOn != "" && endedOn < today {
+		return false
+	}
+	return true
+}
+
 // WindowCostFloat integrates the day-by-day cost of sub across [windowStart, windowEnd]
 // inclusive, respecting sub.StartedOn, sub.EndedOn, and dated PricePeriods.
 func WindowCostFloat(sub Subscription, windowStart, windowEnd string) (float64, error) {
@@ -650,9 +666,7 @@ func ComputeInsights(in InsightsInput) (InsightsReport, error) {
 		}
 		totalWindowFloat += winCostFloat
 
-		isActive := sub.Status == StatusActive &&
-			sub.StartedOn <= in.Today &&
-			(sub.EndedOn == "" || sub.EndedOn >= in.Today)
+		isActive := IsActiveOn(sub.Status, sub.StartedOn, sub.EndedOn, in.Today)
 
 		var activePeriod *PricePeriod
 		var monthlyFloat float64

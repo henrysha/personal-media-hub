@@ -52,13 +52,20 @@ type Candidate struct {
 	Genres                []string
 	Keywords              []string
 	FranchiseID           string
-	VoteAverage           float64
-	VoteCount             int64
-	Popularity            float64
-	EntitledProviderIDs   []string
-	EntitledProviderNames []string
-	PrimaryProviderID     string
-	AvailabilityStale     bool
+	VoteAverage                float64
+	VoteCount                  int64
+	Popularity                 float64
+	// EntitledProviderIDs / EntitledProviderNames contain ONLY fresh (non-expired)
+	// eligible entitled streaming offers.
+	EntitledProviderIDs        []string
+	EntitledProviderNames      []string
+	// StaleEntitledProviderIDs / StaleEntitledProviderNames hold expired entitled
+	// streaming offers separately; they never qualify for confirmed entitled_only
+	// inclusion or "Available on <Provider>" reason tags.
+	StaleEntitledProviderIDs   []string
+	StaleEntitledProviderNames []string
+	PrimaryProviderID          string
+	AvailabilityStale          bool
 }
 
 // LibrarySignal captures one viewer profile's library & watch state for a title.

@@ -13,6 +13,23 @@ import (
 	"github.com/google/uuid"
 	"github.com/henrysha/personal-media-hub/internal/auth"
 	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
+	"github.com/henrysha/personal-media-hub/internal/domain/subscriptions"
+)
+
+const (
+	// AvailabilityStatusVerified indicates at least one fresh (expires_at > now)
+	// eligible entitled streaming offer exists locally.
+	AvailabilityStatusVerified = "verified"
+	// AvailabilityStatusStale indicates only expired (expires_at <= now) offers
+	// exist locally and need refresh.
+	AvailabilityStatusStale = "stale"
+	// AvailabilityStatusUnverified indicates no local regional availability rows
+	// exist yet (for example a cold-cache upstream TMDB discover hit).
+	AvailabilityStatusUnverified = "unverified"
+
+	// maxColdEpisodeDetailsLookups caps per-request TMDB /3/tv/{id} lookups
+	// used to resolve unknown episode_count on cold-cache max_episodes queries.
+	maxColdEpisodeDetailsLookups = 10
 )
 
 // EntitledProviderSummary summarizes an active entitled provider for a region.
@@ -23,32 +40,34 @@ type EntitledProviderSummary struct {
 }
 
 // ResolvedEntitlements holds active subscription entitlements expanded through
-// provider_tmdb_mappings for a specific region.
+// provider_tmdb_mappings for a specific region and calendar date.
 type ResolvedEntitlements struct {
 	Region                  string
-	EntitledProviders       map[string]bool  // canonical provider_id -> true
-	EntitledTMDBProviderIDs []int64          // sorted unique TMDB provider IDs for /3/discover
-	EntitledAddonTMDBIDs    map[int64]bool   // explicitly entitled addon_channel TMDB IDs
-	AddonTMDBIDs            map[int64]bool   // all addon_channel TMDB IDs in region
+	Today                   string
+	EntitledProviders       map[string]bool               // canonical provider_id -> true
+	EligibleTMDBMappings    map[int64]string              // eligible tmdb_provider_id -> canonical provider_id
+	EntitledTMDBProviderIDs []int64                       // sorted keys of EligibleTMDBMappings
 	MappingsByTMDB          map[int64]sqlc.ProviderTmdbMapping
 	ProviderNames           map[string]string
 	Summaries               []EntitledProviderSummary
 }
 
 // ReconciledTitleAvailability groups a title's regional availability with
-// canonical provider IDs, separating entitled streaming offers from rent/buy.
+// canonical provider IDs, separating fresh entitled streaming offers, stale
+// entitled streaming offers, and rent/buy transactional offers.
 type ReconciledTitleAvailability struct {
-	EntitledOffers      []AvailabilityOffer
-	StreamingOffers     []AvailabilityOffer
-	TransactionalOffers []AvailabilityOffer
-	HasEntitled         bool
+	EntitledOffers      []AvailabilityOffer // ONLY fresh (expires_at > now) eligible entitled offers
+	StaleEntitledOffers []AvailabilityOffer // expired (expires_at <= now) eligible entitled offers
+	StreamingOffers     []AvailabilityOffer // all flatrate/ads/free offers
+	TransactionalOffers []AvailabilityOffer // rent/buy offers, strictly separate
 	HasFreshEntitled    bool
+	HasStaleEntitled    bool
 	AvailabilityStale   bool
 }
 
 // DiscoverQuery specifies filters for GET /api/discover.
 type DiscoverQuery struct {
-	// EntitledOnly restricts results to actively subscribed streaming services.
+	// EntitledOnly restricts confirmed results to actively subscribed streaming services.
 	// When nil, defaults to true if active subscriptions exist, false otherwise.
 	EntitledOnly    *bool
 	MediaType       string // "", "movie", "tv"
@@ -60,6 +79,7 @@ type DiscoverQuery struct {
 	CompletedOnly   bool   // TV only: series_status IN ('ended', 'canceled')
 	MaxEpisodes     int    // TV only: regular episode count <= MaxEpisodes
 	Region          string
+	Today           string // YYYY-MM-DD in household timezone; defaults to UTC today
 	DisplayLanguage string
 	Limit           int
 	LocalOnly       bool
@@ -83,8 +103,10 @@ type DiscoverItem struct {
 	PosterPending          bool                `json:"poster_pending,omitempty"`
 	VoteAverage            *float64            `json:"vote_average,omitempty"`
 	EntitledOffers         []AvailabilityOffer `json:"entitled_offers"`
+	StaleEntitledOffers    []AvailabilityOffer `json:"stale_entitled_offers"`
 	StreamingOffers        []AvailabilityOffer `json:"streaming_offers"`
 	TransactionalOffers    []AvailabilityOffer `json:"transactional_offers"`
+	AvailabilityStatus     string              `json:"availability_status" enum:"verified,stale,unverified"`
 	AvailabilityStale      bool                `json:"availability_stale"`
 	AvailabilityUnverified bool                `json:"availability_unverified"`
 	Source                 string              `json:"source"`
@@ -92,26 +114,35 @@ type DiscoverItem struct {
 
 // DiscoverCatalogResponse is returned by CatalogService.Discover and GET /api/discover.
 type DiscoverCatalogResponse struct {
-	Region                  string                    `json:"region"`
-	Language                string                    `json:"language"`
-	EntitledOnly            bool                      `json:"entitled_only"`
-	ActiveEntitledProviders []EntitledProviderSummary `json:"active_entitled_providers"`
-	Results                 []DiscoverItem            `json:"results"`
-	Source                  string                    `json:"source"`
-	Offline                 bool                      `json:"offline"`
-	Stale                   bool                      `json:"stale"`
-	Warning                 *string                   `json:"warning,omitempty"`
-	Attribution             Attribution               `json:"attribution"`
+	Region                   string                    `json:"region"`
+	Language                 string                    `json:"language"`
+	EntitledOnly             bool                      `json:"entitled_only"`
+	ActiveEntitledProviders  []EntitledProviderSummary `json:"active_entitled_providers"`
+	Results                  []DiscoverItem            `json:"results"`
+	UnverifiedOrStaleResults []DiscoverItem            `json:"unverified_or_stale_results"`
+	Source                   string                    `json:"source"`
+	Offline                  bool                      `json:"offline"`
+	Stale                    bool                      `json:"stale"`
+	Warning                  *string                   `json:"warning,omitempty"`
+	Attribution              Attribution               `json:"attribution"`
 }
 
-// ResolveEntitledProviders loads active subscriptions, entitlements, providers,
-// and provider_tmdb_mappings for region, expanding standard/ads tiers
-// (include_by_default = 1) and explicitly entitled addon_channel tiers while
-// excluding unentitled add-on channels.
-func ResolveEntitledProviders(ctx context.Context, q *sqlc.Queries, region string) (*ResolvedEntitlements, error) {
+// ResolveEntitledProviders loads subscriptions active on today (honoring status,
+// started_on <= today, and ended_on == "" || ended_on >= today), expands
+// provider_tmdb_mappings for region, and enforces explicit per-mapping
+// eligibility: include_by_default = 1 mappings are included for their entitled
+// provider, while include_by_default = 0 (including addon_channel) mappings
+// require an explicit mapping ID token in plan_tier (e.g. "1825", "tmdb:1825",
+// or "addon_channel:1825"). Free-text plan_tier strings never unlock add-ons or
+// sibling non-default mappings.
+func ResolveEntitledProviders(ctx context.Context, q *sqlc.Queries, region, today string) (*ResolvedEntitlements, error) {
 	region = strings.ToUpper(strings.TrimSpace(region))
 	if region == "" {
 		region = "US"
+	}
+	today = strings.TrimSpace(today)
+	if today == "" {
+		today = time.Now().UTC().Format("2006-01-02")
 	}
 
 	subs, err := q.ListSubscriptions(ctx)
@@ -138,67 +169,64 @@ func ResolveEntitledProviders(ctx context.Context, q *sqlc.Queries, region strin
 
 	activeSubIDs := make(map[string]bool)
 	for _, s := range subs {
-		if s.Status == "active" {
+		endedOn := ""
+		if s.EndedOn.Valid {
+			endedOn = s.EndedOn.String
+		}
+		if subscriptions.IsActiveOn(s.Status, s.StartedOn, endedOn, today) {
 			activeSubIDs[s.ID] = true
 		}
 	}
 
-	// Map entitled provider_id -> slice of normalized plan_tier strings from active subscriptions.
-	entitledTiersByProvider := make(map[string][]string)
+	// Map entitled provider_id -> set of explicitly targeted TMDB mapping IDs.
+	entitledExplicitTMDBIDs := make(map[string]map[int64]bool)
 	for _, e := range allEnts {
 		if !activeSubIDs[e.SubscriptionID] {
 			continue
 		}
-		tier := ""
-		if e.PlanTier.Valid {
-			tier = strings.ToLower(strings.TrimSpace(e.PlanTier.String))
+		if entitledExplicitTMDBIDs[e.ProviderID] == nil {
+			entitledExplicitTMDBIDs[e.ProviderID] = make(map[int64]bool)
 		}
-		entitledTiersByProvider[e.ProviderID] = append(entitledTiersByProvider[e.ProviderID], tier)
+		if e.PlanTier.Valid {
+			for _, id := range parseExplicitMappingIDs(e.PlanTier.String) {
+				entitledExplicitTMDBIDs[e.ProviderID][id] = true
+			}
+		}
 	}
 
 	res := &ResolvedEntitlements{
 		Region:               region,
-		EntitledProviders:    make(map[string]bool, len(entitledTiersByProvider)),
-		EntitledAddonTMDBIDs: make(map[int64]bool),
-		AddonTMDBIDs:         make(map[int64]bool),
+		Today:                today,
+		EntitledProviders:    make(map[string]bool, len(entitledExplicitTMDBIDs)),
+		EligibleTMDBMappings: make(map[int64]string),
 		MappingsByTMDB:       make(map[int64]sqlc.ProviderTmdbMapping, len(mappings)),
 		ProviderNames:        providerNames,
 		Summaries:            []EntitledProviderSummary{},
 	}
 
-	for pid := range entitledTiersByProvider {
+	for pid := range entitledExplicitTMDBIDs {
 		res.EntitledProviders[pid] = true
 	}
 
-	tmdbIDSet := make(map[int64]struct{})
 	tmdbIDsByProvider := make(map[string][]int64)
 
 	for _, m := range mappings {
 		res.MappingsByTMDB[m.TmdbProviderID] = m
-		if m.TierKind == "addon_channel" && m.IncludeByDefault == 0 {
-			res.AddonTMDBIDs[m.TmdbProviderID] = true
-		}
 
-		tiers, isEntitled := entitledTiersByProvider[m.ProviderID]
+		explicitIDs, isEntitled := entitledExplicitTMDBIDs[m.ProviderID]
 		if !isEntitled {
 			continue
 		}
 
-		include := m.IncludeByDefault == 1
-		if !include && m.TierKind == "addon_channel" {
-			if planTierEntitlesAddon(tiers, m.TmdbProviderID) {
-				include = true
-				res.EntitledAddonTMDBIDs[m.TmdbProviderID] = true
-			}
-		}
-		if include {
-			tmdbIDSet[m.TmdbProviderID] = struct{}{}
+		eligible := m.IncludeByDefault == 1 || explicitIDs[m.TmdbProviderID]
+		if eligible {
+			res.EligibleTMDBMappings[m.TmdbProviderID] = m.ProviderID
 			tmdbIDsByProvider[m.ProviderID] = append(tmdbIDsByProvider[m.ProviderID], m.TmdbProviderID)
 		}
 	}
 
-	res.EntitledTMDBProviderIDs = make([]int64, 0, len(tmdbIDSet))
-	for id := range tmdbIDSet {
+	res.EntitledTMDBProviderIDs = make([]int64, 0, len(res.EligibleTMDBMappings))
+	for id := range res.EligibleTMDBMappings {
 		res.EntitledTMDBProviderIDs = append(res.EntitledTMDBProviderIDs, id)
 	}
 	sort.Slice(res.EntitledTMDBProviderIDs, func(i, j int) bool {
@@ -230,24 +258,46 @@ func ResolveEntitledProviders(ctx context.Context, q *sqlc.Queries, region strin
 	return res, nil
 }
 
-func planTierEntitlesAddon(tiers []string, tmdbProviderID int64) bool {
-	idStr := strconv.FormatInt(tmdbProviderID, 10)
-	for _, t := range tiers {
-		if t == "" {
+// parseExplicitMappingIDs extracts explicitly targeted TMDB watch-provider IDs
+// from subscription_entitlements.plan_tier. Accepted tokens (comma or semicolon
+// separated) are:
+//   - exact positive integer: "1825"
+//   - explicit prefix + positive integer: "tmdb:1825", "addon_channel:1825", "mapping:1825"
+//
+// Free-text descriptions such as "no add-on channels" or "with ads" return nil.
+func parseExplicitMappingIDs(planTier string) []int64 {
+	raw := strings.TrimSpace(planTier)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';'
+	})
+	var ids []int64
+	for _, part := range parts {
+		tok := strings.ToLower(strings.TrimSpace(part))
+		if tok == "" {
 			continue
 		}
-		if t == "addon_channel" || t == "addon" || t == idStr ||
-			strings.Contains(t, "addon") || strings.Contains(t, "channel") {
-			return true
+		for _, prefix := range []string{"addon_channel:", "tmdb:", "mapping:"} {
+			if strings.HasPrefix(tok, prefix) {
+				tok = strings.TrimSpace(strings.TrimPrefix(tok, prefix))
+				break
+			}
+		}
+		if id, err := strconv.ParseInt(tok, 10, 64); err == nil && id > 0 {
+			ids = append(ids, id)
 		}
 	}
-	return false
+	return ids
 }
 
 // ReconcileAvailabilityForRegion reconciles all regional availability rows
 // against provider_tmdb_mappings (including legacy Phase 1 tmdb-* provider IDs),
-// enforces https:-only source_link validation, marks expires_at <= now as stale,
-// and separates entitled streaming offers (flatrate/ads) from rent/buy offers.
+// applies the exact same per-mapping eligibility check used by upstream TMDB
+// Discover, validates https:-only source_link URLs, marks expires_at <= now as
+// stale, and separates fresh entitled offers, stale entitled offers, and
+// rent/buy transactional offers.
 func ReconcileAvailabilityForRegion(
 	rows []sqlc.Availability,
 	ent *ResolvedEntitlements,
@@ -261,21 +311,25 @@ func ReconcileAvailabilityForRegion(
 		tmdbID     int64
 		offerType  string
 	}
-	seen := make(map[dedupeKey]int) // index in StreamingOffers or TransactionalOffers
+	seen := make(map[dedupeKey]struct{})
 
 	for _, av := range rows {
 		resolvedPID := av.ProviderID
-		isUnentitledAddon := false
+		eligibleForEntitlement := false
 
-		if m, ok := ent.MappingsByTMDB[av.TmdbProviderID]; ok {
+		if m, hasMapping := ent.MappingsByTMDB[av.TmdbProviderID]; hasMapping {
 			if m.ProviderID == av.ProviderID || av.ProviderID == fmt.Sprintf("tmdb-%d", m.TmdbProviderID) {
 				resolvedPID = m.ProviderID
 			}
-			if m.TierKind == "addon_channel" && m.IncludeByDefault == 0 && !ent.EntitledAddonTMDBIDs[av.TmdbProviderID] {
-				isUnentitledAddon = true
+			// Exact same per-mapping eligibility predicate as upstream TMDB Discover:
+			// both addon_channel and any other include_by_default = 0 mapping must be
+			// explicitly present in EligibleTMDBMappings.
+			if eligiblePID, ok := ent.EligibleTMDBMappings[av.TmdbProviderID]; ok && eligiblePID == resolvedPID {
+				eligibleForEntitlement = true
 			}
-		} else if ent.AddonTMDBIDs[av.TmdbProviderID] && !ent.EntitledAddonTMDBIDs[av.TmdbProviderID] {
-			isUnentitledAddon = true
+		} else if ent.EntitledProviders[resolvedPID] && av.ProviderID == resolvedPID {
+			// Unmapped custom provider explicitly entitled directly.
+			eligibleForEntitlement = true
 		}
 
 		var linkPtr *string
@@ -315,6 +369,7 @@ func ReconcileAvailabilityForRegion(
 		if rec == nil {
 			rec = &ReconciledTitleAvailability{
 				EntitledOffers:      []AvailabilityOffer{},
+				StaleEntitledOffers: []AvailabilityOffer{},
 				StreamingOffers:     []AvailabilityOffer{},
 				TransactionalOffers: []AvailabilityOffer{},
 			}
@@ -330,19 +385,19 @@ func ReconcileAvailabilityForRegion(
 		if _, dup := seen[key]; dup {
 			continue
 		}
-		seen[key] = 1
+		seen[key] = struct{}{}
 
 		switch av.OfferType {
 		case "rent", "buy":
 			rec.TransactionalOffers = append(rec.TransactionalOffers, offer)
 		case "flatrate", "ads", "free":
 			rec.StreamingOffers = append(rec.StreamingOffers, offer)
-			if (av.OfferType == "flatrate" || av.OfferType == "ads") &&
-				ent.EntitledProviders[resolvedPID] &&
-				!isUnentitledAddon {
-				rec.EntitledOffers = append(rec.EntitledOffers, offer)
-				rec.HasEntitled = true
-				if !offerStale {
+			if (av.OfferType == "flatrate" || av.OfferType == "ads") && eligibleForEntitlement {
+				if offerStale {
+					rec.StaleEntitledOffers = append(rec.StaleEntitledOffers, offer)
+					rec.HasStaleEntitled = true
+				} else {
+					rec.EntitledOffers = append(rec.EntitledOffers, offer)
 					rec.HasFreshEntitled = true
 				}
 			}
@@ -350,15 +405,12 @@ func ReconcileAvailabilityForRegion(
 	}
 
 	for _, rec := range byTitle {
-		if rec.HasEntitled {
-			// Flag stale if any entitled offer is stale (never hide staleness).
-			for _, o := range rec.EntitledOffers {
-				if o.IsStale {
-					rec.AvailabilityStale = true
-					break
-				}
-			}
-		} else {
+		switch {
+		case rec.HasFreshEntitled:
+			rec.AvailabilityStale = rec.HasStaleEntitled
+		case rec.HasStaleEntitled:
+			rec.AvailabilityStale = true
+		default:
 			for _, o := range rec.StreamingOffers {
 				if o.IsStale {
 					rec.AvailabilityStale = true
@@ -396,9 +448,13 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 	genreFilter := strings.TrimSpace(query.Genre)
 	now := s.now().UTC()
 	nowStr := now.Format(time.RFC3339)
+	today := strings.TrimSpace(query.Today)
+	if today == "" {
+		today = now.Format("2006-01-02")
+	}
 
 	q := s.db.ReadQueries()
-	ent, err := ResolveEntitledProviders(ctx, q, region)
+	ent, err := ResolveEntitledProviders(ctx, q, region, today)
 	if err != nil {
 		return nil, fmt.Errorf("resolve entitled providers: %w", err)
 	}
@@ -409,30 +465,28 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 	}
 
 	resp := &DiscoverCatalogResponse{
-		Region:                  region,
-		Language:                displayLang,
-		EntitledOnly:            entitledOnly,
-		ActiveEntitledProviders: ent.Summaries,
-		Results:                 []DiscoverItem{},
-		Source:                  "cache",
+		Region:                   region,
+		Language:                 displayLang,
+		EntitledOnly:             entitledOnly,
+		ActiveEntitledProviders:  ent.Summaries,
+		Results:                  []DiscoverItem{},
+		UnverifiedOrStaleResults: []DiscoverItem{},
+		Source:                   "cache",
 		Attribution: Attribution{
 			TMDBNotice:      TMDBAttributionNotice,
 			JustWatchNotice: JustWatchAttributionNotice,
 		},
 	}
 
-	// If the user explicitly requires entitled-only titles and has zero active subscriptions,
-	// return an empty list immediately without calling TMDB.
 	if entitledOnly && len(ent.EntitledProviders) == 0 {
 		resp.Offline = !s.client.Configured()
 		return resp, nil
 	}
 
-	// Track IDs returned by TMDB /3/discover in this request so newly discovered
-	// titles that don't have per-provider local availability rows yet are still
-	// surfaced (marked availability_unverified=true, availability_stale=true).
 	tmdbDiscoveredIDs := make(map[string]bool)
 	tmdbOrder := make(map[string]int)
+	upstreamRuntimeFiltered := make(map[string]bool)
+	upstreamCompletedFiltered := false
 	tmdbSucceeded := false
 
 	canCallTMDB := !query.LocalOnly && s.client.Configured() && (!entitledOnly || len(ent.EntitledTMDBProviderIDs) > 0)
@@ -460,6 +514,7 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 
 		var tmdbErr error
 		orderIdx := 0
+		coldEpisodeLookups := 0
 		for _, mt := range typesToFetch {
 			params := DiscoverParams{
 				WatchRegion:          region,
@@ -494,11 +549,28 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 				break
 			}
 			tmdbSucceeded = true
+			if query.MaxRuntime > 0 {
+				upstreamRuntimeFiltered[mt] = true
+			}
+			if mt == "tv" && query.CompletedOnly {
+				upstreamCompletedFiltered = true
+			}
 
 			for _, item := range dResp.Results {
 				stored, _, upsertErr := s.upsertLightweightDiscoverHit(ctx, item, displayLang, nowStr)
 				if upsertErr != nil {
 					continue
+				}
+				// Bounded details lookup for cold-cache TV candidates when max_episodes
+				// is requested, since TMDB /3/discover/tv omits number_of_episodes.
+				if mt == "tv" && query.MaxEpisodes > 0 && coldEpisodeLookups < maxColdEpisodeDetailsLookups {
+					meta := parseTitleMetadata(stored.MetadataJson)
+					if meta.EpisodeCount <= 0 && stored.TmdbID.Valid && stored.TmdbID.Int64 > 0 {
+						coldEpisodeLookups++
+						if refreshed, detErr := s.fetchAndPersistFullTitle(ctx, stored.ID, "tv", stored.TmdbID.Int64, region, displayLang); detErr == nil {
+							stored = refreshed
+						}
+					}
 				}
 				if !tmdbDiscoveredIDs[stored.ID] {
 					tmdbDiscoveredIDs[stored.ID] = true
@@ -516,7 +588,6 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		}
 	}
 
-	// Read local titles, regional availability, and regular episode counts.
 	allTitles, err := q.ListMediaTitles(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list media titles: %w", err)
@@ -544,7 +615,8 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		popularity float64
 		voteAvg    float64
 	}
-	matched := make([]scoredItem, 0, len(allTitles))
+	confirmed := make([]scoredItem, 0, len(allTitles))
+	unverifiedOrStale := make([]scoredItem, 0)
 
 	for _, t := range allTitles {
 		if mediaType != "" && t.Type != mediaType {
@@ -554,6 +626,7 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 			continue
 		}
 
+		fromTMDB := tmdbDiscoveredIDs[t.ID]
 		meta := parseTitleMetadata(t.MetadataJson)
 		genres := meta.Genres
 		if genres == nil {
@@ -563,7 +636,11 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 			continue
 		}
 		if query.MaxRuntime > 0 {
-			if !t.RuntimeMinutes.Valid || t.RuntimeMinutes.Int64 <= 0 || int(t.RuntimeMinutes.Int64) > query.MaxRuntime {
+			if t.RuntimeMinutes.Valid && t.RuntimeMinutes.Int64 > 0 {
+				if int(t.RuntimeMinutes.Int64) > query.MaxRuntime {
+					continue
+				}
+			} else if !(fromTMDB && upstreamRuntimeFiltered[t.Type]) {
 				continue
 			}
 		}
@@ -583,8 +660,12 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 			if t.Type != "tv" {
 				continue
 			}
-			st := normalizeSeriesStatus(t.SeriesStatus.String)
-			if st != "ended" && st != "canceled" {
+			if t.SeriesStatus.Valid && strings.TrimSpace(t.SeriesStatus.String) != "" {
+				st := normalizeSeriesStatus(t.SeriesStatus.String)
+				if st != "ended" && st != "canceled" {
+					continue
+				}
+			} else if !(fromTMDB && upstreamCompletedFiltered) {
 				continue
 			}
 		}
@@ -598,36 +679,66 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		}
 
 		rec := availByTitle[t.ID]
-		fromTMDB := tmdbDiscoveredIDs[t.ID]
 
-		var entitledOffers, streamingOffers, transactionalOffers []AvailabilityOffer
-		hasEntitled := false
-		availStale := false
-		availUnverified := false
+		entitledOffers := []AvailabilityOffer{}
+		staleEntitledOffers := []AvailabilityOffer{}
+		streamingOffers := []AvailabilityOffer{}
+		transactionalOffers := []AvailabilityOffer{}
+		hasFreshEntitled := false
+		hasStaleEntitled := false
+		availStatus := AvailabilityStatusUnverified
+		availStale := true
+		availUnverified := true
 
 		if rec != nil {
 			entitledOffers = rec.EntitledOffers
+			staleEntitledOffers = rec.StaleEntitledOffers
 			streamingOffers = rec.StreamingOffers
 			transactionalOffers = rec.TransactionalOffers
-			hasEntitled = rec.HasEntitled
-			availStale = rec.AvailabilityStale
-		} else {
-			entitledOffers = []AvailabilityOffer{}
-			streamingOffers = []AvailabilityOffer{}
-			transactionalOffers = []AvailabilityOffer{}
-			availUnverified = true
-			availStale = true
+			hasFreshEntitled = rec.HasFreshEntitled
+			hasStaleEntitled = rec.HasStaleEntitled
+			availUnverified = false
+			switch {
+			case hasFreshEntitled:
+				availStatus = AvailabilityStatusVerified
+				availStale = rec.AvailabilityStale
+			case hasStaleEntitled:
+				availStatus = AvailabilityStatusStale
+				availStale = true
+			case len(streamingOffers) > 0 || len(transactionalOffers) > 0:
+				availStale = rec.AvailabilityStale
+				if availStale {
+					availStatus = AvailabilityStatusStale
+				} else {
+					availStatus = AvailabilityStatusVerified
+				}
+			default:
+				availStatus = AvailabilityStatusUnverified
+				availStale = true
+				availUnverified = true
+			}
 		}
 
+		// When entitled_only=true, only titles with a FRESH eligible entitled offer
+		// enter confirmed Results; stale-only or unverified upstream matches are
+		// routed to UnverifiedOrStaleResults so expired/unverified offers never
+		// masquerade as confirmed subscription-only availability.
+		isConfirmed := true
 		if entitledOnly {
-			if !hasEntitled && !fromTMDB {
-				continue
-			}
-			if !hasEntitled && fromTMDB {
-				// TMDB discover matched our entitled providers, but we don't yet have
-				// per-provider availability rows cached locally.
-				availUnverified = true
+			switch {
+			case hasFreshEntitled:
+				isConfirmed = true
+			case hasStaleEntitled:
+				isConfirmed = false
+				availStatus = AvailabilityStatusStale
 				availStale = true
+			case fromTMDB:
+				isConfirmed = false
+				availStatus = AvailabilityStatusUnverified
+				availStale = true
+				availUnverified = true
+			default:
+				continue
 			}
 		}
 
@@ -640,8 +751,10 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 			Genres:                 genres,
 			Overview:               meta.Overview,
 			EntitledOffers:         entitledOffers,
+			StaleEntitledOffers:    staleEntitledOffers,
 			StreamingOffers:        streamingOffers,
 			TransactionalOffers:    transactionalOffers,
+			AvailabilityStatus:     availStatus,
 			AvailabilityStale:      availStale,
 			AvailabilityUnverified: availUnverified,
 			Source:                 "cache",
@@ -681,39 +794,51 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 			item.PosterPending = true
 		}
 
-		matched = append(matched, scoredItem{
+		si := scoredItem{
 			item:       item,
 			fromTMDB:   fromTMDB,
 			tmdbRank:   tmdbOrder[t.ID],
 			popularity: meta.Popularity,
 			voteAvg:    meta.VoteAverage,
-		})
+		}
+		if isConfirmed {
+			confirmed = append(confirmed, si)
+		} else {
+			unverifiedOrStale = append(unverifiedOrStale, si)
+		}
 	}
 
-	sort.SliceStable(matched, func(i, j int) bool {
-		a, b := matched[i], matched[j]
-		if a.fromTMDB != b.fromTMDB {
-			return a.fromTMDB
-		}
-		if a.fromTMDB && b.fromTMDB && a.tmdbRank != b.tmdbRank {
-			return a.tmdbRank < b.tmdbRank
-		}
-		if a.popularity != b.popularity {
-			return a.popularity > b.popularity
-		}
-		if a.voteAvg != b.voteAvg {
-			return a.voteAvg > b.voteAvg
-		}
-		return a.item.Title < b.item.Title
-	})
+	sortScored := func(list []scoredItem) {
+		sort.SliceStable(list, func(i, j int) bool {
+			a, b := list[i], list[j]
+			if a.fromTMDB != b.fromTMDB {
+				return a.fromTMDB
+			}
+			if a.fromTMDB && b.fromTMDB && a.tmdbRank != b.tmdbRank {
+				return a.tmdbRank < b.tmdbRank
+			}
+			if a.popularity != b.popularity {
+				return a.popularity > b.popularity
+			}
+			if a.voteAvg != b.voteAvg {
+				return a.voteAvg > b.voteAvg
+			}
+			return a.item.Title < b.item.Title
+		})
+	}
+	sortScored(confirmed)
+	sortScored(unverifiedOrStale)
 
-	if len(matched) > limit {
-		matched = matched[:limit]
+	if len(confirmed) > limit {
+		confirmed = confirmed[:limit]
+	}
+	if len(unverifiedOrStale) > limit {
+		unverifiedOrStale = unverifiedOrStale[:limit]
 	}
 
 	hasTMDB := false
 	hasCache := false
-	for _, m := range matched {
+	for _, m := range confirmed {
 		if m.item.Source == "tmdb" {
 			hasTMDB = true
 		} else {
@@ -723,6 +848,15 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 			resp.Stale = true
 		}
 		resp.Results = append(resp.Results, m.item)
+	}
+	for _, m := range unverifiedOrStale {
+		if m.item.Source == "tmdb" {
+			hasTMDB = true
+		} else {
+			hasCache = true
+		}
+		resp.Stale = true
+		resp.UnverifiedOrStaleResults = append(resp.UnverifiedOrStaleResults, m.item)
 	}
 
 	switch {
@@ -1003,7 +1137,6 @@ func matchesGenreFilter(mediaType string, titleGenres []string, filter string) b
 	if trimmed == "" {
 		return true
 	}
-	// Support numeric TMDB genre ID as filter too.
 	if id, err := strconv.ParseInt(trimmed, 10, 64); err == nil && id > 0 {
 		if names := genreNamesFromIDs(mediaType, []int64{id}); len(names) > 0 {
 			trimmed = names[0]

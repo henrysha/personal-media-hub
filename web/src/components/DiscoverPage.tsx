@@ -192,9 +192,12 @@ export function DiscoverPage() {
 
   const discoverData = discoverQuery.data;
   const discoverResults = discoverData?.results ?? [];
+  const discoverUnverifiedOrStale = discoverData?.unverified_or_stale_results ?? [];
   const hasPendingDiscoverPosters =
     !isSearchMode &&
-    discoverResults.some((item) => Boolean(item.poster_pending) && !item.poster_url);
+    [...discoverResults, ...discoverUnverifiedOrStale].some(
+      (item) => Boolean(item.poster_pending) && !item.poster_url,
+    );
 
   // Bounded local-only poster status polling for search results.
   useEffect(() => {
@@ -332,7 +335,10 @@ export function DiscoverPage() {
 
     function getPendingIds(): string[] {
       const cached = queryClient.getQueryData<DiscoverResponse>(discoverQueryKey);
-      return (cached?.results ?? [])
+      return [
+        ...(cached?.results ?? []),
+        ...(cached?.unverified_or_stale_results ?? []),
+      ]
         .filter((item) => Boolean(item.poster_pending) && !item.poster_url)
         .map((item) => item.id);
     }
@@ -364,30 +370,35 @@ export function DiscoverPage() {
           if (!prev) {
             return prev;
           }
-          const nextResults = (prev.results ?? []).map((item) => {
-            const st = statusById.get(item.id);
-            if (!st) {
-              if (item.poster_pending && !item.poster_url) {
-                if (expired) {
-                  return { ...item, poster_pending: false };
+          const applyUpdate = (list: DiscoverItem[] | null | undefined) =>
+            (list ?? []).map((item) => {
+              const st = statusById.get(item.id);
+              if (!st) {
+                if (item.poster_pending && !item.poster_url) {
+                  if (expired) {
+                    return { ...item, poster_pending: false };
+                  }
+                  stillPending = true;
                 }
+                return item;
+              }
+              const nextPosterURL = st.poster_url ?? item.poster_url;
+              const nextPending =
+                !expired && !nextPosterURL && Boolean(st.poster_pending);
+              if (nextPending) {
                 stillPending = true;
               }
-              return item;
-            }
-            const nextPosterURL = st.poster_url ?? item.poster_url;
-            const nextPending =
-              !expired && !nextPosterURL && Boolean(st.poster_pending);
-            if (nextPending) {
-              stillPending = true;
-            }
-            return {
-              ...item,
-              poster_url: nextPosterURL,
-              poster_pending: nextPending,
-            };
-          });
-          return { ...prev, results: nextResults };
+              return {
+                ...item,
+                poster_url: nextPosterURL,
+                poster_pending: nextPending,
+              };
+            });
+          return {
+            ...prev,
+            results: applyUpdate(prev.results),
+            unverified_or_stale_results: applyUpdate(prev.unverified_or_stale_results),
+          };
         });
 
         if (stillPending && !expired && !cancelled) {
@@ -765,7 +776,7 @@ export function DiscoverPage() {
                 </span>
               </div>
 
-              {discoverResults.length === 0 ? (
+              {discoverResults.length === 0 && discoverUnverifiedOrStale.length === 0 ? (
                 <div
                   data-testid="discover-empty"
                   className="rounded-2xl border border-dashed border-slate-700 px-5 py-8 text-sm text-slate-400"
@@ -784,68 +795,121 @@ export function DiscoverPage() {
                     )}
                 </div>
               ) : (
-                <ul className="grid gap-4 md:grid-cols-2">
-                  {discoverResults.map((item) => (
-                    <li key={item.id} data-testid="discover-card">
-                      <Link
-                        to="/titles/$titleId"
-                        params={{ titleId: item.id }}
-                        className="flex gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 transition hover:border-sky-500/50 hover:bg-slate-900"
-                      >
-                        <PosterThumb
-                          title={item.title}
-                          posterUrl={item.poster_url}
-                          posterPending={item.poster_pending}
-                        />
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium uppercase text-sky-300">
-                              {item.type === 'tv' ? 'TV Series' : 'Movie'}
-                            </span>
-                            {item.release_year && (
-                              <span className="text-xs text-slate-400">
-                                {item.release_year}
-                              </span>
-                            )}
-                            {item.runtime_minutes && (
-                              <span className="text-xs text-slate-400">
-                                {item.runtime_minutes}m
-                              </span>
-                            )}
-                            {item.episode_count && item.type === 'tv' && (
-                              <span className="text-xs text-slate-400">
-                                {item.episode_count} eps
-                              </span>
-                            )}
-                            {item.vote_average != null && item.vote_average > 0 && (
-                              <span className="text-xs text-amber-300">
-                                ★ {item.vote_average.toFixed(1)}
-                              </span>
-                            )}
-                          </div>
+                <>
+                  {discoverResults.length > 0 && (
+                    <ul className="grid gap-4 md:grid-cols-2">
+                      {discoverResults.map((item) => (
+                        <li key={item.id} data-testid="discover-card">
+                          <Link
+                            to="/titles/$titleId"
+                            params={{ titleId: item.id }}
+                            className="flex gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 transition hover:border-sky-500/50 hover:bg-slate-900"
+                          >
+                            <PosterThumb
+                              title={item.title}
+                              posterUrl={item.poster_url}
+                              posterPending={item.poster_pending}
+                            />
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium uppercase text-sky-300">
+                                  {item.type === 'tv' ? 'TV Series' : 'Movie'}
+                                </span>
+                                {item.release_year && (
+                                  <span className="text-xs text-slate-400">
+                                    {item.release_year}
+                                  </span>
+                                )}
+                                {item.runtime_minutes && (
+                                  <span className="text-xs text-slate-400">
+                                    {item.runtime_minutes}m
+                                  </span>
+                                )}
+                                {item.episode_count && item.type === 'tv' && (
+                                  <span className="text-xs text-slate-400">
+                                    {item.episode_count} eps
+                                  </span>
+                                )}
+                                {item.vote_average != null && item.vote_average > 0 && (
+                                  <span className="text-xs text-amber-300">
+                                    ★ {item.vote_average.toFixed(1)}
+                                  </span>
+                                )}
+                              </div>
 
-                          <h3 className="truncate text-base font-semibold text-white">
-                            {item.title}
-                          </h3>
+                              <h3 className="truncate text-base font-semibold text-white">
+                                {item.title}
+                              </h3>
 
-                          {item.genres && item.genres.length > 0 && (
-                            <p className="truncate text-xs text-slate-400">
-                              {item.genres.slice(0, 3).join(' · ')}
-                            </p>
-                          )}
+                              {item.genres && item.genres.length > 0 && (
+                                <p className="truncate text-xs text-slate-400">
+                                  {item.genres.slice(0, 3).join(' · ')}
+                                </p>
+                              )}
 
-                          {item.overview && (
-                            <p className="line-clamp-2 text-xs leading-5 text-slate-300">
-                              {item.overview}
-                            </p>
-                          )}
+                              {item.overview && (
+                                <p className="line-clamp-2 text-xs leading-5 text-slate-300">
+                                  {item.overview}
+                                </p>
+                              )}
 
-                          <AvailabilityBadges item={item} />
-                        </div>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
+                              <AvailabilityBadges item={item} />
+                            </div>
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {discoverUnverifiedOrStale.length > 0 && (
+                    <div
+                      data-testid="discover-stale-section"
+                      className="space-y-3 border-t border-slate-800/80 pt-4"
+                    >
+                      <h3 className="text-sm font-semibold text-amber-200">
+                        Stale or unverified availability (open title to refresh)
+                      </h3>
+                      <ul className="grid gap-4 md:grid-cols-2">
+                        {discoverUnverifiedOrStale.map((item) => (
+                          <li key={item.id} data-testid="discover-stale-card">
+                            <Link
+                              to="/titles/$titleId"
+                              params={{ titleId: item.id }}
+                              className="flex gap-4 rounded-2xl border border-amber-500/30 bg-slate-900/50 p-4 transition hover:border-amber-400/60 hover:bg-slate-900"
+                            >
+                              <PosterThumb
+                                title={item.title}
+                                posterUrl={item.poster_url}
+                                posterPending={item.poster_pending}
+                              />
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium uppercase text-sky-300">
+                                    {item.type === 'tv' ? 'TV Series' : 'Movie'}
+                                  </span>
+                                  {item.release_year && (
+                                    <span className="text-xs text-slate-400">
+                                      {item.release_year}
+                                    </span>
+                                  )}
+                                  {item.vote_average != null && item.vote_average > 0 && (
+                                    <span className="text-xs text-amber-300">
+                                      ★ {item.vote_average.toFixed(1)}
+                                    </span>
+                                  )}
+                                </div>
+                                <h4 className="truncate text-base font-semibold text-white">
+                                  {item.title}
+                                </h4>
+                                <AvailabilityBadges item={item} />
+                              </div>
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
               )}
 
               <footer className="border-t border-slate-800/80 pt-3 text-xs text-slate-500">

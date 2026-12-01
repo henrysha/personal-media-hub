@@ -348,6 +348,15 @@
           "stale": {
             "type": "boolean"
           },
+          "unverified_or_stale_results": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoverItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "warning": {
             "type": "string"
           }
@@ -358,6 +367,7 @@
           "entitled_only",
           "active_entitled_providers",
           "results",
+          "unverified_or_stale_results",
           "source",
           "offline",
           "stale",
@@ -370,6 +380,14 @@
         "properties": {
           "availability_stale": {
             "type": "boolean"
+          },
+          "availability_status": {
+            "enum": [
+              "verified",
+              "stale",
+              "unverified"
+            ],
+            "type": "string"
           },
           "availability_unverified": {
             "type": "boolean"
@@ -428,6 +446,15 @@
           "source": {
             "type": "string"
           },
+          "stale_entitled_offers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "streaming_offers": {
             "items": {
               "$ref": "#/components/schemas/AvailabilityOffer"
@@ -473,8 +500,10 @@
           "original_language",
           "genres",
           "entitled_offers",
+          "stale_entitled_offers",
           "streaming_offers",
           "transactional_offers",
+          "availability_status",
           "availability_stale",
           "availability_unverified",
           "source"
@@ -1527,6 +1556,14 @@
           "availability_stale": {
             "type": "boolean"
           },
+          "availability_status": {
+            "enum": [
+              "verified",
+              "stale",
+              "unverified"
+            ],
+            "type": "string"
+          },
           "entitled_offers": {
             "items": {
               "$ref": "#/components/schemas/AvailabilityOffer"
@@ -1588,6 +1625,15 @@
           "series_status": {
             "type": "string"
           },
+          "stale_entitled_offers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "streaming_offers": {
             "items": {
               "$ref": "#/components/schemas/AvailabilityOffer"
@@ -1634,8 +1680,10 @@
           "in_watchlist",
           "reasons",
           "entitled_offers",
+          "stale_entitled_offers",
           "streaming_offers",
           "transactional_offers",
+          "availability_status",
           "availability_stale"
         ],
         "type": "object"
@@ -1694,6 +1742,16 @@
           },
           "rewatch": {
             "type": "boolean"
+          },
+          "stale_items": {
+            "description": "Stale-only entitled candidates separated from confirmed subscription-only recommendations",
+            "items": {
+              "$ref": "#/components/schemas/RecommendationItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1707,6 +1765,7 @@
           "locked_member_count",
           "active_entitled_providers",
           "items",
+          "stale_items",
           "attribution"
         ],
         "type": "object"

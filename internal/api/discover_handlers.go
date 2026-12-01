@@ -69,10 +69,14 @@ func (s *Server) handleDiscoverCatalog(ctx context.Context, input *DiscoverInput
 	}
 
 	region := strings.ToUpper(strings.TrimSpace(input.Region))
-	if region == "" && s.db != nil {
+	today := ""
+	if s.db != nil {
 		q, closeSnapshot, snapErr := s.trackingReadQueries(ctx)
 		if snapErr == nil {
-			region = s.configuredRegion(ctx, q)
+			if region == "" {
+				region = s.configuredRegion(ctx, q)
+			}
+			today, _ = s.localToday(ctx, q)
 			closeSnapshot()
 		}
 	}
@@ -88,6 +92,7 @@ func (s *Server) handleDiscoverCatalog(ctx context.Context, input *DiscoverInput
 		CompletedOnly: input.CompletedOnly,
 		MaxEpisodes:   input.MaxEpisodes,
 		Region:        region,
+		Today:         today,
 		Limit:         input.Limit,
 		LocalOnly:     input.LocalOnly,
 	})
