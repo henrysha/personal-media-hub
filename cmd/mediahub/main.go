@@ -89,6 +89,11 @@ func runServe(
 		return 1
 	}
 
+	if !cfg.IsLoopback() {
+		fmt.Fprintf(stderr, "startup security check failed: refusing non-loopback bind on %s until Phase 1 auth/origin/proxy middleware is enabled (Issue #4)\n", cfg.AppHost)
+		return 1
+	}
+
 	logger := newLogger(stderr, cfg.LogLevel)
 
 	if cfg.AuthSecret == "" || cfg.HouseholdPasswordHash == "" {

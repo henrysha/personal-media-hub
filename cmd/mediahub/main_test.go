@@ -94,22 +94,50 @@ func TestCLISubcommandDispatch(t *testing.T) {
 	}
 }
 
-func TestServeRefusesNonLoopbackWithoutSecurityConfig(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := run(
-		context.Background(),
-		[]string{"serve", "-host", "0.0.0.0"},
-		testEnv(nil),
-		fstest.MapFS{"index.html": {Data: []byte("<html></html>")}},
-		&stdout,
-		&stderr,
-	)
-	if code != 1 {
-		t.Fatalf("exit code = %d, want 1", code)
-	}
-	if !strings.Contains(stderr.String(), "refusing non-loopback bind") {
-		t.Errorf("stderr = %q, want non-loopback refusal message", stderr.String())
-	}
+func TestServeRefusesNonLoopbackInScaffold(t *testing.T) {
+	spaFS := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
+
+	t.Run("without security config", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(
+			context.Background(),
+			[]string{"serve", "-host", "0.0.0.0"},
+			testEnv(nil),
+			spaFS,
+			&stdout,
+			&stderr,
+		)
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		if !strings.Contains(stderr.String(), "refusing non-loopback bind") {
+			t.Errorf("stderr = %q, want non-loopback refusal message", stderr.String())
+		}
+	})
+
+	t.Run("even when all security config values are present", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(
+			context.Background(),
+			[]string{"serve"},
+			testEnv(map[string]string{
+				"APP_HOST":                "0.0.0.0",
+				"APP_ORIGIN":              "https://media.internal",
+				"TRUSTED_PROXIES":         "127.0.0.1,100.64.0.0/10",
+				"AUTH_SECRET":             strings.Repeat("x", 32),
+				"HOUSEHOLD_PASSWORD_HASH": "$argon2id$v=19$m=65536,t=3,p=2$salt$hash",
+			}),
+			spaFS,
+			&stdout,
+			&stderr,
+		)
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		if !strings.Contains(stderr.String(), "refusing non-loopback bind") {
+			t.Errorf("stderr = %q, want non-loopback refusal message", stderr.String())
+		}
+	})
 }
 
 func TestOpenAPISubcommandProducesValidJSON(t *testing.T) {

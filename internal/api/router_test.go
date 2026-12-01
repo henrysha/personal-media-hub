@@ -61,7 +61,9 @@ func TestAPINotFoundNeverMaskedBySPA(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/api"},
+		{http.MethodGet, "/api?foo=bar"},
 		{http.MethodGet, "/api/"},
+		{http.MethodGet, "/api/?foo=bar"},
 		{http.MethodGet, "/api/does-not-exist"},
 		{http.MethodPost, "/api/does-not-exist"},
 		{http.MethodGet, "/api/v1/unknown/nested"},
