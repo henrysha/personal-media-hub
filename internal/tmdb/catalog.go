@@ -104,27 +104,29 @@ func marshalTitleMetadata(m TitleMetadata) string {
 
 // CatalogServiceOptions configures the catalog lookup, caching, and hydration service.
 type CatalogServiceOptions struct {
-	DB               *db.DB
-	Client           *Client
-	PosterCache      *PosterCache
-	PosterPrefetcher *PosterPrefetcher
-	Hydrator         *SeasonHydrator
-	DefaultRegion    string
-	DefaultLanguage  string
-	Now              func() time.Time
+	DB                      *db.DB
+	Client                  *Client
+	PosterCache             *PosterCache
+	PosterPrefetcher        *PosterPrefetcher
+	Hydrator                *SeasonHydrator
+	DefaultRegion           string
+	DefaultLanguage         string
+	ColdEpisodeEnrichBudget time.Duration
+	Now                     func() time.Time
 }
 
 // CatalogService coordinates local FTS5/prefix search, rate-limited TMDB lookups,
 // local w342 poster caching, TTL-based refreshes, and async TV season hydration.
 type CatalogService struct {
-	db               *db.DB
-	client           *Client
-	posters          *PosterCache
-	posterPrefetcher *PosterPrefetcher
-	hydrator         *SeasonHydrator
-	defaultRegion    string
-	defaultLanguage  string
-	now              func() time.Time
+	db                      *db.DB
+	client                  *Client
+	posters                 *PosterCache
+	posterPrefetcher        *PosterPrefetcher
+	hydrator                *SeasonHydrator
+	defaultRegion           string
+	defaultLanguage         string
+	coldEpisodeEnrichBudget time.Duration
+	now                     func() time.Time
 }
 
 // NewCatalogService constructs a CatalogService.
@@ -141,15 +143,20 @@ func NewCatalogService(opts CatalogServiceOptions) *CatalogService {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	enrichBudget := opts.ColdEpisodeEnrichBudget
+	if enrichBudget <= 0 {
+		enrichBudget = DefaultColdEpisodeEnrichBudget
+	}
 	return &CatalogService{
-		db:               opts.DB,
-		client:           opts.Client,
-		posters:          opts.PosterCache,
-		posterPrefetcher: opts.PosterPrefetcher,
-		hydrator:         opts.Hydrator,
-		defaultRegion:    region,
-		defaultLanguage:  lang,
-		now:              nowFn,
+		db:                      opts.DB,
+		client:                  opts.Client,
+		posters:                 opts.PosterCache,
+		posterPrefetcher:        opts.PosterPrefetcher,
+		hydrator:                opts.Hydrator,
+		defaultRegion:           region,
+		defaultLanguage:         lang,
+		coldEpisodeEnrichBudget: enrichBudget,
+		now:                     nowFn,
 	}
 }
 

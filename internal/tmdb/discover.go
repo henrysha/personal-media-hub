@@ -30,6 +30,9 @@ const (
 	// maxColdEpisodeDetailsLookups caps per-request TMDB /3/tv/{id} lookups
 	// used to resolve unknown episode_count on cold-cache max_episodes queries.
 	maxColdEpisodeDetailsLookups = 10
+	// DefaultColdEpisodeEnrichBudget is the shared time budget for all cold-cache
+	// TV episode_count metadata lookups in a single Discover request.
+	DefaultColdEpisodeEnrichBudget = 2500 * time.Millisecond
 )
 
 // EntitledProviderSummary summarizes an active entitled provider for a region.
@@ -515,6 +518,17 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		var tmdbErr error
 		orderIdx := 0
 		coldEpisodeLookups := 0
+		var enrichCtx context.Context
+		var cancelEnrich context.CancelFunc
+		if query.MaxEpisodes > 0 {
+			budget := s.coldEpisodeEnrichBudget
+			if budget <= 0 {
+				budget = DefaultColdEpisodeEnrichBudget
+			}
+			enrichCtx, cancelEnrich = context.WithTimeout(ctx, budget)
+			defer cancelEnrich()
+		}
+
 		for _, mt := range typesToFetch {
 			params := DiscoverParams{
 				WatchRegion:          region,
@@ -561,13 +575,13 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 				if upsertErr != nil {
 					continue
 				}
-				// Bounded details lookup for cold-cache TV candidates when max_episodes
-				// is requested, since TMDB /3/discover/tv omits number_of_episodes.
-				if mt == "tv" && query.MaxEpisodes > 0 && coldEpisodeLookups < maxColdEpisodeDetailsLookups {
+				// Bounded, metadata-only TV details lookup under a shared short deadline
+				// for cold-cache max_episodes queries. Never downloads posters synchronously.
+				if mt == "tv" && query.MaxEpisodes > 0 && coldEpisodeLookups < maxColdEpisodeDetailsLookups && enrichCtx != nil && enrichCtx.Err() == nil {
 					meta := parseTitleMetadata(stored.MetadataJson)
 					if meta.EpisodeCount <= 0 && stored.TmdbID.Valid && stored.TmdbID.Int64 > 0 {
 						coldEpisodeLookups++
-						if refreshed, detErr := s.fetchAndPersistFullTitle(ctx, stored.ID, "tv", stored.TmdbID.Int64, region, displayLang); detErr == nil {
+						if refreshed, detErr := s.enrichColdTVMetadata(enrichCtx, stored, region, displayLang); detErr == nil {
 							stored = refreshed
 						}
 					}
@@ -1005,6 +1019,122 @@ func (s *CatalogService) upsertLightweightDiscoverHit(ctx context.Context, item 
 		}
 	}
 	return stored, posterPending, err
+}
+
+// enrichColdTVMetadata performs a metadata-only /3/tv/{id} lookup under the
+// caller's bounded context to populate episode_count, season_count,
+// series_status, runtime_minutes, and regional watch providers for cold-cache
+// max_episodes Discover queries. It NEVER performs synchronous poster downloads
+// (leaving artwork exclusively to the async PosterPrefetcher).
+func (s *CatalogService) enrichColdTVMetadata(
+	ctx context.Context,
+	existing sqlc.MediaTitle,
+	region, language string,
+) (sqlc.MediaTitle, error) {
+	if !existing.TmdbID.Valid || existing.TmdbID.Int64 <= 0 {
+		return existing, errors.New("missing tmdb_id")
+	}
+	tv, err := s.client.GetTVDetails(ctx, existing.TmdbID.Int64, language)
+	if err != nil {
+		return existing, err
+	}
+
+	now := s.now().UTC()
+	nowStr := now.Format(time.RFC3339)
+	availExpiresStr := now.Add(AvailabilityTTL).Format(time.RFC3339)
+
+	// Disk-only poster check; never download synchronously on the Discover request path.
+	var cachedPoster string
+	if s.posters != nil && tv.PosterPath != "" {
+		if fname, ok := s.posters.LookupCached("tv", tv.ID, tv.PosterPath); ok {
+			cachedPoster = fname
+		}
+	}
+
+	var stored sqlc.MediaTitle
+	err = s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		cur, err := q.GetMediaTitle(ctx, existing.ID)
+		if err != nil {
+			return err
+		}
+		meta := parseTitleMetadata(cur.MetadataJson)
+		if tv.NumberOfEpisodes > 0 {
+			meta.EpisodeCount = tv.NumberOfEpisodes
+		}
+		if tv.Overview != "" && meta.Overview == "" {
+			meta.Overview = tv.Overview
+		}
+		if len(meta.Genres) == 0 && len(tv.Genres) > 0 {
+			meta.Genres = genreNames(tv.Genres)
+		}
+		if tv.PosterPath != "" && meta.PosterPath == "" {
+			meta.PosterPath = tv.PosterPath
+		}
+		if tv.VoteAverage > 0 {
+			meta.VoteAverage = tv.VoteAverage
+		}
+		if tv.VoteCount > 0 {
+			meta.VoteCount = tv.VoteCount
+		}
+		if tv.Popularity > 0 {
+			meta.Popularity = tv.Popularity
+		}
+
+		runtimeMinutes := cur.RuntimeMinutes
+		if !runtimeMinutes.Valid && len(tv.EpisodeRunTime) > 0 && tv.EpisodeRunTime[0] > 0 {
+			runtimeMinutes = sql.NullInt64{Int64: int64(tv.EpisodeRunTime[0]), Valid: true}
+		}
+		seriesStatus := cur.SeriesStatus
+		if st := normalizeSeriesStatus(tv.Status); st != "" {
+			seriesStatus = sql.NullString{String: st, Valid: true}
+		}
+		seasonCount := cur.SeasonCount
+		if tv.NumberOfSeasons > 0 {
+			seasonCount = sql.NullInt64{Int64: int64(tv.NumberOfSeasons), Valid: true}
+		}
+		posterPath := cur.PosterLocalPath
+		if cachedPoster != "" {
+			posterPath = sql.NullString{String: cachedPoster, Valid: true}
+		}
+
+		regOffers, hasRegOffers := tv.WatchProviders.Results[region]
+		if hasRegOffers {
+			meta.AvailabilityRefreshedAt[region] = nowStr
+		}
+
+		stored, err = q.UpsertMediaTitle(ctx, sqlc.UpsertMediaTitleParams{
+			ID:                cur.ID,
+			Type:              cur.Type,
+			TmdbID:            cur.TmdbID,
+			Title:             cur.Title,
+			OriginalTitle:     cur.OriginalTitle,
+			OriginalLanguage:  cur.OriginalLanguage,
+			ReleaseYear:       cur.ReleaseYear,
+			RuntimeMinutes:    runtimeMinutes,
+			SeriesStatus:      seriesStatus,
+			SeasonCount:       seasonCount,
+			PosterLocalPath:   posterPath,
+			MetadataJson:      marshalTitleMetadata(meta),
+			FetchedAt:         cur.FetchedAt,
+			EpisodesFetchedAt: cur.EpisodesFetchedAt,
+		})
+		if err != nil {
+			return err
+		}
+
+		if hasRegOffers {
+			if err := persistRegionalAvailability(ctx, q, stored.ID, region, regOffers, nowStr, availExpiresStr); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil && cachedPoster == "" && tv.PosterPath != "" && (!stored.PosterLocalPath.Valid || stored.PosterLocalPath.String == "") {
+		if s.posterPrefetcher != nil {
+			s.posterPrefetcher.Enqueue(stored.ID, "tv", tv.ID, tv.PosterPath)
+		}
+	}
+	return stored, err
 }
 
 func resolveEpisodeCount(t sqlc.MediaTitle, meta TitleMetadata, epCounts map[string]int) int {

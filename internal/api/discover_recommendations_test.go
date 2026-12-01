@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -937,5 +938,117 @@ func TestRecommendations_StaleOnlyExcludedFromConfirmedAndNoAvailableOnReason(t 
 		if strings.HasPrefix(r, "Available on ") {
 			t.Errorf("stale-only title must NEVER emit 'Available on' reason, got %v", staleItem.Reasons)
 		}
+	}
+}
+
+func TestDiscover_ColdCacheMaxEpisodesSharedBudgetAndNoSyncImageFetch(t *testing.T) {
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+
+	// Unresponsive/hanging image host that blocks until request context cancels or test finishes.
+	releaseHang := make(chan struct{})
+	imageSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-releaseHang:
+		}
+	}))
+	defer func() {
+		close(releaseHang)
+		imageSrv.Close()
+	}()
+
+	var thirdShowRequested atomic.Int32
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/discover/tv":
+			_, _ = w.Write([]byte(`{"page":1,"results":[
+				{"id":9101,"name":"Fast Mini Series","original_name":"Fast Mini Series","original_language":"en","first_air_date":"2025-01-01","poster_path":"/hang1.jpg","vote_average":8.5,"vote_count":500,"popularity":90.0,"genre_ids":[18]},
+				{"id":9102,"name":"Slow Stalled Series","original_name":"Slow Stalled Series","original_language":"en","first_air_date":"2025-01-01","poster_path":"/hang2.jpg","vote_average":8.0,"vote_count":300,"popularity":70.0,"genre_ids":[18]},
+				{"id":9103,"name":"Never Reached Series","original_name":"Never Reached Series","original_language":"en","first_air_date":"2025-01-01","poster_path":"/hang3.jpg","vote_average":7.8,"vote_count":200,"popularity":60.0,"genre_ids":[18]}
+			],"total_pages":1,"total_results":3}`))
+		case "/3/tv/9101":
+			_, _ = w.Write([]byte(`{"id":9101,"name":"Fast Mini Series","original_name":"Fast Mini Series","original_language":"en","first_air_date":"2025-01-01","status":"Ended","number_of_seasons":1,"number_of_episodes":6,"poster_path":"/hang1.jpg","genres":[{"id":18,"name":"Drama"}],"watch/providers":{"results":{"US":{"flatrate":[{"provider_id":8,"provider_name":"Netflix"}]}}}}`))
+		case "/3/tv/9102":
+			// Stall until the shared cold-episode enrichment budget cancels r.Context().
+			select {
+			case <-r.Context().Done():
+			case <-releaseHang:
+			}
+		case "/3/tv/9103":
+			thirdShowRequested.Add(1)
+			select {
+			case <-r.Context().Done():
+			case <-releaseHang:
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	tmdbClient := tmdb.NewClient(tmdb.ClientOptions{
+		ReadToken:      "test-token",
+		BaseURL:        tmdbSrv.URL,
+		ImageBaseURL:   imageSrv.URL,
+		RequestTimeout: 5 * time.Second,
+		Now:            func() time.Time { return now },
+	})
+
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.TMDBClient = tmdbClient
+		opts.PosterCacheDir = filepath.Join(t.TempDir(), "posters")
+		opts.DefaultRegion = "US"
+		opts.ColdEpisodeEnrichBudget = 150 * time.Millisecond
+		opts.Now = func() time.Time { return now }
+	})
+	defer srv.Close()
+
+	cookie, csrf := loginTestSession(t, srv, password)
+	doAuth := func(method, path, body string) *httptest.ResponseRecorder {
+		req := newLocalRequest(method, path, body)
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := doAuth(http.MethodPost, "/api/subscriptions", `{
+		"name":"Netflix","billing_interval":"monthly","started_on":"2026-01-01",
+		"price_periods":[{"currency":"USD","amount_minor":1599,"effective_from":"2026-01-01"}],
+		"entitlements":[{"provider_id":"netflix"}]
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Netflix status = %d", rec.Code)
+	}
+
+	start := time.Now()
+	discRec := doAuth(http.MethodGet, "/api/discover?media_type=tv&max_episodes=10", "")
+	elapsed := time.Since(start)
+
+	if discRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/discover status = %d, want 200 (body=%s)", discRec.Code, discRec.Body.String())
+	}
+	if elapsed > 750*time.Millisecond {
+		t.Fatalf("Discover took %s, expected prompt return within shared 150ms budget without waiting on hanging image host", elapsed)
+	}
+	if thirdShowRequested.Load() != 0 {
+		t.Errorf("expected enrichment loop to stop after shared budget expired, but /3/tv/9103 was called %d time(s)", thirdShowRequested.Load())
+	}
+
+	var out tmdb.DiscoverCatalogResponse
+	if err := json.Unmarshal(discRec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode discover response: %v", err)
+	}
+	if len(out.Results) != 1 || out.Results[0].Title != "Fast Mini Series" {
+		t.Fatalf("confirmed results = %+v, want [Fast Mini Series]", out.Results)
+	}
+	if out.Results[0].PosterURL != nil {
+		t.Errorf("expected poster_url=nil while image host is hanging, got %q", *out.Results[0].PosterURL)
 	}
 }
