@@ -113,20 +113,23 @@ async function parseErrorDetail(response: Response): Promise<string> {
   return response.statusText || `Request failed with status ${response.status}`;
 }
 
-async function apiRequest<T>(
-  path: string,
-  options: {
-    method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-    body?: unknown;
-    signal?: AbortSignal;
-    includeCSRF?: boolean;
-  },
-): Promise<T> {
+type ApiRequestOptions = {
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  body?: unknown;
+  rawBody?: BodyInit;
+  contentType?: string;
+  signal?: AbortSignal;
+  includeCSRF?: boolean;
+};
+
+async function apiResponse(path: string, options: ApiRequestOptions): Promise<Response> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
 
-  if (options.body !== undefined) {
+  if (options.contentType) {
+    headers['Content-Type'] = options.contentType;
+  } else if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
 
@@ -139,7 +142,7 @@ async function apiRequest<T>(
     method: options.method,
     credentials: 'same-origin',
     headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    body: options.rawBody ?? (options.body !== undefined ? JSON.stringify(options.body) : undefined),
     signal: options.signal,
   });
 
@@ -151,7 +154,11 @@ async function apiRequest<T>(
       response.headers.get('Retry-After') ?? undefined,
     );
   }
+  return response;
+}
 
+async function apiRequest<T>(path: string, options: ApiRequestOptions): Promise<T> {
+  const response = await apiResponse(path, options);
   if (response.status === 204) {
     return undefined as T;
   }
@@ -748,30 +755,42 @@ export async function uploadImport(
   }
   form.append('file', params.file);
 
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-  };
-  if (currentCSRFToken) {
-    headers['X-CSRF-Token'] = currentCSRFToken;
-  }
+  return apiRequest<ImportJobDetail>('/api/imports', { method: 'POST', rawBody: form });
+}
 
-  const response = await fetch('/api/imports', {
+type Snapshot = components['schemas']['SnapshotInfo'];
+type BackupList = components['schemas']['ListBackupsOutputBody'];
+type RestoreResult = components['schemas']['RestoreOutput'];
+
+export function listBackups(signal?: AbortSignal): Promise<BackupList> {
+  return apiRequest<BackupList>('/api/backups', { method: 'GET', signal });
+}
+
+export function createBackup(): Promise<Snapshot> {
+  return apiRequest<Snapshot>('/api/backups', { method: 'POST' });
+}
+
+export async function downloadArchive(): Promise<void> {
+  const response = await apiResponse('/api/export', { method: 'GET' });
+  const disposition = response.headers.get('Content-Disposition');
+  const filename = disposition?.match(/filename="(mediahub-export-[0-9TZ]+\.json)"/)?.[1];
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename ?? 'mediahub-export.json';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function restoreArchive(file: File): Promise<RestoreResult> {
+  // Send the file bytes directly to preserve 64-bit integers in the archive.
+  return apiRequest<RestoreResult>('/api/restore', {
     method: 'POST',
-    credentials: 'same-origin',
-    headers,
-    body: form,
+    rawBody: file,
+    contentType: 'application/json',
   });
-
-  if (!response.ok) {
-    const detail = await parseErrorDetail(response);
-    throw new ApiError(
-      response.status,
-      detail,
-      response.headers.get('Retry-After') ?? undefined,
-    );
-  }
-
-  return (await response.json()) as ImportJobDetail;
 }
 
 export async function confirmImport(

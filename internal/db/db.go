@@ -257,21 +257,10 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 
 	// Open dbRead after dbWrite has initialized WAL mode (and any migrations)
 	// so mode=ro connections always see an initialized WAL database.
-	readDSN := buildReadDSN(absPath)
-	readDB, err := sql.Open(readDriverName, readDSN)
+	readDB, err := OpenReadOnly(ctx, absPath)
 	if err != nil {
 		_ = d.Close()
 		return nil, fmt.Errorf("open read pool: %w", err)
-	}
-	readMaxConns := ReadPoolSize()
-	readDB.SetMaxOpenConns(readMaxConns)
-	readDB.SetMaxIdleConns(readMaxConns)
-	readDB.SetConnMaxLifetime(0)
-
-	if err := readDB.PingContext(ctx); err != nil {
-		_ = readDB.Close()
-		_ = d.Close()
-		return nil, fmt.Errorf("ping read pool: %w", err)
 	}
 	d.read = readDB
 
@@ -282,6 +271,27 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	}
 
 	return d, nil
+}
+
+// OpenReadOnly opens an existing SQLite database for WAL-aware reads.
+func OpenReadOnly(ctx context.Context, path string) (*sql.DB, error) {
+	registerDrivers()
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	readDB, err := sql.Open(readDriverName, buildReadDSN(absPath))
+	if err != nil {
+		return nil, err
+	}
+	maxConns := ReadPoolSize()
+	readDB.SetMaxOpenConns(maxConns)
+	readDB.SetMaxIdleConns(maxConns)
+	if err := readDB.PingContext(ctx); err != nil {
+		_ = readDB.Close()
+		return nil, fmt.Errorf("ping read pool: %w", err)
+	}
+	return readDB, nil
 }
 
 // ReadPoolSize returns max(4, runtime.NumCPU()) per Design Doc Section 4.4.

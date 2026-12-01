@@ -19,6 +19,7 @@ import (
 
 	"github.com/henrysha/personal-media-hub/internal/api"
 	"github.com/henrysha/personal-media-hub/internal/auth"
+	"github.com/henrysha/personal-media-hub/internal/backup"
 	"github.com/henrysha/personal-media-hub/internal/config"
 	"github.com/henrysha/personal-media-hub/internal/db"
 	"github.com/henrysha/personal-media-hub/web"
@@ -60,9 +61,9 @@ func run(
 	case "hash-password":
 		return runHashPassword(subargs, stdin, stdout, stderr)
 	case "backup":
-		return runBackup(subargs, stdout, stderr)
+		return runBackup(ctx, subargs, getenv, stdout, stderr)
 	case "restore":
-		return runRestore(subargs, stdout, stderr)
+		return runRestore(ctx, subargs, getenv, stdout, stderr)
 	case "sync":
 		return runSync(subargs, stdout, stderr)
 	case "openapi":
@@ -115,6 +116,7 @@ func runServe(
 	srv := api.NewServer(api.ServerOptions{
 		SPAFS:                 spaFS,
 		DB:                    database,
+		BackupDir:             cfg.BackupDir,
 		AppHost:               cfg.AppHost,
 		AppPort:               cfg.AppPort,
 		AppOrigin:             cfg.AppOrigin,
@@ -233,24 +235,95 @@ func readPasswordInput(stdin io.Reader, stderr io.Writer) (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-func runBackup(args []string, stdout, stderr io.Writer) int {
+func runBackup(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	if err := fs.Parse(args); err != nil {
+	out := fs.String("out", "", "Output SQLite snapshot path (defaults to the configured backup directory)")
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
 		return 2
 	}
-	fmt.Fprintln(stdout, "backup: not implemented yet (Phase 2 SQLite Online Backup API)")
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "Usage: mediahub backup [--out <path>]")
+		return 2
+	}
+	cfg, err := config.Load(getenv, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "backup: %v\n", err)
+		return 1
+	}
+	source, err := db.OpenReadOnly(ctx, cfg.DatabasePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "backup: %v\n", err)
+		return 1
+	}
+	defer source.Close()
+	info, err := backup.Snapshot(ctx, source, cfg.BackupDir, *out, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "backup: %v\n", err)
+		return 1
+	}
+	printSnapshot(stdout, info)
 	return 0
 }
 
-func runRestore(args []string, stdout, stderr io.Writer) int {
+func runRestore(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	if err := fs.Parse(args); err != nil {
+	fs.Usage = func() { fmt.Fprintln(stderr, "Usage: mediahub restore <archive.json>") }
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
 		return 2
 	}
-	fmt.Fprintln(stdout, "restore: not implemented yet (Phase 2 transactional lossless restore)")
+	if fs.NArg() != 1 {
+		fs.Usage()
+		return 2
+	}
+	cfg, err := config.Load(getenv, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "restore: %v\n", err)
+		return 1
+	}
+	payload, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		fmt.Fprintf(stderr, "restore: %v\n", err)
+		return 1
+	}
+	prepared, err := backup.PrepareRestore(ctx, payload)
+	if err != nil {
+		fmt.Fprintf(stderr, "restore: %v\n", err)
+		return 1
+	}
+	info, err := os.Stat(cfg.DatabasePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(stderr, "restore: %v\n", err)
+		return 1
+	}
+	// Initialize a new database, but avoid migrating an existing file before
+	// the restore has secured its pre-restore snapshot.
+	database, err := db.Open(ctx, db.Options{
+		DataDir: cfg.DataDir, DatabasePath: cfg.DatabasePath,
+		AutoMigrate: info == nil || info.Size() == 0,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "restore: %v\n", err)
+		return 1
+	}
+	defer database.Close()
+	snapshot, err := prepared.Apply(ctx, database, cfg.BackupDir, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "restore: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "Household data restored. Pre-restore snapshot:")
+	printSnapshot(stdout, snapshot)
 	return 0
+}
+
+func printSnapshot(out io.Writer, info backup.SnapshotInfo) {
+	fmt.Fprintf(out, "%s (%d bytes, SHA-256 %s)\n", info.Path, info.SizeBytes, info.SHA256)
 }
 
 func runSync(args []string, stdout, stderr io.Writer) int {
@@ -315,8 +388,8 @@ func printUsage(w io.Writer) {
 Commands:
   serve           Start the HTTP API and embedded PWA server
   hash-password   Generate an Argon2id household password hash
-  backup          Create a consistent SQLite backup snapshot (stub)
-  restore         Restore from a versioned JSON export bundle (stub)
+  backup [--out <path>]        Create a consistent SQLite backup snapshot
+  restore <archive.json>      Restore from a versioned JSON export bundle
   sync [--once]   Run streaming provider synchronization (stub)
   openapi         Emit the OpenAPI 3.1 JSON specification`)
 }
