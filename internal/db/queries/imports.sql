@@ -1,6 +1,23 @@
 -- name: ListImportJobs :many
+WITH authorized_profiles AS (
+    SELECT profiles.id AS allowed_id
+    FROM profiles
+    WHERE profiles.id IN (sqlc.slice('profile_ids'))
+)
 SELECT *
 FROM import_jobs
+WHERE (
+    profile_id IS NULL OR profile_id = '' OR
+    profile_id IN (SELECT allowed_id FROM authorized_profiles)
+)
+AND NOT EXISTS (
+    SELECT 1
+    FROM import_records
+    WHERE import_job_id = import_jobs.id
+      AND target_profile_id IS NOT NULL
+      AND target_profile_id <> ''
+      AND target_profile_id NOT IN (SELECT allowed_id FROM authorized_profiles)
+)
 ORDER BY created_at DESC, id DESC
 LIMIT ? OFFSET ?;
 
@@ -85,6 +102,7 @@ SELECT
     mt.type AS title_type,
     mt.title AS title_name,
     mt.tmdb_id,
+    mt.runtime_minutes,
     mt.episodes_fetched_at
 FROM media_title_aliases mta
 JOIN media_titles mt ON mt.id = mta.title_id

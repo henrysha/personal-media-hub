@@ -163,7 +163,7 @@ describe('ImportsPage (Settings & Imports)', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('resolves and skips needs_review records in the match review queue', async () => {
+  it('resolves an episodic review record by name and skips another record', async () => {
     const initialJob = {
       id: 'job-review-1',
       profile_id: 'prof-1',
@@ -189,12 +189,14 @@ describe('ImportsPage (Settings & Imports)', () => {
           import_job_id: 'job-review-1',
           match_status: 'needs_review',
           row_number: 2,
-          raw_title: 'Parasite',
+          raw_title: 'Squid Game: Season 1: Episode 1',
+          season_number: 1,
+          episode_number: 1,
           watched_date: '2025-03-16',
           profile_name: 'Living Room TV',
           review_reason: 'unmapped_profile',
           candidate_titles: [
-            { title_id: 'title-parasite', title: 'Parasite', type: 'movie' },
+            { title_id: 'title-squid', title: 'Squid Game', type: 'tv' },
           ],
           created_at: '2026-02-02T10:00:00Z',
         },
@@ -215,7 +217,7 @@ describe('ImportsPage (Settings & Imports)', () => {
     let currentJob = initialJob;
     const confirmCalls: Array<{
       csrf: string | null;
-      body: { resolutions?: Array<{ record_id: string; action?: string; title_id?: string; profile_id?: string }> };
+      body: { resolutions?: Array<{ record_id: string; action?: string; title_id?: string; profile_id?: string; episode_id?: string }> };
     }> = [];
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -232,6 +234,27 @@ describe('ImportsPage (Settings & Imports)', () => {
       if (url === '/api/imports/job-review-1' && method === 'GET') {
         return jsonResponse(currentJob);
       }
+      if (url === '/api/titles/title-squid' && method === 'GET') {
+        return jsonResponse({
+          id: 'title-squid',
+          type: 'tv',
+          hydration_status: 'complete',
+          seasons: [
+            {
+              season_number: 1,
+              episode_count: 1,
+              episodes: [
+                {
+                  id: 'episode-1',
+                  season_number: 1,
+                  episode_number: 1,
+                  name: 'Red Light, Green Light',
+                },
+              ],
+            },
+          ],
+        });
+      }
       if (url === '/api/imports/job-review-1/confirm' && method === 'POST') {
         const body = JSON.parse(String(init?.body ?? '{}')) as {
           resolutions?: Array<{
@@ -239,6 +262,7 @@ describe('ImportsPage (Settings & Imports)', () => {
             action?: string;
             title_id?: string;
             profile_id?: string;
+            episode_id?: string;
           }>;
         };
         confirmCalls.push({ csrf: headers.get('X-CSRF-Token'), body });
@@ -283,12 +307,19 @@ describe('ImportsPage (Settings & Imports)', () => {
     await screen.findByTestId('match-review-queue');
     expect(screen.getAllByTestId('review-record-row')).toHaveLength(2);
 
-    // Pick candidate title on row 2 and resolve.
-    fireEvent.click(screen.getByRole('button', { name: /Parasite \(movie\)/i }));
-    const resolveButtons = screen.getAllByRole('button', {
+    fireEvent.click(screen.getByRole('button', { name: /Squid Game \(tv\)/i }));
+    const picker = await screen.findByRole('combobox', {
+      name: 'Episode for row 2',
+    });
+    expect(screen.getByRole('option', { name: 'S1E1 — Red Light, Green Light' }))
+      .toHaveValue('episode-1');
+    const [resolve] = screen.getAllByRole('button', {
       name: /Resolve match/i,
     });
-    fireEvent.click(resolveButtons[0]);
+    expect(resolve).toBeDisabled();
+    fireEvent.change(picker, { target: { value: 'episode-1' } });
+    expect(resolve).toBeEnabled();
+    fireEvent.click(resolve);
 
     await waitFor(() => {
       expect(screen.getAllByTestId('review-record-row')).toHaveLength(1);
@@ -297,8 +328,9 @@ describe('ImportsPage (Settings & Imports)', () => {
     expect(confirmCalls[0]?.body.resolutions?.[0]).toMatchObject({
       record_id: 'rec-1',
       action: 'resolve',
-      title_id: 'title-parasite',
+      title_id: 'title-squid',
       profile_id: 'prof-1',
+      episode_id: 'episode-1',
     });
 
     // Skip the remaining unresolved row.

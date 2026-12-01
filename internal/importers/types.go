@@ -72,8 +72,10 @@ var (
 	ErrProfileNotFound       = errors.New("profile not found")
 	ErrJobNotFound           = errors.New("import job not found")
 	ErrRecordNotFound        = errors.New("import record not found")
+	ErrRecordNotReviewable   = errors.New("import record is no longer awaiting review")
 	ErrTitleNotFound         = errors.New("title not found")
 	ErrEpisodeNotFound       = errors.New("episode not found")
+	ErrEpisodeRequired       = errors.New("select an episode or mark the viewing as non-episodic")
 	ErrEpisodeTitleMismatch  = errors.New("episode does not belong to the specified title")
 	ErrEmptyImport           = errors.New("import contains no records")
 	ErrInvalidAction         = errors.New("invalid confirmation action")
@@ -138,32 +140,32 @@ type CandidateTitle struct {
 // It preserves all structured fields needed to resume a pending_confirmation job
 // or resolve a needs_review record without storing raw upload files on disk.
 type RecordPayload struct {
-	RowNumber         int              `json:"row_number"`
-	RawTitle          string           `json:"raw_title"`
-	SeriesTitle       string           `json:"series_title,omitempty"`
-	SeasonNumber      *int             `json:"season_number,omitempty"`
-	EpisodeNumber     *int             `json:"episode_number,omitempty"`
-	EpisodeName       string           `json:"episode_name,omitempty"`
-	RawDate           string           `json:"raw_date,omitempty"`
-	WatchedDate       string           `json:"watched_date,omitempty"`
-	WatchedAt         string           `json:"watched_at,omitempty"`
-	ProgressSeconds   *int64           `json:"progress_seconds,omitempty"`
-	CompletionState   string           `json:"completion_state,omitempty"`
-	ProfileName       string           `json:"profile_name,omitempty"`
-	ProviderID        string           `json:"provider_id,omitempty"`
-	OccurrenceIndex   int              `json:"occurrence_index,omitempty"`
-	ExternalEventKey  string           `json:"external_event_key,omitempty"`
-	TMDBID            *int64           `json:"tmdb_id,omitempty"`
-	MediaType         string           `json:"media_type,omitempty"`
-	Watchlist         *bool            `json:"watchlist,omitempty"`
-	Favorite          *bool            `json:"favorite,omitempty"`
-	Rating            *int64           `json:"rating,omitempty"`
-	Notes             string           `json:"notes,omitempty"`
-	StatusOverride    string           `json:"status_override,omitempty"`
-	ReviewReason      string           `json:"review_reason,omitempty"`
-	CandidateTitles   []CandidateTitle `json:"candidate_titles,omitempty"`
-	DuplicateSuppressed bool           `json:"duplicate_suppressed,omitempty"`
-	TombstoneSuppressed bool           `json:"tombstone_suppressed,omitempty"`
+	RowNumber           int              `json:"row_number"`
+	RawTitle            string           `json:"raw_title"`
+	SeriesTitle         string           `json:"series_title,omitempty"`
+	SeasonNumber        *int             `json:"season_number,omitempty"`
+	EpisodeNumber       *int             `json:"episode_number,omitempty"`
+	EpisodeName         string           `json:"episode_name,omitempty"`
+	RawDate             string           `json:"raw_date,omitempty"`
+	WatchedDate         string           `json:"watched_date,omitempty"`
+	WatchedAt           string           `json:"watched_at,omitempty"`
+	ProgressSeconds     *int64           `json:"progress_seconds,omitempty"`
+	CompletionState     string           `json:"completion_state,omitempty"`
+	ProfileName         string           `json:"profile_name,omitempty"`
+	ProviderID          string           `json:"provider_id,omitempty"`
+	OccurrenceIndex     int              `json:"occurrence_index,omitempty"`
+	ExternalEventKey    string           `json:"external_event_key,omitempty"`
+	TMDBID              *int64           `json:"tmdb_id,omitempty"`
+	MediaType           string           `json:"media_type,omitempty"`
+	Watchlist           *bool            `json:"watchlist,omitempty"`
+	Favorite            *bool            `json:"favorite,omitempty"`
+	Rating              *int64           `json:"rating,omitempty"`
+	Notes               string           `json:"notes,omitempty"`
+	StatusOverride      string           `json:"status_override,omitempty"`
+	ReviewReason        string           `json:"review_reason,omitempty"`
+	CandidateTitles     []CandidateTitle `json:"candidate_titles,omitempty"`
+	DuplicateSuppressed bool             `json:"duplicate_suppressed,omitempty"`
+	TombstoneSuppressed bool             `json:"tombstone_suppressed,omitempty"`
 }
 
 // ImportOptions configures a single import execution.
@@ -177,11 +179,16 @@ type ImportOptions struct {
 
 // RecordResolution resolves or skips a single needs_review import_record.
 type RecordResolution struct {
-	RecordID  string
-	Action    string // "resolve" | "skip"
-	ProfileID string
-	TitleID   string
-	EpisodeID string
+	RecordID    string
+	Action      string // "resolve" | "skip"
+	ProfileID   string
+	TitleID     string
+	EpisodeID   string
+	NonEpisodic bool
+}
+
+func (p RecordPayload) hasEpisodeHint() bool {
+	return p.SeasonNumber != nil || p.EpisodeNumber != nil || p.EpisodeName != ""
 }
 
 // ConfirmOptions configures POST /api/imports/{id}/confirm.

@@ -3,11 +3,14 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 
@@ -67,17 +70,17 @@ type ImportRecordDTO struct {
 
 // ImportJobSummaryDTO is a summary of one import_jobs row.
 type ImportJobSummaryDTO struct {
-	ID                 string          `json:"id"`
-	ProfileID          string          `json:"profile_id,omitempty"`
-	Format             string          `json:"format" enum:"netflix_csv_basic,netflix_csv_gdpr,generic_json"`
-	SourceSHA256       string          `json:"source_sha256"`
-	DateOrder          string          `json:"date_order,omitempty"`
-	Status             string          `json:"status" enum:"pending,pending_confirmation,processing,completed,failed"`
-	RequiresDateOrder  bool            `json:"requires_date_order"`
-	Counts             ImportCountsDTO `json:"counts"`
-	ErrorMessage       string          `json:"error_message,omitempty"`
-	CreatedAt          string          `json:"created_at"`
-	CompletedAt        string          `json:"completed_at,omitempty"`
+	ID                string          `json:"id"`
+	ProfileID         string          `json:"profile_id,omitempty"`
+	Format            string          `json:"format" enum:"netflix_csv_basic,netflix_csv_gdpr,generic_json"`
+	SourceSHA256      string          `json:"source_sha256"`
+	DateOrder         string          `json:"date_order,omitempty"`
+	Status            string          `json:"status" enum:"pending,pending_confirmation,processing,completed,failed"`
+	RequiresDateOrder bool            `json:"requires_date_order"`
+	Counts            ImportCountsDTO `json:"counts"`
+	ErrorMessage      string          `json:"error_message,omitempty"`
+	CreatedAt         string          `json:"created_at"`
+	CompletedAt       string          `json:"completed_at,omitempty"`
 }
 
 // ImportJobDetailDTO includes the import job summary and its staged/review records.
@@ -119,11 +122,12 @@ type GetImportOutput struct {
 
 // ConfirmImportResolutionDTO resolves or skips one needs_review import_record.
 type ConfirmImportResolutionDTO struct {
-	RecordID  string `json:"record_id" minLength:"1" doc:"import_records UUID"`
-	Action    string `json:"action,omitempty" enum:"resolve,skip" default:"resolve" doc:"resolve binds title/episode/profile and creates watch event; skip ignores the record"`
-	ProfileID string `json:"profile_id,omitempty" doc:"Target local profile UUID (required when resolving unmapped_profile records)"`
-	TitleID   string `json:"title_id,omitempty" doc:"Local media_titles UUID"`
-	EpisodeID string `json:"episode_id,omitempty" doc:"Optional local episodes UUID for TV titles"`
+	RecordID    string `json:"record_id" minLength:"1" doc:"import_records UUID"`
+	Action      string `json:"action,omitempty" enum:"resolve,skip" default:"resolve" doc:"resolve binds title/episode/profile and creates watch event; skip ignores the record"`
+	ProfileID   string `json:"profile_id,omitempty" doc:"Target local profile UUID (required when resolving unmapped_profile records)"`
+	TitleID     string `json:"title_id,omitempty" doc:"Local media_titles UUID"`
+	EpisodeID   string `json:"episode_id,omitempty" doc:"Local episode UUID for a TV viewing. An episodic viewing requires an episode selection or a unique episode match."`
+	NonEpisodic bool   `json:"non_episodic,omitempty" doc:"Explicitly resolve a viewing at the title level without an episode"`
 }
 
 type ConfirmImportInput struct {
@@ -142,8 +146,7 @@ type ConfirmImportOutput struct {
 
 func (s *Server) registerImportRoutes() {
 	// POST /api/imports supports streaming multipart/form-data AND application/json
-	// wrapped in http.MaxBytesReader (<= 10 MiB). Registered directly on chi so
-	// multipart streams never touch disk, while also documented in OpenAPI 3.1 below.
+	// wrapped in http.MaxBytesReader (<= 10 MiB) and documented in OpenAPI below.
 	s.router.Post("/api/imports", s.handleCreateImport)
 	s.registerCreateImportOpenAPI()
 
@@ -172,6 +175,7 @@ func (s *Server) registerImportRoutes() {
 		Summary:     "Confirm date order or resolve review-queue records",
 		Description: "Confirms MDY/DMY date order for pending_confirmation jobs and/or resolves or skips needs_review import_records. Enforces PIN authorization on every target profile.",
 		Tags:        []string{"Imports"},
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.handleConfirmImport)
 }
 
@@ -245,30 +249,25 @@ func (s *Server) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 	ct := r.Header.Get("Content-Type")
 	mediaType, _, _ := mime.ParseMediaType(ct)
 
-	var reader io.Reader
-	var opts importers.ImportOptions
+	var detail *importers.JobDetail
+	var err error
+	auth := s.importProfileAuthorizer()
 
 	switch {
 	case strings.HasPrefix(mediaType, "multipart/"):
-		var err error
-		reader, opts, err = parseMultipartImportRequest(r)
-		if err != nil {
-			s.writeImportError(w, err)
-			return
-		}
+		detail, err = s.runMultipartImport(r, auth)
 	case mediaType == "application/json" || mediaType == "":
-		var err error
-		reader, opts, err = parseJSONImportRequest(r)
-		if err != nil {
-			s.writeImportError(w, err)
+		reader, opts, parseErr := parseJSONImportRequest(r)
+		if parseErr != nil {
+			s.writeImportError(w, parseErr)
 			return
 		}
+		detail, err = s.importers.RunImport(r.Context(), reader, opts, auth)
 	default:
 		writeJSONError(w, http.StatusUnsupportedMediaType, "expected multipart/form-data or application/json")
 		return
 	}
 
-	detail, err := s.importers.RunImport(r.Context(), reader, opts, s.importProfileAuthorizer())
 	if err != nil {
 		s.writeImportError(w, err)
 		return
@@ -280,49 +279,64 @@ func (s *Server) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(dto)
 }
 
-func parseMultipartImportRequest(r *http.Request) (io.Reader, importers.ImportOptions, error) {
+func (s *Server) runMultipartImport(r *http.Request, auth importers.ProfileAuthorizer) (*importers.JobDetail, error) {
+	// Spool the bounded file privately so metadata may appear after the file.
+	file, err := os.CreateTemp("", "mediahub-import-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+
+	digest := sha256.New()
+	opts, err := spoolMultipartImport(r, file, digest)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return s.importers.RunSpooledImport(r.Context(), file, fmt.Sprintf("%x", digest.Sum(nil)), opts, auth)
+}
+
+func spoolMultipartImport(r *http.Request, file, digest io.Writer) (importers.ImportOptions, error) {
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return nil, importers.ImportOptions{}, err
+		return importers.ImportOptions{}, err
 	}
 
 	var opts importers.ImportOptions
-	var fileBuf bytes.Buffer
 	hasFile := false
+	var fileSize int64
 
 	for {
 		part, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return nil, opts, err
+			return opts, err
 		}
 		fieldName := part.FormName()
 		if fieldName == "file" {
 			if hasFile {
-				_ = part.Close()
-				return nil, opts, errors.New("multiple file parts are not supported")
+				return opts, errors.New("multiple file parts are not supported")
 			}
-			// Bounded in-memory stream (strictly capped by http.MaxBytesReader <= 10 MiB);
-			// client-supplied filename is never touched or persisted to disk.
-			if _, err := io.Copy(&fileBuf, part); err != nil {
-				_ = part.Close()
-				return nil, opts, err
+			fileSize, err = io.Copy(file, io.TeeReader(part, digest))
+			if err != nil {
+				return opts, err
 			}
-			_ = part.Close()
 			hasFile = true
 			continue
 		}
 
 		// Metadata field: cap to 64 KiB.
 		valBytes, err := io.ReadAll(io.LimitReader(part, 64*1024+1))
-		_ = part.Close()
 		if err != nil {
-			return nil, opts, err
+			return opts, err
 		}
 		if len(valBytes) > 64*1024 {
-			return nil, opts, importers.ErrFieldTooLong
+			return opts, importers.ErrFieldTooLong
 		}
 		val := strings.TrimSpace(string(valBytes))
 		switch fieldName {
@@ -338,17 +352,22 @@ func parseMultipartImportRequest(r *http.Request) (io.Reader, importers.ImportOp
 			if val != "" {
 				var m map[string]string
 				if err := json.Unmarshal([]byte(val), &m); err != nil {
-					return nil, opts, importers.ErrInvalidJSON
+					return opts, importers.ErrInvalidJSON
 				}
 				opts.ProfileMappings = m
 			}
 		}
 	}
 
-	if !hasFile || fileBuf.Len() == 0 {
-		return nil, opts, importers.ErrEmptyImport
+	// The multipart reader stops at the final boundary. Check any epilogue
+	// against the complete request's MaxBytesReader limit before committing.
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		return opts, err
 	}
-	return bytes.NewReader(fileBuf.Bytes()), opts, nil
+	if !hasFile || fileSize == 0 {
+		return opts, importers.ErrEmptyImport
+	}
+	return opts, nil
 }
 
 type jsonImportEnvelope struct {
@@ -443,11 +462,7 @@ func (s *Server) handleListImports(ctx context.Context, in *ListImportsInput) (*
 		limit = 25
 	}
 
-	canAccess := func(ctx context.Context, q *sqlc.Queries, profileID string) bool {
-		_, err := s.authorizeProfile(ctx, q, profileID)
-		return err == nil
-	}
-	jobs, err := s.importers.ListJobs(ctx, limit, in.Offset, canAccess)
+	jobs, err := s.importers.ListJobs(ctx, limit, in.Offset, s.importProfileAuthorizer())
 	if err != nil {
 		return nil, huma.Error500InternalServerError("failed to list import jobs")
 	}
@@ -482,11 +497,12 @@ func (s *Server) handleConfirmImport(ctx context.Context, in *ConfirmImportInput
 	resolutions := make([]importers.RecordResolution, 0, len(in.Body.Resolutions))
 	for _, r := range in.Body.Resolutions {
 		resolutions = append(resolutions, importers.RecordResolution{
-			RecordID:  r.RecordID,
-			Action:    r.Action,
-			ProfileID: r.ProfileID,
-			TitleID:   r.TitleID,
-			EpisodeID: r.EpisodeID,
+			RecordID:    r.RecordID,
+			Action:      r.Action,
+			ProfileID:   r.ProfileID,
+			TitleID:     r.TitleID,
+			EpisodeID:   r.EpisodeID,
+			NonEpisodic: r.NonEpisodic,
 		})
 	}
 	detail, err := s.importers.ConfirmImport(ctx, in.ID, importers.ConfirmOptions{
@@ -524,6 +540,8 @@ func (s *Server) mapImportHumaError(err error) error {
 		return huma.NewError(http.StatusRequestEntityTooLarge, importers.ErrPayloadTooLarge.Error())
 	}
 	switch {
+	case errors.Is(err, importers.ErrRecordNotReviewable):
+		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, importers.ErrJobNotFound),
 		errors.Is(err, importers.ErrRecordNotFound),
 		errors.Is(err, importers.ErrProfileNotFound),
@@ -539,6 +557,7 @@ func (s *Server) mapImportHumaError(err error) error {
 		errors.Is(err, importers.ErrEmptyImport),
 		errors.Is(err, importers.ErrTooManyRows),
 		errors.Is(err, importers.ErrFieldTooLong),
+		errors.Is(err, importers.ErrEpisodeRequired),
 		errors.Is(err, importers.ErrEpisodeTitleMismatch),
 		errors.Is(err, importers.ErrInvalidAction):
 		return huma.Error400BadRequest(err.Error())

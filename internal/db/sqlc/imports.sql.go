@@ -8,6 +8,7 @@ package sqlc
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 const createImportedWatchEvent = `-- name: CreateImportedWatchEvent :one
@@ -187,6 +188,7 @@ SELECT
     mt.type AS title_type,
     mt.title AS title_name,
     mt.tmdb_id,
+    mt.runtime_minutes,
     mt.episodes_fetched_at
 FROM media_title_aliases mta
 JOIN media_titles mt ON mt.id = mta.title_id
@@ -201,6 +203,7 @@ type ListAllMediaTitleAliasesRow struct {
 	TitleType         string         `json:"title_type"`
 	TitleName         string         `json:"title_name"`
 	TmdbID            sql.NullInt64  `json:"tmdb_id"`
+	RuntimeMinutes    sql.NullInt64  `json:"runtime_minutes"`
 	EpisodesFetchedAt sql.NullString `json:"episodes_fetched_at"`
 }
 
@@ -221,6 +224,7 @@ func (q *Queries) ListAllMediaTitleAliases(ctx context.Context) ([]ListAllMediaT
 			&i.TitleType,
 			&i.TitleName,
 			&i.TmdbID,
+			&i.RuntimeMinutes,
 			&i.EpisodesFetchedAt,
 		); err != nil {
 			return nil, err
@@ -237,19 +241,49 @@ func (q *Queries) ListAllMediaTitleAliases(ctx context.Context) ([]ListAllMediaT
 }
 
 const listImportJobs = `-- name: ListImportJobs :many
+WITH authorized_profiles AS (
+    SELECT profiles.id AS allowed_id
+    FROM profiles
+    WHERE profiles.id IN (/*SLICE:profile_ids*/?)
+)
 SELECT id, profile_id, format, source_sha256, date_order, status, counts_json, error_message, created_at, completed_at
 FROM import_jobs
+WHERE (
+    profile_id IS NULL OR profile_id = '' OR
+    profile_id IN (SELECT allowed_id FROM authorized_profiles)
+)
+AND NOT EXISTS (
+    SELECT 1
+    FROM import_records
+    WHERE import_job_id = import_jobs.id
+      AND target_profile_id IS NOT NULL
+      AND target_profile_id <> ''
+      AND target_profile_id NOT IN (SELECT allowed_id FROM authorized_profiles)
+)
 ORDER BY created_at DESC, id DESC
 LIMIT ? OFFSET ?
 `
 
 type ListImportJobsParams struct {
-	Limit  int64 `json:"limit"`
-	Offset int64 `json:"offset"`
+	ProfileIds []string `json:"profile_ids"`
+	Limit      int64    `json:"limit"`
+	Offset     int64    `json:"offset"`
 }
 
 func (q *Queries) ListImportJobs(ctx context.Context, arg ListImportJobsParams) ([]ImportJob, error) {
-	rows, err := q.db.QueryContext(ctx, listImportJobs, arg.Limit, arg.Offset)
+	query := listImportJobs
+	var queryParams []interface{}
+	if len(arg.ProfileIds) > 0 {
+		for _, v := range arg.ProfileIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:profile_ids*/?", strings.Repeat(",?", len(arg.ProfileIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:profile_ids*/?", "NULL", 1)
+	}
+	queryParams = append(queryParams, arg.Limit)
+	queryParams = append(queryParams, arg.Offset)
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err
 	}

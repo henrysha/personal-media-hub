@@ -3,9 +3,7 @@ package importers
 import (
 	"bufio"
 	"bytes"
-	"crypto/sha256"
 	"encoding/csv"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,31 +11,19 @@ import (
 	"time"
 )
 
-// limitedHashReader streams up to MaxUploadBytes while computing SHA-256 over
-// the raw uploaded bytes. If more than MaxUploadBytes are present, Read returns
-// ErrPayloadTooLarge.
-type limitedHashReader struct {
-	src  io.Reader
-	hash io.Writer
-	n    int64
-	max  int64
+// limitedImportReader detects oversized streams instead of silently truncating them.
+type limitedImportReader struct {
+	src io.Reader
+	n   int64
+	max int64
 }
 
-func newLimitedHashReader(r io.Reader, maxBytes int64) (*limitedHashReader, func() string) {
-	h := sha256.New()
-	lr := &limitedHashReader{
-		src:  r,
-		hash: h,
-		max:  maxBytes,
-	}
-	return lr, func() string {
-		return hex.EncodeToString(h.Sum(nil))
-	}
-}
-
-func (l *limitedHashReader) Read(p []byte) (int, error) {
+func (l *limitedImportReader) Read(p []byte) (int, error) {
 	if l.n > l.max {
 		return 0, ErrPayloadTooLarge
+	}
+	if remaining := l.max - l.n + 1; int64(len(p)) > remaining {
+		p = p[:remaining]
 	}
 	n, err := l.src.Read(p)
 	if n > 0 {
@@ -45,16 +31,8 @@ func (l *limitedHashReader) Read(p []byte) (int, error) {
 		if l.n > l.max {
 			return 0, ErrPayloadTooLarge
 		}
-		_, _ = l.hash.Write(p[:n])
 	}
 	return n, err
-}
-
-// DrainRemaining ensures the entire stream is hashed and checked against the
-// byte limit (e.g. if a JSON decoder stops after the closing brace).
-func (l *limitedHashReader) DrainRemaining() error {
-	_, err := io.Copy(io.Discard, l)
-	return err
 }
 
 // stripUTF8BOM consumes a leading UTF-8 BOM from br if present.

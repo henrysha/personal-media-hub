@@ -3,11 +3,13 @@ package importers
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -124,6 +126,19 @@ func (s *Service) authorizeProfile(ctx context.Context, q *sqlc.Queries, profile
 // creates deduplicated watch_events for unambiguous matches, and enqueues
 // unhydrated TV titles onto SeasonHydrator.
 func (s *Service) RunImport(ctx context.Context, r io.Reader, opts ImportOptions, authFn ProfileAuthorizer) (*JobDetail, error) {
+	digest := sha256.New()
+	return s.runImport(ctx, io.TeeReader(r, digest), opts, authFn, func() string {
+		return fmt.Sprintf("%x", digest.Sum(nil))
+	})
+}
+
+// RunSpooledImport parses a rewound private upload file using the digest computed
+// by the upload handler while it streamed the file part to disk.
+func (s *Service) RunSpooledImport(ctx context.Context, file *os.File, sourceSHA string, opts ImportOptions, authFn ProfileAuthorizer) (*JobDetail, error) {
+	return s.runImport(ctx, file, opts, authFn, func() string { return sourceSHA })
+}
+
+func (s *Service) runImport(ctx context.Context, r io.Reader, opts ImportOptions, authFn ProfileAuthorizer, getSHA256 func() string) (*JobDetail, error) {
 	if s.db == nil {
 		return nil, errors.New("database is not initialized")
 	}
@@ -137,7 +152,7 @@ func (s *Service) RunImport(ctx context.Context, r io.Reader, opts ImportOptions
 		return nil, err
 	}
 
-	lr, getSHA256 := newLimitedHashReader(r, MaxUploadBytes)
+	lr := &limitedImportReader{src: r, max: MaxUploadBytes}
 	br := bufio.NewReaderSize(lr, 32*1024)
 
 	if format == "" {
@@ -170,7 +185,9 @@ func (s *Service) RunImport(ctx context.Context, r io.Reader, opts ImportOptions
 	if err != nil {
 		return nil, err
 	}
-	if err := lr.DrainRemaining(); err != nil {
+	// The parser may stop before the end of the input. Check the remaining
+	// bytes against the limit and include them in the digest for direct imports.
+	if _, err := io.Copy(io.Discard, lr); err != nil {
 		return nil, err
 	}
 	sourceSHA := getSHA256()
@@ -355,8 +372,8 @@ func (s *Service) commitBasicCSV(
 		}
 
 		recID := uuid.NewString()
-		matchStatus, matchedTitleID, matchedEpID, resolvedAt, err := s.matchAndPersistEvent(
-			ctx, q, recID, targetProfileID, hasNetflixProvider, ProviderNetflix, SourceNetflixCSV,
+		matchStatus, matchedTitleID, matchedEpID, resolvedAt, err := s.matchRecord(
+			ctx, q, FormatNetflixCSVBasic, targetProfileID, hasNetflixProvider, ProviderNetflix,
 			parsed, &payload, epCache, &counts, &hydrateList, hydrateSeen, nowStr,
 		)
 		if err != nil {
@@ -525,7 +542,7 @@ func (s *Service) commitGDPRCSV(
 			WatchedDate:      row.WatchedDate,
 			WatchedAt:        row.WatchedAtUTC,
 			ProgressSeconds:  row.ProgressSeconds,
-			CompletionState:  "completed",
+			CompletionState:  "in_progress",
 			ProfileName:      row.ProfileName,
 			ProviderID:       ProviderNetflix,
 			ExternalEventKey: extKey,
@@ -539,15 +556,19 @@ func (s *Service) commitGDPRCSV(
 			// Hold unmapped shared-profile rows cleanly in import_records; never guess!
 			payload.ReviewReason = ReviewReasonUnmappedProfile
 			if len(parsed.Matches) == 1 {
-				matchedTitleID = sql.NullString{String: parsed.Matches[0].TitleID, Valid: true}
+				target := parsed.Matches[0]
+				matchedTitleID = sql.NullString{String: target.TitleID, Valid: true}
+				if !target.EpisodesHydrated {
+					queueTitleHydration(target, &hydrateList, hydrateSeen)
+				}
 			} else if len(parsed.Matches) > 1 {
 				payload.CandidateTitles = toCandidateTitles(parsed.Matches)
 			}
 			matchStatus = MatchStatusNeedsReview
 			counts.NeedsReview++
 		} else {
-			matchStatus, matchedTitleID, matchedEpID, resolvedAt, err = s.matchAndPersistEvent(
-				ctx, q, recID, mappedProfileID, hasNetflixProvider, ProviderNetflix, SourceNetflixCSV,
+			matchStatus, matchedTitleID, matchedEpID, resolvedAt, err = s.matchRecord(
+				ctx, q, FormatNetflixCSVGDPR, mappedProfileID, hasNetflixProvider, ProviderNetflix,
 				parsed, &payload, epCache, &counts, &hydrateList, hydrateSeen, nowStr,
 			)
 			if err != nil {
@@ -797,15 +818,19 @@ func (s *Service) commitGenericJSON(
 		if profileID == "" {
 			payload.ReviewReason = ReviewReasonUnmappedProfile
 			if len(parsed.Matches) == 1 {
-				matchedTitleID = sql.NullString{String: parsed.Matches[0].TitleID, Valid: true}
+				target := parsed.Matches[0]
+				matchedTitleID = sql.NullString{String: target.TitleID, Valid: true}
+				if !target.EpisodesHydrated {
+					queueTitleHydration(target, &hydrateList, hydrateSeen)
+				}
 			} else if len(parsed.Matches) > 1 {
 				payload.CandidateTitles = toCandidateTitles(parsed.Matches)
 			}
 			matchStatus = MatchStatusNeedsReview
 			counts.NeedsReview++
 		} else {
-			matchStatus, matchedTitleID, matchedEpID, resolvedAt, err = s.matchAndPersistEvent(
-				ctx, q, recID, profileID, hasProv, it.ProviderID, SourceGenericJSON,
+			matchStatus, matchedTitleID, matchedEpID, resolvedAt, err = s.matchRecord(
+				ctx, q, FormatGenericJSON, profileID, hasProv, it.ProviderID,
 				parsed, &payload, epCache, &counts, &hydrateList, hydrateSeen, nowStr,
 			)
 			if err != nil {
@@ -1004,8 +1029,8 @@ func (s *Service) ConfirmImport(ctx context.Context, jobID string, opts ConfirmO
 				payload.ProviderID = ProviderNetflix
 				payload.CompletionState = "completed"
 
-				matchStatus, matchedTitleID, matchedEpID, resolvedAt, err := s.matchAndPersistEvent(
-					ctx, q, rec.ID, targetProfileID, hasNetflixProvider, ProviderNetflix, SourceNetflixCSV,
+				matchStatus, matchedTitleID, matchedEpID, resolvedAt, err := s.matchRecord(
+					ctx, q, job.Format, targetProfileID, hasNetflixProvider, ProviderNetflix,
 					parsed, &payload, epCache, &counts, &toHydrate, hydrateSeen, nowStr,
 				)
 				if err != nil {
@@ -1068,10 +1093,14 @@ func (s *Service) ConfirmImport(ctx context.Context, jobID string, opts ConfirmO
 					continue
 				}
 				parsed := ParseNetflixTitle(payload.RawTitle, aliasIdx)
+				payload.SeriesTitle = parsed.SeriesTitle
+				payload.SeasonNumber = parsed.SeasonNumber
+				payload.EpisodeNumber = parsed.EpisodeNumber
+				payload.EpisodeName = parsed.EpisodeName
 				payload.ReviewReason = ""
 				var dummyCounts JobCounts
-				matchStatus, matchedTitleID, matchedEpID, resolvedAt, err := s.matchAndPersistEvent(
-					ctx, q, rec.ID, mappedPID, hasNetflixProvider, payload.ProviderID, source,
+				matchStatus, matchedTitleID, matchedEpID, resolvedAt, err := s.matchRecord(
+					ctx, q, job.Format, mappedPID, hasNetflixProvider, payload.ProviderID,
 					parsed, &payload, epCache, &dummyCounts, &toHydrate, hydrateSeen, nowStr,
 				)
 				if err != nil {
@@ -1116,6 +1145,9 @@ func (s *Service) ConfirmImport(ctx context.Context, jobID string, opts ConfirmO
 					return fmt.Errorf("%w: %s", ErrRecordNotFound, res.RecordID)
 				}
 				rec := records[idx]
+				if rec.MatchStatus != MatchStatusNeedsReview {
+					return fmt.Errorf("%w: %s", ErrRecordNotReviewable, rec.ID)
+				}
 				var payload RecordPayload
 				_ = json.Unmarshal([]byte(rec.SanitizedPayloadJson), &payload)
 
@@ -1174,10 +1206,17 @@ func (s *Service) ConfirmImport(ctx context.Context, jobID string, opts ConfirmO
 					}
 
 					epID := strings.TrimSpace(res.EpisodeID)
-					if epID == "" && rec.MatchedEpisodeID.Valid {
+					if res.NonEpisodic && epID != "" {
+						return fmt.Errorf("%w: select either an episode or a non-episodic viewing", ErrInvalidAction)
+					}
+					if !res.NonEpisodic && epID == "" && rec.MatchedTitleID.String == mt.ID && rec.MatchedEpisodeID.Valid {
 						epID = rec.MatchedEpisodeID.String
 					}
 					var matchedEp sql.NullString
+					var runtimeSeconds float64
+					if mt.Type == "movie" {
+						runtimeSeconds = float64(mt.RuntimeMinutes.Int64) * 60
+					}
 					if epID != "" {
 						ep, err := q.GetEpisode(ctx, epID)
 						if err != nil {
@@ -1186,17 +1225,32 @@ func (s *Service) ConfirmImport(ctx context.Context, jobID string, opts ConfirmO
 							}
 							return err
 						}
-						if ep.TitleID != mt.ID {
+						if mt.Type != "tv" || ep.TitleID != mt.ID {
 							return ErrEpisodeTitleMismatch
 						}
 						matchedEp = sql.NullString{String: ep.ID, Valid: true}
+						runtimeSeconds = float64(ep.RuntimeSeconds.Int64)
+					} else if payload.hasEpisodeHint() && !res.NonEpisodic {
+						if mt.Type != "tv" {
+							return ErrEpisodeRequired
+						}
+						ep, _, err := findEpisode(ctx, q, mt.ID, payload, epCache)
+						if err != nil {
+							return err
+						}
+						if ep == nil {
+							return ErrEpisodeRequired
+						}
+						matchedEp = sql.NullString{String: ep.ID, Valid: true}
+						runtimeSeconds = float64(ep.RuntimeSeconds.Int64)
 					}
 
-					if mt.Type == "tv" && mt.TmdbID.Valid && (!mt.EpisodesFetchedAt.Valid || mt.EpisodesFetchedAt.String == "") {
-						if _, seen := hydrateSeen[mt.ID]; !seen {
-							hydrateSeen[mt.ID] = struct{}{}
-							toHydrate = append(toHydrate, hydrateTarget{titleID: mt.ID, tmdbID: mt.TmdbID.Int64})
-						}
+					target := mediaTitleToAliasTarget(mt)
+					if !target.EpisodesHydrated {
+						queueTitleHydration(target, &toHydrate, hydrateSeen)
+					}
+					if job.Format == FormatNetflixCSVGDPR {
+						payload.CompletionState = gdprCompletionState(payload.ProgressSeconds, runtimeSeconds)
 					}
 
 					hasProv := false
@@ -1340,7 +1394,7 @@ func (s *Service) GetJobDetail(ctx context.Context, jobID string, authFn Profile
 
 // ListJobs lists recent import jobs, filtering out any job targeting a
 // PIN-locked profile that the caller cannot access.
-func (s *Service) ListJobs(ctx context.Context, limit, offset int, canAccessProfile func(ctx context.Context, q *sqlc.Queries, profileID string) bool) ([]sqlc.ImportJob, error) {
+func (s *Service) ListJobs(ctx context.Context, limit, offset int, authFn ProfileAuthorizer) ([]sqlc.ImportJob, error) {
 	if s.db == nil {
 		return nil, errors.New("database is not initialized")
 	}
@@ -1354,37 +1408,61 @@ func (s *Service) ListJobs(ctx context.Context, limit, offset int, canAccessProf
 	defer func() { _ = tx.Rollback() }()
 	q := sqlc.New(tx)
 
-	rows, err := q.ListImportJobs(ctx, sqlc.ListImportJobsParams{
-		Limit:  int64(limit),
-		Offset: int64(offset),
-	})
+	profiles, err := q.ListProfiles(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if canAccessProfile == nil {
-		return rows, nil
-	}
-
-	out := make([]sqlc.ImportJob, 0, len(rows))
-	for _, job := range rows {
-		if job.ProfileID.Valid && job.ProfileID.String != "" {
-			if !canAccessProfile(ctx, q, job.ProfileID.String) {
-				continue
-			}
+	authorized := make([]string, 0, len(profiles))
+	for _, p := range profiles {
+		if err := s.authorizeProfile(ctx, q, p.ID, authFn); err == nil {
+			authorized = append(authorized, p.ID)
 		}
-		out = append(out, job)
 	}
-	return out, nil
+	return q.ListImportJobs(ctx, sqlc.ListImportJobsParams{
+		ProfileIds: authorized,
+		Limit:      int64(limit),
+		Offset:     int64(offset),
+	})
 }
 
-func (s *Service) matchAndPersistEvent(
+func queueTitleHydration(target AliasTarget, targets *[]hydrateTarget, seen map[string]struct{}) {
+	if target.TitleType != "tv" || !target.HasTMDBID {
+		return
+	}
+	if _, ok := seen[target.TitleID]; !ok {
+		seen[target.TitleID] = struct{}{}
+		*targets = append(*targets, hydrateTarget{titleID: target.TitleID, tmdbID: target.TMDBID})
+	}
+}
+
+func findEpisode(ctx context.Context, q *sqlc.Queries, titleID string, payload RecordPayload, cache map[string][]sqlc.Episode) (*sqlc.Episode, bool, error) {
+	episodes, cached := cache[titleID]
+	if !cached {
+		var err error
+		episodes, err = q.ListEpisodesByTitle(ctx, titleID)
+		if err != nil {
+			return nil, false, fmt.Errorf("list episodes for %s: %w", titleID, err)
+		}
+		cache[titleID] = episodes
+	}
+	episode, ambiguous := MatchEpisode(episodes, payload.SeasonNumber, payload.EpisodeNumber, payload.EpisodeName)
+	return episode, ambiguous, nil
+}
+
+func gdprCompletionState(progressSeconds *int64, runtimeSeconds float64) string {
+	if progressSeconds != nil && runtimeSeconds > 0 && float64(*progressSeconds) >= 0.8*runtimeSeconds {
+		return "completed"
+	}
+	return "in_progress"
+}
+
+func (s *Service) matchRecord(
 	ctx context.Context,
 	q *sqlc.Queries,
-	_ string,
+	format string,
 	profileID string,
 	hasProvider bool,
 	providerID string,
-	source string,
 	parsed ParsedTitle,
 	payload *RecordPayload,
 	epCache map[string][]sqlc.Episode,
@@ -1408,43 +1486,38 @@ func (s *Service) matchAndPersistEvent(
 	target := parsed.Matches[0]
 	matchedTitleID = sql.NullString{String: target.TitleID, Valid: true}
 
-	if target.TitleType == "tv" {
-		if target.HasTMDBID && !target.EpisodesHydrated {
-			if _, seen := hydrateSeen[target.TitleID]; !seen {
-				hydrateSeen[target.TitleID] = struct{}{}
-				*hydrateList = append(*hydrateList, hydrateTarget{titleID: target.TitleID, tmdbID: target.TMDBID})
-			}
-		}
+	if !target.EpisodesHydrated {
+		queueTitleHydration(target, hydrateList, hydrateSeen)
+	}
 
-		eps, cached := epCache[target.TitleID]
-		if !cached {
-			eps, err = q.ListEpisodesByTitle(ctx, target.TitleID)
-			if err != nil {
-				return "", sql.NullString{}, sql.NullString{}, sql.NullString{}, fmt.Errorf("list episodes for %s: %w", target.TitleID, err)
-			}
-			epCache[target.TitleID] = eps
+	var runtimeSeconds float64
+	if target.TitleType == "movie" {
+		runtimeSeconds = float64(target.RuntimeMinutes) * 60
+	}
+	if target.TitleType == "tv" && payload.hasEpisodeHint() {
+		ep, ambiguous, err := findEpisode(ctx, q, target.TitleID, *payload, epCache)
+		if err != nil {
+			return "", sql.NullString{}, sql.NullString{}, sql.NullString{}, err
 		}
-
-		hasEpisodeHint := parsed.SeasonNumber != nil || parsed.EpisodeNumber != nil || parsed.EpisodeName != ""
-		if len(eps) > 0 && hasEpisodeHint {
-			ep, ambiguous := MatchEpisode(eps, parsed.SeasonNumber, parsed.EpisodeNumber, parsed.EpisodeName)
+		if ep == nil {
+			payload.ReviewReason = ReviewReasonUnresolvedEpisode
 			if ambiguous {
 				payload.ReviewReason = ReviewReasonAmbiguousEpisode
-				counts.NeedsReview++
-				return MatchStatusNeedsReview, matchedTitleID, sql.NullString{}, sql.NullString{}, nil
 			}
-			if ep == nil {
-				payload.ReviewReason = ReviewReasonUnresolvedEpisode
-				counts.NeedsReview++
-				return MatchStatusNeedsReview, matchedTitleID, sql.NullString{}, sql.NullString{}, nil
-			}
-			matchedEpID = sql.NullString{String: ep.ID, Valid: true}
+			queueTitleHydration(target, hydrateList, hydrateSeen)
+			counts.NeedsReview++
+			return MatchStatusNeedsReview, matchedTitleID, sql.NullString{}, sql.NullString{}, nil
 		}
+		matchedEpID = sql.NullString{String: ep.ID, Valid: true}
+		runtimeSeconds = float64(ep.RuntimeSeconds.Int64)
+	}
+	if format == FormatNetflixCSVGDPR {
+		payload.CompletionState = gdprCompletionState(payload.ProgressSeconds, runtimeSeconds)
 	}
 
 	// Check idempotency & tombstoned/superseded suppression.
 	if payload.WatchedDate != "" && payload.ExternalEventKey != "" {
-		dup, tomb, err := checkExistingWatchEvent(ctx, q, profileID, hasProvider, providerID, source, payload.ExternalEventKey)
+		dup, tomb, err := checkExistingWatchEvent(ctx, q, profileID, hasProvider, providerID, sourceForFormat(format), payload.ExternalEventKey)
 		if err != nil {
 			return "", sql.NullString{}, sql.NullString{}, sql.NullString{}, err
 		}
@@ -1698,6 +1771,7 @@ func mediaTitleToAliasTarget(mt sqlc.MediaTitle) AliasTarget {
 		TitleName:        mt.Title,
 		TMDBID:           mt.TmdbID.Int64,
 		HasTMDBID:        mt.TmdbID.Valid,
+		RuntimeMinutes:   mt.RuntimeMinutes.Int64,
 		EpisodesHydrated: mt.EpisodesFetchedAt.Valid && mt.EpisodesFetchedAt.String != "",
 		MatchedAlias:     mt.Title,
 	}

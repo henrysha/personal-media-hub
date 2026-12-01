@@ -17,13 +17,14 @@ type AliasIndex struct {
 
 // AliasTarget is a local media_title referenced by an alias.
 type AliasTarget struct {
-	TitleID           string
-	TitleType         string
-	TitleName         string
-	TMDBID            int64
-	HasTMDBID         bool
-	EpisodesHydrated  bool
-	MatchedAlias      string
+	TitleID          string
+	TitleType        string
+	TitleName        string
+	TMDBID           int64
+	HasTMDBID        bool
+	RuntimeMinutes   int64
+	EpisodesHydrated bool
+	MatchedAlias     string
 }
 
 // BuildAliasIndex constructs an AliasIndex from sqlc alias rows.
@@ -50,6 +51,7 @@ func BuildAliasIndex(rows []sqlc.ListAllMediaTitleAliasesRow) *AliasIndex {
 			TitleName:        r.TitleName,
 			TMDBID:           r.TmdbID.Int64,
 			HasTMDBID:        r.TmdbID.Valid,
+			RuntimeMinutes:   r.RuntimeMinutes.Int64,
 			EpisodesHydrated: r.EpisodesFetchedAt.Valid && r.EpisodesFetchedAt.String != "",
 			MatchedAlias:     r.Alias,
 		})

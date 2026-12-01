@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -454,6 +453,9 @@ func TestGDPRCSV_SupplementalSkipTimezoneDurationUnmappedAndDedupe(t *testing.T)
 	if !cloneEv.ProgressSeconds.Valid || cloneEv.ProgressSeconds.Int64 != 1335 {
 		t.Errorf("progress_seconds = %+v, want 1335", cloneEv.ProgressSeconds)
 	}
+	if cloneEv.CompletionState != "in_progress" {
+		t.Errorf("completion_state = %q, want in_progress for an episode without runtime", cloneEv.CompletionState)
+	}
 
 	// Verify unmapped "Living Room TV" row is held in needs_review with target_profile_id NULL.
 	var unmappedRec *RecordView
@@ -500,12 +502,17 @@ func TestGenericJSON_AndReviewQueueAndHydratorEnqueue(t *testing.T) {
 	cat := seedTestCatalog(t, database)
 
 	// Fake TMDB server for SeasonHydrator verification (zero live network calls).
-	var mu sync.Mutex
 	hydratedDone := make(chan string, 4)
+	allowHydration := make(chan struct{})
 	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/3/tv/94605" || r.URL.Path == "/tv/94605":
+			select {
+			case <-allowHydration:
+			case <-r.Context().Done():
+				return
+			}
 			_, _ = w.Write([]byte(`{"id":94605,"name":"Arcane","status":"Ended","number_of_seasons":1,"number_of_episodes":1,"seasons":[{"season_number":1,"episode_count":1}]}`))
 		case r.URL.Path == "/3/tv/94605/season/1" || r.URL.Path == "/tv/94605/season/1":
 			_, _ = w.Write([]byte(`{"season_number":1,"episodes":[{"id":55501,"season_number":1,"episode_number":1,"name":"Welcome to the Playground","air_date":"2021-11-06","runtime":44}]}`))
@@ -524,8 +531,6 @@ func TestGenericJSON_AndReviewQueueAndHydratorEnqueue(t *testing.T) {
 		Client:  tmdbClient,
 		Workers: 1,
 		OnComplete: func(titleID string, err error) {
-			mu.Lock()
-			defer mu.Unlock()
 			if err == nil {
 				hydratedDone <- titleID
 			}
@@ -564,8 +569,60 @@ func TestGenericJSON_AndReviewQueueAndHydratorEnqueue(t *testing.T) {
 		t.Fatalf("unexpected library entry: %+v", libEntry)
 	}
 
-	// 2. Resolve the needs_review record by binding it to unhydrated TV series "Arcane"
-	// and verify SeasonHydrator is enqueued and hydrates episodes!
+	// An episodic row for a known TV title waits for hydration without creating a watch event.
+	arcaneJSON := `[{"title":"Arcane","season_number":1,"episode_number":1,"watched_date":"2025-04-03"}]`
+	arcane, err := svc.RunImport(ctx, strings.NewReader(arcaneJSON), ImportOptions{TargetProfileID: cat.profileAlex}, nil)
+	if err != nil {
+		t.Fatalf("import Arcane episode: %v", err)
+	}
+	record := arcane.Records[0]
+	if arcane.Counts.ImportedEvents != 0 || record.Record.MatchStatus != MatchStatusNeedsReview ||
+		record.Record.MatchedTitleID.String != cat.unhydratedTV || record.Payload.ReviewReason != ReviewReasonUnresolvedEpisode {
+		t.Fatalf("expected Arcane episode to await review, got %+v / %+v", arcane.Counts, record)
+	}
+	if !hydrator.IsHydrating(cat.unhydratedTV) {
+		t.Fatal("unresolved Arcane episode did not enqueue hydration")
+	}
+	resolution := RecordResolution{RecordID: record.Record.ID}
+	if _, err := svc.ConfirmImport(ctx, arcane.Job.ID, ConfirmOptions{Resolutions: []RecordResolution{resolution}}, nil); !errors.Is(err, ErrEpisodeRequired) {
+		t.Fatalf("confirm without a cached episode: %v, want ErrEpisodeRequired", err)
+	}
+	resolution.EpisodeID = cat.squidEp1ID
+	if _, err := svc.ConfirmImport(ctx, arcane.Job.ID, ConfirmOptions{Resolutions: []RecordResolution{resolution}}, nil); !errors.Is(err, ErrEpisodeTitleMismatch) {
+		t.Fatalf("confirm episode of another show: %v, want ErrEpisodeTitleMismatch", err)
+	}
+	events, err := database.ReadQueries().ListActiveWatchEventsByProfile(ctx, sql.NullString{String: cat.profileAlex, Valid: true})
+	if err != nil || len(events) != 2 {
+		t.Fatalf("unresolved Arcane episode changed watch history: events=%+v err=%v", events, err)
+	}
+	close(allowHydration)
+	select {
+	case hydratedID := <-hydratedDone:
+		if hydratedID != cat.unhydratedTV {
+			t.Fatalf("hydrated title = %s, want %s", hydratedID, cat.unhydratedTV)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SeasonHydrator to hydrate Arcane")
+	}
+	resolution.EpisodeID = "" // The newly cached episode can now be resolved from the hints.
+	resolvedEpisode, err := svc.ConfirmImport(ctx, arcane.Job.ID, ConfirmOptions{Resolutions: []RecordResolution{resolution}}, nil)
+	if err != nil {
+		t.Fatalf("confirm after episode hydration: %v", err)
+	}
+	if resolvedEpisode.Counts.NeedsReview != 0 || resolvedEpisode.Counts.ImportedEvents != 1 || !resolvedEpisode.Records[0].Record.MatchedEpisodeID.Valid {
+		t.Fatalf("expected a linked episode event, got %+v", resolvedEpisode)
+	}
+	events, err = database.ReadQueries().ListActiveWatchEventsByProfile(ctx, sql.NullString{String: cat.profileAlex, Valid: true})
+	if err != nil || len(events) != 3 {
+		t.Fatalf("expected three watch events after confirming episode: events=%+v err=%v", events, err)
+	}
+	for _, event := range events {
+		if event.TitleID == cat.unhydratedTV && event.EpisodeID != resolvedEpisode.Records[0].Record.MatchedEpisodeID {
+			t.Fatalf("Arcane watch event has wrong episode: %+v", event)
+		}
+	}
+
+	// An unresolved title without episode hints can still be bound at the series level.
 	var reviewID string
 	for _, r := range job.Records {
 		if r.Record.MatchStatus == MatchStatusNeedsReview {
@@ -582,20 +639,6 @@ func TestGenericJSON_AndReviewQueueAndHydratorEnqueue(t *testing.T) {
 	}
 	if confirmed.Counts.NeedsReview != 0 || confirmed.Counts.ImportedEvents != 3 {
 		t.Fatalf("after resolve counts = %+v, want needs_review=0 imported=3", confirmed.Counts)
-	}
-
-	select {
-	case hydratedID := <-hydratedDone:
-		if hydratedID != cat.unhydratedTV {
-			t.Fatalf("hydrated title = %s, want %s", hydratedID, cat.unhydratedTV)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for SeasonHydrator to hydrate Arcane")
-	}
-
-	mt, err := database.ReadQueries().GetMediaTitle(ctx, cat.unhydratedTV)
-	if err != nil || !mt.EpisodesFetchedAt.Valid {
-		t.Fatalf("expected Arcane episodes_fetched_at to be stamped, got err=%v mt=%+v", err, mt)
 	}
 }
 

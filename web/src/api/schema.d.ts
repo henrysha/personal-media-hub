@@ -626,8 +626,10 @@ export interface components {
              * @enum {string}
              */
             action: "resolve" | "skip";
-            /** @description Optional local episodes UUID for TV titles */
+            /** @description Local episode UUID for a TV viewing. An episodic viewing requires an episode selection or a unique episode match. */
             episode_id?: string;
+            /** @description Explicitly resolve a viewing at the title level without an episode */
+            non_episodic?: boolean;
             /** @description Target local profile UUID (required when resolving unmapped_profile records) */
             profile_id?: string;
             /** @description import_records UUID */
@@ -1978,8 +1980,62 @@ export interface operations {
                     "application/json": components["schemas"]["ImportJobDetailDTO"];
                 };
             };
-            /** @description Error */
-            default: {
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

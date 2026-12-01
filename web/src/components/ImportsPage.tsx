@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   confirmImport,
   getImport,
+  getTitleDetails,
   listImports,
   listProfiles,
   searchCatalog,
@@ -78,14 +79,16 @@ function ReviewRecordCard({
     profileId?: string;
     titleId?: string;
     episodeId?: string;
-  }) => Promise<void>;
-  onSkip: (recordId: string) => Promise<void>;
+    nonEpisodic?: boolean;
+  }) => void;
+  onSkip: (recordId: string) => void;
 }) {
   const [profileId, setProfileId] = useState(
     record.target_profile_id || defaultProfileId || '',
   );
   const [titleId, setTitleId] = useState(record.matched_title_id || '');
   const [episodeId, setEpisodeId] = useState(record.matched_episode_id || '');
+  const [nonEpisodic, setNonEpisodic] = useState(false);
   const [searchQuery, setSearchQuery] = useState(
     record.series_title || record.raw_title || '',
   );
@@ -93,6 +96,34 @@ function ReviewRecordCard({
   const [searching, setSearching] = useState(false);
 
   const unlockedProfiles = profiles.filter((p) => !p.is_locked);
+  const selectedTitleId = titleId.trim();
+  const hasEpisodeHint =
+    record.season_number != null ||
+    record.episode_number != null ||
+    Boolean(record.episode_name);
+  const titleQuery = useQuery({
+    queryKey: ['title-detail', selectedTitleId],
+    queryFn: ({ signal }) => getTitleDetails(selectedTitleId, undefined, signal),
+    enabled: Boolean(selectedTitleId),
+    retry: false,
+    refetchInterval: ({ state: { data } }) =>
+      data?.hydration_status === 'hydrating' ? 2000 : false,
+  });
+  const isTV = titleQuery.data?.type === 'tv';
+  const episodes = (titleQuery.data?.seasons ?? []).flatMap(
+    (season) => season.episodes ?? [],
+  );
+  const selectedEpisodeId = episodes.some((episode) => episode.id === episodeId)
+    ? episodeId
+    : '';
+
+  function selectTitle(id: string) {
+    if (id.trim() !== selectedTitleId) {
+      setEpisodeId('');
+      setNonEpisodic(false);
+    }
+    setTitleId(id);
+  }
 
   async function handleSearch() {
     const q = searchQuery.trim();
@@ -141,7 +172,7 @@ function ReviewRecordCard({
         <button
           type="button"
           disabled={busy}
-          onClick={() => void onSkip(record.id)}
+          onClick={() => onSkip(record.id)}
           className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-300 hover:border-slate-500 hover:text-white disabled:opacity-50"
         >
           Skip
@@ -155,7 +186,7 @@ function ReviewRecordCard({
             <button
               key={c.title_id}
               type="button"
-              onClick={() => setTitleId(c.title_id)}
+              onClick={() => selectTitle(c.title_id)}
               className={`rounded-lg border px-2.5 py-1 transition ${
                 titleId === c.title_id
                   ? 'border-sky-400 bg-sky-500/20 text-sky-200'
@@ -192,24 +223,52 @@ function ReviewRecordCard({
             type="text"
             aria-label={`Title ID for row ${record.row_number}`}
             value={titleId}
-            onChange={(e) => setTitleId(e.target.value)}
+            onChange={(e) => selectTitle(e.target.value)}
             placeholder="Select from search or paste title UUID"
             className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
           />
         </label>
 
-        <label className="space-y-1 text-xs text-slate-300">
-          <span>Episode ID (optional)</span>
-          <input
-            type="text"
-            aria-label={`Episode ID for row ${record.row_number}`}
-            value={episodeId}
-            onChange={(e) => setEpisodeId(e.target.value)}
-            placeholder="Optional episode UUID"
-            className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
-          />
-        </label>
+        {isTV && (
+          <label className="space-y-1 text-xs text-slate-300">
+            <span>Episode</span>
+            <select
+              aria-label={`Episode for row ${record.row_number}`}
+              value={selectedEpisodeId}
+              onChange={(e) => setEpisodeId(e.target.value)}
+              disabled={episodes.length === 0 || nonEpisodic}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+            >
+              <option value="">
+                {episodes.length > 0
+                  ? 'Select episode…'
+                  : titleQuery.data?.hydration_status === 'hydrating'
+                    ? 'Loading episodes…'
+                    : 'No episodes available'}
+              </option>
+              {episodes.map((episode) => (
+                <option key={episode.id} value={episode.id}>
+                  S{episode.season_number}E{episode.episode_number} — {episode.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
+
+      {selectedTitleId && titleQuery.isError && (
+        <ErrorAlert message={errorMessage(titleQuery.error, 'Failed to load title')} />
+      )}
+      {selectedTitleId && hasEpisodeHint && (
+        <label className="flex items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={nonEpisodic}
+            onChange={(e) => setNonEpisodic(e.target.checked)}
+          />
+          Treat as a title-level viewing
+        </label>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
         <input
@@ -230,13 +289,17 @@ function ReviewRecordCard({
         </button>
         <button
           type="button"
-          disabled={busy || !titleId.trim() || !profileId.trim()}
+          disabled={
+            busy || !selectedTitleId || !profileId.trim() ||
+            (hasEpisodeHint && !nonEpisodic && !selectedEpisodeId)
+          }
           onClick={() =>
-            void onResolve({
+            onResolve({
               recordId: record.id,
               profileId: profileId.trim() || undefined,
-              titleId: titleId.trim() || undefined,
-              episodeId: episodeId.trim() || undefined,
+              titleId: selectedTitleId,
+              episodeId: nonEpisodic ? undefined : selectedEpisodeId || undefined,
+              nonEpisodic: nonEpisodic || undefined,
             })
           }
           className="rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-50"
@@ -253,7 +316,7 @@ function ReviewRecordCard({
               type="button"
               disabled={!hit.id}
               onClick={() => {
-                if (hit.id) setTitleId(hit.id);
+                if (hit.id) selectTitle(hit.id);
               }}
               className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 hover:border-sky-400 hover:text-sky-200 disabled:opacity-40"
             >
@@ -336,7 +399,7 @@ export function ImportsPage() {
       invalidateTracking();
     },
     onError: (err) => {
-      setFormError(errorMessage(err, 'Failed to upload import'));
+      setFormError(errorMessage(err, 'Failed to confirm import'));
     },
   });
 
@@ -609,13 +672,14 @@ export function ImportsPage() {
                       activeJob.profile_id || activeProfileId || ''
                     }
                     busy={confirmMutation.isPending}
-                    onResolve={async ({
+                    onResolve={({
                       recordId,
                       profileId,
                       titleId,
                       episodeId,
+                      nonEpisodic,
                     }) => {
-                      await confirmMutation.mutateAsync({
+                      confirmMutation.mutate({
                         jobId: activeJob.id,
                         body: {
                           resolutions: [
@@ -625,13 +689,14 @@ export function ImportsPage() {
                               profile_id: profileId,
                               title_id: titleId,
                               episode_id: episodeId,
+                              non_episodic: nonEpisodic,
                             },
                           ],
                         },
                       });
                     }}
-                    onSkip={async (recordId) => {
-                      await confirmMutation.mutateAsync({
+                    onSkip={(recordId) => {
+                      confirmMutation.mutate({
                         jobId: activeJob.id,
                         body: {
                           resolutions: [
