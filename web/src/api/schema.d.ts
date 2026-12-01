@@ -84,6 +84,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/history/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Void a watch event
+         * @description Sets voided_at as a tombstone; the row is preserved so re-imports never resurrect it. Requires the owning profile to be unlocked.
+         */
+        delete: operations["void-history-event"];
+        options?: never;
+        head?: never;
+        /**
+         * Correct a watch event (append-only)
+         * @description Inserts a replacement row with source=correction and sets superseded_by_id on the original, which is preserved. Voided or already-superseded rows are rejected with 409. Requires the owning profile to be unlocked.
+         */
+        patch: operations["correct-history-event"];
+        trace?: never;
+    };
     "/api/posters/status": {
         parameters: {
             query?: never;
@@ -150,6 +174,115 @@ export interface paths {
          * @description Updates profile name, preferences, household members, or PIN. Requires the profile to be unlocked in the current session if PIN-protected; PIN changes invalidate prior unlock grants in other sessions.
          */
         patch: operations["update-profile"];
+        trace?: never;
+    };
+    "/api/profiles/{id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List watch history
+         * @description Paginated chronological watch events with exact-time vs date-only precision. Voided and superseded rows are excluded unless include_inactive=true.
+         */
+        get: operations["list-history"];
+        put?: never;
+        /**
+         * Record a manual watch event
+         * @description Records one movie or episode viewing inside a BEGIN IMMEDIATE transaction and returns the recomputed library state.
+         */
+        post: operations["create-history-event"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}/history/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark selected episodes, a season, or all released episodes watched
+         * @description Single BEGIN IMMEDIATE transaction; idempotent: episodes that already have an active completed event are skipped. Season 0 specials are only marked when explicitly selected or requested as the season.
+         */
+        post: operations["batch-history-events"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}/home": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Home feed
+         * @description Continue watching (titles whose effective status is watching, with next unwatched episode) and newly aired unwatched episodes of tracked shows.
+         */
+        get: operations["get-profile-home"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}/library": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List profile library
+         * @description Paginated canonical library for a profile with derived status, watchlist/favorite flags, and watched/released episode progress. Season 0 specials are excluded from progress; caught_up/completed are never derived before episodes are hydrated.
+         */
+        get: operations["list-library"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}/library/{titleId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one library entry */
+        get: operations["get-library-entry"];
+        /**
+         * Create or replace a library entry
+         * @description Replaces the user-owned library state (watchlist, favorite, status_override, rating 1-10, notes, dismissal) for a title. Omitted fields reset to their defaults.
+         */
+        put: operations["put-library-entry"];
+        post?: never;
+        /**
+         * Remove a library entry
+         * @description Removes the library entry (watchlist, favorite, rating, override, notes, dismissal). Append-only watch history is preserved; a later watch event recreates a bare entry.
+         */
+        delete: operations["delete-library-entry"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/profiles/{id}/select": {
@@ -252,6 +385,55 @@ export interface components {
             /** Format: int64 */
             tmdb_provider_id: number;
         };
+        BatchHistoryInputBody: {
+            episode_ids?: string[] | null;
+            /**
+             * @description selected: episode_ids; season: released episodes of season_number; all_released: every released regular episode
+             * @enum {string}
+             */
+            scope: "selected" | "season" | "all_released";
+            /** Format: int64 */
+            season_number?: number;
+            title_id: string;
+            /** @description Date-only viewing for all new events; defaults to today */
+            watched_date?: string;
+        };
+        BatchHistoryOutputBody: {
+            /**
+             * Format: int64
+             * @description Episodes skipped because an active completed event already exists
+             */
+            already_watched_count: number;
+            library: components["schemas"]["LibraryItemDTO"];
+            /**
+             * Format: int64
+             * @description New watch events created
+             */
+            marked_count: number;
+            /**
+             * Format: int64
+             * @description Unreleased episodes skipped by season/all_released scopes
+             */
+            skipped_unreleased_count: number;
+        };
+        CreateHistoryInputBody: {
+            /** @description Required for TV titles; must be empty for movies */
+            episode_id?: string;
+            /** @description Local media_titles UUID */
+            title_id: string;
+            /**
+             * Format: date-time
+             * @description Exact RFC3339 instant; when set watched_date is projected in the configured timezone
+             */
+            watched_at?: string;
+            /** @description Date-only viewing (YYYY-MM-DD), stored verbatim; defaults to today in the configured timezone */
+            watched_date?: string;
+        };
+        CreateHistoryOutputBody: {
+            event: components["schemas"]["WatchEventDTO"];
+            /** @description Recomputed library state for the title */
+            library: components["schemas"]["LibraryItemDTO"];
+        };
         CreateProfileInputBody: {
             /**
              * @description Profile kind
@@ -328,6 +510,95 @@ export interface components {
              */
             status: string;
         };
+        HomeOutputBody: {
+            continue_watching: components["schemas"]["LibraryItemDTO"][] | null;
+            newly_aired: components["schemas"]["NewlyAiredDTO"][] | null;
+            /** @description Local calendar date used for release comparisons */
+            today: string;
+        };
+        LibraryItemDTO: {
+            created_at: string;
+            /**
+             * @description Status derived from watch history and episode catalog, ignoring status_override
+             * @enum {string}
+             */
+            derived_status: "none" | "want_to_watch" | "watching" | "caught_up" | "completed" | "paused" | "dropped";
+            dismissed_at?: string;
+            /** @description False while media_titles.episodes_fetched_at IS NULL; caught_up/completed are never derived then */
+            episodes_hydrated: boolean;
+            favorite: boolean;
+            /** @description Independent watchlist membership */
+            in_watchlist: boolean;
+            /** @description Most recent active watched_date (YYYY-MM-DD) */
+            last_watched_date?: string;
+            next_episode?: components["schemas"]["NextEpisodeDTO"];
+            notes: string;
+            poster_url?: string;
+            progress: components["schemas"]["LibraryProgressDTO"];
+            /** Format: int64 */
+            rating?: number;
+            /** Format: int64 */
+            release_year?: number;
+            series_status?: string;
+            /**
+             * @description Effective status: status_override when set, otherwise derived_status
+             * @enum {string}
+             */
+            status: "none" | "want_to_watch" | "watching" | "caught_up" | "completed" | "paused" | "dropped";
+            /** @description Explicit user status; omitted when unset */
+            status_override?: string;
+            title: string;
+            title_id: string;
+            /** @enum {string} */
+            type: "movie" | "tv";
+            updated_at: string;
+            /** @description Episode IDs with an active completed watch event (single-entry responses only) */
+            watched_episode_ids?: string[] | null;
+        };
+        LibraryProgressDTO: {
+            /** @description Movies only: an active completed watch event exists */
+            movie_watched: boolean;
+            /**
+             * Format: int64
+             * @description Regular episodes with air_date on or before today in the configured local date
+             */
+            released_episodes: number;
+            /**
+             * Format: int64
+             * @description Regular (season > 0) episodes in the cached catalog
+             */
+            total_episodes: number;
+            /**
+             * Format: int64
+             * @description Released regular episodes with an active completed watch event
+             */
+            watched_episodes: number;
+        };
+        ListHistoryOutputBody: {
+            items: components["schemas"]["WatchEventDTO"][] | null;
+            /** Format: int64 */
+            limit: number;
+            /** Format: int64 */
+            offset: number;
+            /** Format: int64 */
+            total: number;
+        };
+        ListLibraryOutputBody: {
+            /** @description Item counts per tab across the whole library, for tab badges */
+            counts: {
+                [key: string]: number;
+            };
+            items: components["schemas"]["LibraryItemDTO"][] | null;
+            /** Format: int64 */
+            limit: number;
+            /** Format: int64 */
+            offset: number;
+            /**
+             * Format: int64
+             * @description Total items matching the filters
+             */
+            total: number;
+        };
         ListProfilesOutputBody: {
             profiles: components["schemas"]["ProfileDTO"][] | null;
         };
@@ -340,6 +611,43 @@ export interface components {
             clear_client_cache: boolean;
             /** @description Confirms the server-side session was deleted */
             logged_out: boolean;
+        };
+        NewlyAiredDTO: {
+            air_date: string;
+            episode_id: string;
+            episode_name: string;
+            /** Format: int64 */
+            episode_number: number;
+            poster_url?: string;
+            /** Format: int64 */
+            season_number: number;
+            title: string;
+            title_id: string;
+        };
+        NextEpisodeDTO: {
+            air_date?: string;
+            episode_id: string;
+            /** Format: int64 */
+            episode_number: number;
+            name: string;
+            /** Format: int64 */
+            season_number: number;
+        };
+        PatchHistoryInputBody: {
+            /**
+             * Format: date-time
+             * @description Corrected exact instant
+             */
+            watched_at?: string;
+            /** @description Corrected date-only viewing */
+            watched_date?: string;
+        };
+        PatchHistoryOutputBody: {
+            /** @description The new append-only correction row */
+            event: components["schemas"]["WatchEventDTO"];
+            library: components["schemas"]["LibraryItemDTO"];
+            /** @description The original row, preserved with superseded_by_id set */
+            superseded_id: string;
         };
         PosterStatusItem: {
             poster_pending: boolean;
@@ -373,6 +681,24 @@ export interface components {
             };
             /** @description Last update timestamp (UTC RFC3339) */
             updated_at: string;
+        };
+        PutLibraryEntryInputBody: {
+            /** @description When true dismissed_at is set (kept if already set); when false it is cleared */
+            dismissed?: boolean;
+            favorite?: boolean;
+            /** @description Independent watchlist membership */
+            in_watchlist?: boolean;
+            notes?: string;
+            /**
+             * Format: int64
+             * @description Optional rating 1-10
+             */
+            rating?: number;
+            /**
+             * @description Explicit status; omit or null to use the derived status
+             * @enum {string}
+             */
+            status_override?: "want_to_watch" | "watching" | "caught_up" | "completed" | "paused" | "dropped";
         };
         SearchHit: {
             id: string;
@@ -485,6 +811,42 @@ export interface components {
             preferences?: {
                 [key: string]: unknown;
             };
+        };
+        WatchEventDTO: {
+            /** @enum {string} */
+            completion_state: "completed" | "in_progress" | "started";
+            created_at: string;
+            episode_id?: string;
+            episode_name?: string;
+            /** Format: int64 */
+            episode_number?: number;
+            id: string;
+            poster_url?: string;
+            /**
+             * @description exact when watched_at is known, date when only watched_date is known
+             * @enum {string}
+             */
+            precision: "exact" | "date";
+            profile_id: string;
+            /** Format: int64 */
+            season_number?: number;
+            /** @description manual, correction, or an importer/collector source */
+            source: string;
+            /**
+             * @description superseded rows were replaced by a correction; voided rows are retracted tombstones
+             * @enum {string}
+             */
+            state: "active" | "superseded" | "voided";
+            superseded_by_id?: string;
+            title: string;
+            title_id: string;
+            /** @enum {string} */
+            type: "movie" | "tv";
+            voided_at?: string;
+            /** @description Exact UTC RFC3339 instant, present only for exact-time precision */
+            watched_at?: string;
+            /** @description Calendar date YYYY-MM-DD (always present) */
+            watched_date: string;
         };
     };
     responses: never;
@@ -605,6 +967,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "void-history-event": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description watch_events ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "correct-history-event": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description watch_events ID (must be active) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchHistoryInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatchHistoryOutputBody"];
                 };
             };
             /** @description Error */
@@ -766,6 +1194,300 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ProfileDTO"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-history": {
+        parameters: {
+            query?: {
+                /** @description Page size */
+                limit?: number;
+                /** @description Page offset */
+                offset?: number;
+                /** @description Also return voided and superseded rows */
+                include_inactive?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Profile ID (must be unlocked when PIN-protected) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListHistoryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-history-event": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateHistoryInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateHistoryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "batch-history-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchHistoryInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchHistoryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-profile-home": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HomeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-library": {
+        parameters: {
+            query?: {
+                /** @description Canonical status tab */
+                tab?: "all" | "want_to_watch" | "watching" | "caught_up" | "completed" | "paused" | "dropped" | "favorites" | "dismissed";
+                /** @description When true, only titles in the profile watchlist */
+                watchlist?: boolean;
+                /** @description When true, only favorite titles */
+                favorite?: boolean;
+                /** @description Optional media type filter */
+                type?: "movie" | "tv" | "";
+                /** @description Case-insensitive title substring filter */
+                q?: string;
+                /** @description Page size */
+                limit?: number;
+                /** @description Page offset */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Profile ID (must be unlocked when PIN-protected) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListLibraryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-library-entry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+                /** @description Local media_titles UUID */
+                titleId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryItemDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "put-library-entry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+                /** @description Local media_titles UUID */
+                titleId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutLibraryEntryInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryItemDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-library-entry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+                /** @description Local media_titles UUID */
+                titleId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

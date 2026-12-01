@@ -17,6 +17,30 @@ export type AvailabilityOffer = components['schemas']['AvailabilityOffer'];
 export type TitleAlias = components['schemas']['TitleAlias'];
 export type PosterStatusItem = components['schemas']['PosterStatusItem'];
 export type PosterStatusResponse = components['schemas']['PosterStatusResponse'];
+export type LibraryItem = components['schemas']['LibraryItemDTO'];
+export type LibraryListResponse = components['schemas']['ListLibraryOutputBody'];
+export type HomeResponse = components['schemas']['HomeOutputBody'];
+export type NewlyAiredEpisode = components['schemas']['NewlyAiredDTO'];
+export type WatchEvent = components['schemas']['WatchEventDTO'];
+export type HistoryListResponse = components['schemas']['ListHistoryOutputBody'];
+export type PutLibraryBody = components['schemas']['PutLibraryEntryInputBody'];
+export type CreateHistoryBody = components['schemas']['CreateHistoryInputBody'];
+export type CreateHistoryResponse = components['schemas']['CreateHistoryOutputBody'];
+export type BatchHistoryBody = components['schemas']['BatchHistoryInputBody'];
+export type BatchHistoryResponse = components['schemas']['BatchHistoryOutputBody'];
+export type CorrectHistoryBody = components['schemas']['PatchHistoryInputBody'];
+export type CorrectHistoryResponse = components['schemas']['PatchHistoryOutputBody'];
+
+export type LibraryTab =
+  | 'all'
+  | 'want_to_watch'
+  | 'watching'
+  | 'caught_up'
+  | 'completed'
+  | 'paused'
+  | 'dropped'
+  | 'favorites'
+  | 'dismissed';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -284,6 +308,156 @@ export async function getTitleByTMDB(
       signal,
     },
   );
+}
+
+export async function listLibrary(
+  profileId: string,
+  params: {
+    tab?: LibraryTab;
+    watchlist?: boolean;
+    favorite?: boolean;
+    type?: 'movie' | 'tv';
+    q?: string;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal,
+): Promise<LibraryListResponse> {
+  const qs = new URLSearchParams();
+  if (params.tab) {
+    qs.set('tab', params.tab);
+  }
+  if (params.watchlist) {
+    qs.set('watchlist', 'true');
+  }
+  if (params.favorite) {
+    qs.set('favorite', 'true');
+  }
+  if (params.type) {
+    qs.set('type', params.type);
+  }
+  if (params.q) {
+    qs.set('q', params.q);
+  }
+  if (params.limit) {
+    qs.set('limit', String(params.limit));
+  }
+  if (params.offset) {
+    qs.set('offset', String(params.offset));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<LibraryListResponse>(
+    `/api/profiles/${encodeURIComponent(profileId)}/library${suffix}`,
+    { method: 'GET', signal },
+  );
+}
+
+/** Returns null when the title is not in the profile library (404). */
+export async function getLibraryEntry(
+  profileId: string,
+  titleId: string,
+  signal?: AbortSignal,
+): Promise<LibraryItem | null> {
+  try {
+    return await apiRequest<LibraryItem>(
+      `/api/profiles/${encodeURIComponent(profileId)}/library/${encodeURIComponent(titleId)}`,
+      { method: 'GET', signal },
+    );
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function putLibraryEntry(
+  profileId: string,
+  titleId: string,
+  body: PutLibraryBody,
+): Promise<LibraryItem> {
+  return apiRequest<LibraryItem>(
+    `/api/profiles/${encodeURIComponent(profileId)}/library/${encodeURIComponent(titleId)}`,
+    { method: 'PUT', body },
+  );
+}
+
+export async function deleteLibraryEntry(
+  profileId: string,
+  titleId: string,
+): Promise<void> {
+  return apiRequest<void>(
+    `/api/profiles/${encodeURIComponent(profileId)}/library/${encodeURIComponent(titleId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export async function getHome(
+  profileId: string,
+  signal?: AbortSignal,
+): Promise<HomeResponse> {
+  return apiRequest<HomeResponse>(
+    `/api/profiles/${encodeURIComponent(profileId)}/home`,
+    { method: 'GET', signal },
+  );
+}
+
+export async function listHistory(
+  profileId: string,
+  params: { limit?: number; offset?: number; includeInactive?: boolean },
+  signal?: AbortSignal,
+): Promise<HistoryListResponse> {
+  const qs = new URLSearchParams();
+  if (params.limit) {
+    qs.set('limit', String(params.limit));
+  }
+  if (params.offset) {
+    qs.set('offset', String(params.offset));
+  }
+  if (params.includeInactive) {
+    qs.set('include_inactive', 'true');
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<HistoryListResponse>(
+    `/api/profiles/${encodeURIComponent(profileId)}/history${suffix}`,
+    { method: 'GET', signal },
+  );
+}
+
+export async function createHistoryEvent(
+  profileId: string,
+  body: CreateHistoryBody,
+): Promise<CreateHistoryResponse> {
+  return apiRequest<CreateHistoryResponse>(
+    `/api/profiles/${encodeURIComponent(profileId)}/history`,
+    { method: 'POST', body },
+  );
+}
+
+export async function batchHistory(
+  profileId: string,
+  body: BatchHistoryBody,
+): Promise<BatchHistoryResponse> {
+  return apiRequest<BatchHistoryResponse>(
+    `/api/profiles/${encodeURIComponent(profileId)}/history/batch`,
+    { method: 'POST', body },
+  );
+}
+
+export async function correctHistoryEvent(
+  eventId: string,
+  body: CorrectHistoryBody,
+): Promise<CorrectHistoryResponse> {
+  return apiRequest<CorrectHistoryResponse>(
+    `/api/history/${encodeURIComponent(eventId)}`,
+    { method: 'PATCH', body },
+  );
+}
+
+export async function voidHistoryEvent(eventId: string): Promise<void> {
+  return apiRequest<void>(`/api/history/${encodeURIComponent(eventId)}`, {
+    method: 'DELETE',
+  });
 }
 
 /**

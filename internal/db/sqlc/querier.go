@@ -13,6 +13,7 @@ type Querier interface {
 	AddProfileMember(ctx context.Context, arg AddProfileMemberParams) error
 	ClearActiveProfileForOtherSessions(ctx context.Context, arg ClearActiveProfileForOtherSessionsParams) error
 	ClearProfileMembers(ctx context.Context, householdProfileID string) error
+	CountHistory(ctx context.Context, arg CountHistoryParams) (int64, error)
 	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	CreateWatchEvent(ctx context.Context, arg CreateWatchEventParams) (WatchEvent, error)
@@ -24,8 +25,12 @@ type Querier interface {
 	DeleteProfile(ctx context.Context, id string) error
 	DeleteSession(ctx context.Context, id string) error
 	DeleteSetting(ctx context.Context, key string) error
+	EnsureLibraryEntry(ctx context.Context, arg EnsureLibraryEntryParams) error
+	GetEpisode(ctx context.Context, id string) (Episode, error)
 	GetExternalID(ctx context.Context, arg GetExternalIDParams) (ExternalID, error)
+	GetHistoryRow(ctx context.Context, id string) (GetHistoryRowRow, error)
 	GetLibraryEntry(ctx context.Context, arg GetLibraryEntryParams) (LibraryEntry, error)
+	GetLibraryRow(ctx context.Context, arg GetLibraryRowParams) (GetLibraryRowRow, error)
 	GetMediaTitle(ctx context.Context, id string) (MediaTitle, error)
 	GetMediaTitleByTMDB(ctx context.Context, arg GetMediaTitleByTMDBParams) (MediaTitle, error)
 	GetProfile(ctx context.Context, id string) (Profile, error)
@@ -35,11 +40,15 @@ type Querier interface {
 	GetSetting(ctx context.Context, key string) (Setting, error)
 	GetWatchEvent(ctx context.Context, id string) (WatchEvent, error)
 	ListActiveWatchEventsByProfile(ctx context.Context, profileID sql.NullString) ([]WatchEvent, error)
+	ListActiveWatchEventsByProfileTitle(ctx context.Context, arg ListActiveWatchEventsByProfileTitleParams) ([]WatchEvent, error)
 	ListAliasesByTitle(ctx context.Context, titleID string) ([]MediaTitleAlias, error)
 	ListAllProfileMembers(ctx context.Context) ([]ProfileMember, error)
 	ListAvailabilityByTitle(ctx context.Context, arg ListAvailabilityByTitleParams) ([]Availability, error)
 	ListEpisodesByTitle(ctx context.Context, titleID string) ([]Episode, error)
+	ListEpisodesForProfileLibrary(ctx context.Context, profileID string) ([]ListEpisodesForProfileLibraryRow, error)
+	ListHistoryPage(ctx context.Context, arg ListHistoryPageParams) ([]ListHistoryPageRow, error)
 	ListLibraryEntriesByProfile(ctx context.Context, profileID string) ([]LibraryEntry, error)
+	ListLibraryRowsByProfile(ctx context.Context, profileID string) ([]ListLibraryRowsByProfileRow, error)
 	ListProfileMembers(ctx context.Context, householdProfileID string) ([]Profile, error)
 	ListProfiles(ctx context.Context) ([]Profile, error)
 	ListProviderTMDBMappings(ctx context.Context, region string) ([]ProviderTmdbMapping, error)
@@ -49,6 +58,7 @@ type Querier interface {
 	SearchMediaTitlesFTS(ctx context.Context, arg SearchMediaTitlesFTSParams) ([]SearchMediaTitlesFTSRow, error)
 	SearchMediaTitlesPrefix(ctx context.Context, arg SearchMediaTitlesPrefixParams) ([]SearchMediaTitlesPrefixRow, error)
 	SupersedeWatchEvent(ctx context.Context, arg SupersedeWatchEventParams) error
+	TouchLibraryEntry(ctx context.Context, arg TouchLibraryEntryParams) error
 	UpdateMediaTitleAlias(ctx context.Context, arg UpdateMediaTitleAliasParams) (MediaTitleAlias, error)
 	UpdateMediaTitleEpisodesFetchedAt(ctx context.Context, arg UpdateMediaTitleEpisodesFetchedAtParams) (MediaTitle, error)
 	UpdateMediaTitlePosterPath(ctx context.Context, arg UpdateMediaTitlePosterPathParams) error

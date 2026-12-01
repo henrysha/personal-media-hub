@@ -18,6 +18,9 @@ import {
   type SessionResponse,
 } from './api/client';
 import { DiscoverPage } from './components/DiscoverPage';
+import { HistoryPage } from './components/HistoryPage';
+import { HomePage } from './components/HomePage';
+import { LibraryPage } from './components/LibraryPage';
 import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { SignInScreen } from './components/SignInScreen';
 import { TitleDetailPage } from './components/TitleDetailPage';
@@ -26,6 +29,7 @@ const navItems = [
   { to: '/', label: 'Home' },
   { to: '/discover', label: 'Discover' },
   { to: '/library', label: 'Library' },
+  { to: '/history', label: 'History' },
   { to: '/subscriptions', label: 'Subscriptions' },
   { to: '/settings', label: 'Settings' },
 ] as const;
@@ -270,12 +274,7 @@ const rootRoute = createRootRoute({
 const homeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  component: () => (
-    <SectionCard
-      title="Home"
-      description="Continue watching, tonight's recommendations, newly aired episodes, and upcoming subscription renewals will appear here."
-    />
-  ),
+  component: HomePage,
 });
 
 const discoverRoute = createRoute({
@@ -296,12 +295,13 @@ const titleDetailRoute = createRoute({
 const libraryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/library',
-  component: () => (
-    <SectionCard
-      title="Library"
-      description="Your canonical local watchlist, active series progress, completed titles, and viewing history will appear here."
-    />
-  ),
+  component: LibraryPage,
+});
+
+const historyRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/history',
+  component: HistoryPage,
 });
 
 const subscriptionsRoute = createRoute({
@@ -331,6 +331,7 @@ const routeTree = rootRoute.addChildren([
   discoverRoute,
   titleDetailRoute,
   libraryRoute,
+  historyRoute,
   subscriptionsRoute,
   settingsRoute,
 ]);

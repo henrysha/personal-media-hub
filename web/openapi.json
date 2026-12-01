@@ -61,6 +61,124 @@
         ],
         "type": "object"
       },
+      "BatchHistoryInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "episode_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2000,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "scope": {
+            "description": "selected: episode_ids; season: released episodes of season_number; all_released: every released regular episode",
+            "enum": [
+              "selected",
+              "season",
+              "all_released"
+            ],
+            "type": "string"
+          },
+          "season_number": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "watched_date": {
+            "description": "Date-only viewing for all new events; defaults to today",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title_id",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "BatchHistoryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "already_watched_count": {
+            "description": "Episodes skipped because an active completed event already exists",
+            "format": "int64",
+            "type": "integer"
+          },
+          "library": {
+            "$ref": "#/components/schemas/LibraryItemDTO"
+          },
+          "marked_count": {
+            "description": "New watch events created",
+            "format": "int64",
+            "type": "integer"
+          },
+          "skipped_unreleased_count": {
+            "description": "Unreleased episodes skipped by season/all_released scopes",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "marked_count",
+          "already_watched_count",
+          "skipped_unreleased_count",
+          "library"
+        ],
+        "type": "object"
+      },
+      "CreateHistoryInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "episode_id": {
+            "description": "Required for TV titles; must be empty for movies",
+            "type": "string"
+          },
+          "title_id": {
+            "description": "Local media_titles UUID",
+            "minLength": 1,
+            "type": "string"
+          },
+          "watched_at": {
+            "description": "Exact RFC3339 instant; when set watched_date is projected in the configured timezone",
+            "format": "date-time",
+            "type": "string"
+          },
+          "watched_date": {
+            "description": "Date-only viewing (YYYY-MM-DD), stored verbatim; defaults to today in the configured timezone",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title_id"
+        ],
+        "type": "object"
+      },
+      "CreateHistoryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/WatchEventDTO"
+          },
+          "library": {
+            "$ref": "#/components/schemas/LibraryItemDTO",
+            "description": "Recomputed library state for the title"
+          }
+        },
+        "required": [
+          "event",
+          "library"
+        ],
+        "type": "object"
+      },
       "CreateProfileInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -225,6 +343,268 @@
         ],
         "type": "object"
       },
+      "HomeOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "continue_watching": {
+            "items": {
+              "$ref": "#/components/schemas/LibraryItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "newly_aired": {
+            "items": {
+              "$ref": "#/components/schemas/NewlyAiredDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "today": {
+            "description": "Local calendar date used for release comparisons",
+            "type": "string"
+          }
+        },
+        "required": [
+          "today",
+          "continue_watching",
+          "newly_aired"
+        ],
+        "type": "object"
+      },
+      "LibraryItemDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "derived_status": {
+            "description": "Status derived from watch history and episode catalog, ignoring status_override",
+            "enum": [
+              "none",
+              "want_to_watch",
+              "watching",
+              "caught_up",
+              "completed",
+              "paused",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "dismissed_at": {
+            "type": "string"
+          },
+          "episodes_hydrated": {
+            "description": "False while media_titles.episodes_fetched_at IS NULL; caught_up/completed are never derived then",
+            "type": "boolean"
+          },
+          "favorite": {
+            "type": "boolean"
+          },
+          "in_watchlist": {
+            "description": "Independent watchlist membership",
+            "type": "boolean"
+          },
+          "last_watched_date": {
+            "description": "Most recent active watched_date (YYYY-MM-DD)",
+            "type": "string"
+          },
+          "next_episode": {
+            "$ref": "#/components/schemas/NextEpisodeDTO"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "poster_url": {
+            "type": "string"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/LibraryProgressDTO"
+          },
+          "rating": {
+            "format": "int64",
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "release_year": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "series_status": {
+            "type": "string"
+          },
+          "status": {
+            "description": "Effective status: status_override when set, otherwise derived_status",
+            "enum": [
+              "none",
+              "want_to_watch",
+              "watching",
+              "caught_up",
+              "completed",
+              "paused",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "status_override": {
+            "description": "Explicit user status; omitted when unset",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "title_id": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "watched_episode_ids": {
+            "description": "Episode IDs with an active completed watch event (single-entry responses only)",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "title_id",
+          "type",
+          "title",
+          "episodes_hydrated",
+          "in_watchlist",
+          "favorite",
+          "notes",
+          "status",
+          "derived_status",
+          "progress",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "LibraryProgressDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "movie_watched": {
+            "description": "Movies only: an active completed watch event exists",
+            "type": "boolean"
+          },
+          "released_episodes": {
+            "description": "Regular episodes with air_date on or before today in the configured local date",
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_episodes": {
+            "description": "Regular (season \u003e 0) episodes in the cached catalog",
+            "format": "int64",
+            "type": "integer"
+          },
+          "watched_episodes": {
+            "description": "Released regular episodes with an active completed watch event",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_episodes",
+          "released_episodes",
+          "watched_episodes",
+          "movie_watched"
+        ],
+        "type": "object"
+      },
+      "ListHistoryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WatchEventDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "offset": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "ListLibraryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "Item counts per tab across the whole library, for tab badges",
+            "type": "object"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LibraryItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "offset": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "description": "Total items matching the filters",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "counts"
+        ],
+        "type": "object"
+      },
       "ListProfilesOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -272,6 +652,114 @@
         "required": [
           "logged_out",
           "clear_client_cache"
+        ],
+        "type": "object"
+      },
+      "NewlyAiredDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "air_date": {
+            "type": "string"
+          },
+          "episode_id": {
+            "type": "string"
+          },
+          "episode_name": {
+            "type": "string"
+          },
+          "episode_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "poster_url": {
+            "type": "string"
+          },
+          "season_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "title_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title_id",
+          "title",
+          "episode_id",
+          "season_number",
+          "episode_number",
+          "episode_name",
+          "air_date"
+        ],
+        "type": "object"
+      },
+      "NextEpisodeDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "air_date": {
+            "type": "string"
+          },
+          "episode_id": {
+            "type": "string"
+          },
+          "episode_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "season_number": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "episode_id",
+          "season_number",
+          "episode_number",
+          "name"
+        ],
+        "type": "object"
+      },
+      "PatchHistoryInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "watched_at": {
+            "description": "Corrected exact instant",
+            "format": "date-time",
+            "type": "string"
+          },
+          "watched_date": {
+            "description": "Corrected date-only viewing",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PatchHistoryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/WatchEventDTO",
+            "description": "The new append-only correction row"
+          },
+          "library": {
+            "$ref": "#/components/schemas/LibraryItemDTO"
+          },
+          "superseded_id": {
+            "description": "The original row, preserved with superseded_by_id set",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "superseded_id",
+          "library"
         ],
         "type": "object"
       },
@@ -372,6 +860,46 @@
           "created_at",
           "updated_at"
         ],
+        "type": "object"
+      },
+      "PutLibraryEntryInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "dismissed": {
+            "description": "When true dismissed_at is set (kept if already set); when false it is cleared",
+            "type": "boolean"
+          },
+          "favorite": {
+            "type": "boolean"
+          },
+          "in_watchlist": {
+            "description": "Independent watchlist membership",
+            "type": "boolean"
+          },
+          "notes": {
+            "maxLength": 4000,
+            "type": "string"
+          },
+          "rating": {
+            "description": "Optional rating 1-10",
+            "format": "int64",
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "status_override": {
+            "description": "Explicit status; omit or null to use the derived status",
+            "enum": [
+              "want_to_watch",
+              "watching",
+              "caught_up",
+              "completed",
+              "paused",
+              "dropped"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "SearchHit": {
@@ -777,6 +1305,107 @@
           }
         },
         "type": "object"
+      },
+      "WatchEventDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "completion_state": {
+            "enum": [
+              "completed",
+              "in_progress",
+              "started"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "episode_id": {
+            "type": "string"
+          },
+          "episode_name": {
+            "type": "string"
+          },
+          "episode_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "poster_url": {
+            "type": "string"
+          },
+          "precision": {
+            "description": "exact when watched_at is known, date when only watched_date is known",
+            "enum": [
+              "exact",
+              "date"
+            ],
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "season_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "description": "manual, correction, or an importer/collector source",
+            "type": "string"
+          },
+          "state": {
+            "description": "superseded rows were replaced by a correction; voided rows are retracted tombstones",
+            "enum": [
+              "active",
+              "superseded",
+              "voided"
+            ],
+            "type": "string"
+          },
+          "superseded_by_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "title_id": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "type": "string"
+          },
+          "voided_at": {
+            "type": "string"
+          },
+          "watched_at": {
+            "description": "Exact UTC RFC3339 instant, present only for exact-time precision",
+            "type": "string"
+          },
+          "watched_date": {
+            "description": "Calendar date YYYY-MM-DD (always present)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "profile_id",
+          "title_id",
+          "title",
+          "type",
+          "source",
+          "watched_date",
+          "precision",
+          "completion_state",
+          "state",
+          "created_at"
+        ],
+        "type": "object"
       }
     }
   },
@@ -941,6 +1570,95 @@
         "summary": "Health check",
         "tags": [
           "System"
+        ]
+      }
+    },
+    "/api/history/{id}": {
+      "delete": {
+        "description": "Sets voided_at as a tombstone; the row is preserved so re-imports never resurrect it. Requires the owning profile to be unlocked.",
+        "operationId": "void-history-event",
+        "parameters": [
+          {
+            "description": "watch_events ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "watch_events ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Void a watch event",
+        "tags": [
+          "History"
+        ]
+      },
+      "patch": {
+        "description": "Inserts a replacement row with source=correction and sets superseded_by_id on the original, which is preserved. Voided or already-superseded rows are rejected with 409. Requires the owning profile to be unlocked.",
+        "operationId": "correct-history-event",
+        "parameters": [
+          {
+            "description": "watch_events ID (must be active)",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "watch_events ID (must be active)",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchHistoryInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchHistoryOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Correct a watch event (append-only)",
+        "tags": [
+          "History"
         ]
       }
     },
@@ -1146,6 +1864,536 @@
         "summary": "Update viewer profile",
         "tags": [
           "Profiles"
+        ]
+      }
+    },
+    "/api/profiles/{id}/history": {
+      "get": {
+        "description": "Paginated chronological watch events with exact-time vs date-only precision. Voided and superseded rows are excluded unless include_inactive=true.",
+        "operationId": "list-history",
+        "parameters": [
+          {
+            "description": "Profile ID (must be unlocked when PIN-protected)",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID (must be unlocked when PIN-protected)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Page size",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page offset",
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "description": "Page offset",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Also return voided and superseded rows",
+            "explode": false,
+            "in": "query",
+            "name": "include_inactive",
+            "schema": {
+              "description": "Also return voided and superseded rows",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListHistoryOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List watch history",
+        "tags": [
+          "History"
+        ]
+      },
+      "post": {
+        "description": "Records one movie or episode viewing inside a BEGIN IMMEDIATE transaction and returns the recomputed library state.",
+        "operationId": "create-history-event",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHistoryInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateHistoryOutputBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Record a manual watch event",
+        "tags": [
+          "History"
+        ]
+      }
+    },
+    "/api/profiles/{id}/history/batch": {
+      "post": {
+        "description": "Single BEGIN IMMEDIATE transaction; idempotent: episodes that already have an active completed event are skipped. Season 0 specials are only marked when explicitly selected or requested as the season.",
+        "operationId": "batch-history-events",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchHistoryInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchHistoryOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Mark selected episodes, a season, or all released episodes watched",
+        "tags": [
+          "History"
+        ]
+      }
+    },
+    "/api/profiles/{id}/home": {
+      "get": {
+        "description": "Continue watching (titles whose effective status is watching, with next unwatched episode) and newly aired unwatched episodes of tracked shows.",
+        "operationId": "get-profile-home",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Home feed",
+        "tags": [
+          "Library"
+        ]
+      }
+    },
+    "/api/profiles/{id}/library": {
+      "get": {
+        "description": "Paginated canonical library for a profile with derived status, watchlist/favorite flags, and watched/released episode progress. Season 0 specials are excluded from progress; caught_up/completed are never derived before episodes are hydrated.",
+        "operationId": "list-library",
+        "parameters": [
+          {
+            "description": "Profile ID (must be unlocked when PIN-protected)",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID (must be unlocked when PIN-protected)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Canonical status tab",
+            "explode": false,
+            "in": "query",
+            "name": "tab",
+            "schema": {
+              "default": "all",
+              "description": "Canonical status tab",
+              "enum": [
+                "all",
+                "want_to_watch",
+                "watching",
+                "caught_up",
+                "completed",
+                "paused",
+                "dropped",
+                "favorites",
+                "dismissed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true, only titles in the profile watchlist",
+            "explode": false,
+            "in": "query",
+            "name": "watchlist",
+            "schema": {
+              "description": "When true, only titles in the profile watchlist",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "When true, only favorite titles",
+            "explode": false,
+            "in": "query",
+            "name": "favorite",
+            "schema": {
+              "description": "When true, only favorite titles",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional media type filter",
+            "explode": false,
+            "in": "query",
+            "name": "type",
+            "schema": {
+              "description": "Optional media type filter",
+              "enum": [
+                "movie",
+                "tv",
+                ""
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive title substring filter",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Case-insensitive title substring filter",
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 24,
+              "description": "Page size",
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page offset",
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "description": "Page offset",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListLibraryOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List profile library",
+        "tags": [
+          "Library"
+        ]
+      }
+    },
+    "/api/profiles/{id}/library/{titleId}": {
+      "delete": {
+        "description": "Removes the library entry (watchlist, favorite, rating, override, notes, dismissal). Append-only watch history is preserved; a later watch event recreates a bare entry.",
+        "operationId": "delete-library-entry",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Local media_titles UUID",
+            "in": "path",
+            "name": "titleId",
+            "required": true,
+            "schema": {
+              "description": "Local media_titles UUID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove a library entry",
+        "tags": [
+          "Library"
+        ]
+      },
+      "get": {
+        "operationId": "get-library-entry",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Local media_titles UUID",
+            "in": "path",
+            "name": "titleId",
+            "required": true,
+            "schema": {
+              "description": "Local media_titles UUID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryItemDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get one library entry",
+        "tags": [
+          "Library"
+        ]
+      },
+      "put": {
+        "description": "Replaces the user-owned library state (watchlist, favorite, status_override, rating 1-10, notes, dismissal) for a title. Omitted fields reset to their defaults.",
+        "operationId": "put-library-entry",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Local media_titles UUID",
+            "in": "path",
+            "name": "titleId",
+            "required": true,
+            "schema": {
+              "description": "Local media_titles UUID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutLibraryEntryInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryItemDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create or replace a library entry",
+        "tags": [
+          "Library"
         ]
       }
     },
