@@ -18,6 +18,7 @@ type Querier interface {
 	CountRegularEpisodesByTitle(ctx context.Context) ([]CountRegularEpisodesByTitleRow, error)
 	CreateImportJob(ctx context.Context, arg CreateImportJobParams) (ImportJob, error)
 	CreateImportRecord(ctx context.Context, arg CreateImportRecordParams) (ImportRecord, error)
+	CreateImportedWatchEvent(ctx context.Context, arg CreateImportedWatchEventParams) (WatchEvent, error)
 	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	CreateSubscription(ctx context.Context, arg CreateSubscriptionParams) (Subscription, error)
@@ -34,10 +35,13 @@ type Querier interface {
 	DeleteSubscription(ctx context.Context, id string) error
 	DeleteSubscriptionEntitlementsBySubscription(ctx context.Context, subscriptionID string) error
 	EnsureLibraryEntry(ctx context.Context, arg EnsureLibraryEntryParams) error
+	FindWatchEventByExternalKey(ctx context.Context, arg FindWatchEventByExternalKeyParams) (FindWatchEventByExternalKeyRow, error)
+	FindWatchEventByExternalKeyNullProvider(ctx context.Context, arg FindWatchEventByExternalKeyNullProviderParams) (FindWatchEventByExternalKeyNullProviderRow, error)
 	GetEpisode(ctx context.Context, id string) (Episode, error)
 	GetExternalID(ctx context.Context, arg GetExternalIDParams) (ExternalID, error)
 	GetHistoryRow(ctx context.Context, id string) (GetHistoryRowRow, error)
 	GetImportJob(ctx context.Context, id string) (ImportJob, error)
+	GetImportRecord(ctx context.Context, id string) (ImportRecord, error)
 	GetLibraryEntry(ctx context.Context, arg GetLibraryEntryParams) (LibraryEntry, error)
 	GetLibraryRow(ctx context.Context, arg GetLibraryRowParams) (GetLibraryRowRow, error)
 	GetMediaTitle(ctx context.Context, id string) (MediaTitle, error)
@@ -54,6 +58,7 @@ type Querier interface {
 	ListActiveWatchEventsByProfileTitle(ctx context.Context, arg ListActiveWatchEventsByProfileTitleParams) ([]WatchEvent, error)
 	ListActiveWatchEventsForAnalytics(ctx context.Context, arg ListActiveWatchEventsForAnalyticsParams) ([]ListActiveWatchEventsForAnalyticsRow, error)
 	ListAliasesByTitle(ctx context.Context, titleID string) ([]MediaTitleAlias, error)
+	ListAllMediaTitleAliases(ctx context.Context) ([]ListAllMediaTitleAliasesRow, error)
 	ListAllProfileMembers(ctx context.Context) ([]ProfileMember, error)
 	ListAllProviderTMDBMappings(ctx context.Context) ([]ProviderTmdbMapping, error)
 	ListAllSubscriptionEntitlements(ctx context.Context) ([]SubscriptionEntitlement, error)
@@ -64,7 +69,9 @@ type Querier interface {
 	ListEpisodesByTitle(ctx context.Context, titleID string) ([]Episode, error)
 	ListEpisodesForProfileLibrary(ctx context.Context, profileID string) ([]ListEpisodesForProfileLibraryRow, error)
 	ListHistoryPage(ctx context.Context, arg ListHistoryPageParams) ([]ListHistoryPageRow, error)
+	ListImportJobs(ctx context.Context, arg ListImportJobsParams) ([]ImportJob, error)
 	ListImportRecordsByJob(ctx context.Context, importJobID string) ([]ImportRecord, error)
+	ListImportRecordsByJobAndStatus(ctx context.Context, arg ListImportRecordsByJobAndStatusParams) ([]ImportRecord, error)
 	ListLibraryEntriesByProfile(ctx context.Context, profileID string) ([]LibraryEntry, error)
 	ListLibraryRowsByProfile(ctx context.Context, profileID string) ([]ListLibraryRowsByProfileRow, error)
 	ListMediaTitles(ctx context.Context) ([]MediaTitle, error)
@@ -82,6 +89,8 @@ type Querier interface {
 	SearchMediaTitlesPrefix(ctx context.Context, arg SearchMediaTitlesPrefixParams) ([]SearchMediaTitlesPrefixRow, error)
 	SupersedeWatchEvent(ctx context.Context, arg SupersedeWatchEventParams) error
 	TouchLibraryEntry(ctx context.Context, arg TouchLibraryEntryParams) error
+	UpdateImportJob(ctx context.Context, arg UpdateImportJobParams) (ImportJob, error)
+	UpdateImportRecord(ctx context.Context, arg UpdateImportRecordParams) (ImportRecord, error)
 	UpdateMediaTitleAlias(ctx context.Context, arg UpdateMediaTitleAliasParams) (MediaTitleAlias, error)
 	UpdateMediaTitleEpisodesFetchedAt(ctx context.Context, arg UpdateMediaTitleEpisodesFetchedAtParams) (MediaTitle, error)
 	UpdateMediaTitlePosterPath(ctx context.Context, arg UpdateMediaTitlePosterPathParams) error

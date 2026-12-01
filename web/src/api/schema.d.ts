@@ -128,6 +128,70 @@ export interface paths {
         patch: operations["correct-history-event"];
         trace?: never;
     };
+    "/api/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List import jobs
+         * @description Lists recent CSV and JSON import jobs for profiles accessible in the current session.
+         */
+        get: operations["list-imports"];
+        put?: never;
+        /**
+         * Upload Netflix CSV or Generic JSON import
+         * @description Streaming bounded (<= 10 MiB) CSV/JSON import accepting multipart/form-data or application/json. Creates import_jobs and import_records rows.
+         */
+        post: operations["create-import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/imports/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get import job details and review queue
+         * @description Returns import job status, summary counts, ambiguous date-order prompt, and staged/review records. Requires authorization for the job's profile(s).
+         */
+        get: operations["get-import"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/imports/{id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm date order or resolve review-queue records
+         * @description Confirms MDY/DMY date order for pending_confirmation jobs and/or resolves or skips needs_review import_records. Enforces PIN authorization on every target profile.
+         */
+        post: operations["confirm-import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/posters/status": {
         parameters: {
             query?: never;
@@ -540,6 +604,39 @@ export interface components {
              */
             skipped_unreleased_count: number;
         };
+        ConfirmImportInputBody: {
+            /**
+             * @description Confirmed date order for pending_confirmation 2-column CSV jobs
+             * @enum {string}
+             */
+            date_order?: "MDY" | "DMY" | "YMD";
+            /** @description Optional GDPR Profile Name -> local profile UUID mappings to apply to unmapped records */
+            profile_mappings?: {
+                [key: string]: string;
+            };
+            /** @description Per-record manual match resolutions or skips */
+            resolutions?: components["schemas"]["ConfirmImportResolutionDTO"][] | null;
+            /** @description Optional target profile override for pending_confirmation jobs */
+            target_profile_id?: string;
+        };
+        ConfirmImportResolutionDTO: {
+            /**
+             * @description resolve binds title/episode/profile and creates watch event; skip ignores the record
+             * @default resolve
+             * @enum {string}
+             */
+            action: "resolve" | "skip";
+            /** @description Local episode UUID for a TV viewing. An episodic viewing requires an episode selection or a unique episode match. */
+            episode_id?: string;
+            /** @description Explicitly resolve a viewing at the title level without an episode */
+            non_episodic?: boolean;
+            /** @description Target local profile UUID (required when resolving unmapped_profile records) */
+            profile_id?: string;
+            /** @description import_records UUID */
+            record_id: string;
+            /** @description Local media_titles UUID */
+            title_id?: string;
+        };
         CreateHistoryInputBody: {
             /** @description Required for TV titles; must be empty for movies */
             episode_id?: string;
@@ -720,6 +817,95 @@ export interface components {
             today: string;
             upcoming_renewals: components["schemas"]["UpcomingRenewalDTO"][] | null;
         };
+        ImportCandidateDTO: {
+            title: string;
+            title_id: string;
+            /** @enum {string} */
+            type: "movie" | "tv";
+        };
+        ImportCountsDTO: {
+            ambiguous_date_samples?: string[] | null;
+            /** Format: int64 */
+            failed_records: number;
+            /** Format: int64 */
+            imported_events: number;
+            /** Format: int64 */
+            matched_records: number;
+            /** Format: int64 */
+            needs_review: number;
+            /** Format: int64 */
+            skipped_duplicates: number;
+            /** Format: int64 */
+            skipped_manual: number;
+            /** Format: int64 */
+            skipped_supplemental: number;
+            /** Format: int64 */
+            suppressed_tombstones: number;
+            /** Format: int64 */
+            total_rows: number;
+        };
+        ImportJobDetailDTO: {
+            completed_at?: string;
+            counts: components["schemas"]["ImportCountsDTO"];
+            created_at: string;
+            date_order?: string;
+            error_message?: string;
+            /** @enum {string} */
+            format: "netflix_csv_basic" | "netflix_csv_gdpr" | "generic_json";
+            id: string;
+            profile_id?: string;
+            records: components["schemas"]["ImportRecordDTO"][] | null;
+            requires_date_order: boolean;
+            source_sha256: string;
+            /** @enum {string} */
+            status: "pending" | "pending_confirmation" | "processing" | "completed" | "failed";
+        };
+        ImportJobSummaryDTO: {
+            completed_at?: string;
+            counts: components["schemas"]["ImportCountsDTO"];
+            created_at: string;
+            date_order?: string;
+            error_message?: string;
+            /** @enum {string} */
+            format: "netflix_csv_basic" | "netflix_csv_gdpr" | "generic_json";
+            id: string;
+            profile_id?: string;
+            requires_date_order: boolean;
+            source_sha256: string;
+            /** @enum {string} */
+            status: "pending" | "pending_confirmation" | "processing" | "completed" | "failed";
+        };
+        ImportRecordDTO: {
+            candidate_titles?: components["schemas"]["ImportCandidateDTO"][] | null;
+            created_at: string;
+            duplicate_suppressed?: boolean;
+            episode_name?: string;
+            /** Format: int64 */
+            episode_number?: number;
+            id: string;
+            import_job_id: string;
+            /** @enum {string} */
+            match_status: "pending" | "matched" | "needs_review" | "skipped" | "failed";
+            matched_episode_id?: string;
+            matched_title_id?: string;
+            profile_name?: string;
+            /** Format: int64 */
+            progress_seconds?: number;
+            provider_id?: string;
+            raw_date?: string;
+            raw_title: string;
+            resolved_at?: string;
+            review_reason?: string;
+            /** Format: int64 */
+            row_number: number;
+            /** Format: int64 */
+            season_number?: number;
+            series_title?: string;
+            target_profile_id?: string;
+            tombstone_suppressed?: boolean;
+            watched_at?: string;
+            watched_date?: string;
+        };
         LibraryItemDTO: {
             created_at: string;
             /**
@@ -786,6 +972,9 @@ export interface components {
             offset: number;
             /** Format: int64 */
             total: number;
+        };
+        ListImportsOutputBody: {
+            jobs: components["schemas"]["ImportJobSummaryDTO"][] | null;
         };
         ListLibraryOutputBody: {
             /** @description Item counts per tab across the whole library, for tab badges */
@@ -1612,6 +1801,241 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-imports": {
+        parameters: {
+            query?: {
+                /** @description Maximum number of import jobs to return */
+                limit?: number;
+                /** @description Pagination offset */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListImportsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Raw CSV or JSON text content */
+                    content?: string;
+                    /**
+                     * @description Optional explicit date order for 2-column Netflix CSV
+                     * @enum {string}
+                     */
+                    date_order?: "MDY" | "DMY" | "YMD";
+                    /** @description netflix_2col, netflix_gdpr, generic_json, or auto */
+                    format?: string;
+                    /** @description Include GDPR Supplemental Video Type trailers/hooks when true */
+                    include_supplemental?: boolean;
+                    /** @description Generic JSON viewing-history/library items */
+                    items?: unknown[] | null;
+                    /** @description Optional GDPR Profile Name -> local profile UUID map */
+                    profile_mappings?: {
+                        [key: string]: string;
+                    };
+                    /** @description Target local profile UUID (required for 2-column Netflix CSV) */
+                    target_profile_id?: string;
+                };
+                "multipart/form-data": {
+                    /** @description Optional MDY, DMY, or YMD */
+                    date_order?: string;
+                    /**
+                     * Format: binary
+                     * @description CSV or JSON file (<= 10 MiB)
+                     */
+                    file: string;
+                    /** @description netflix_2col, netflix_gdpr, generic_json, or auto */
+                    format?: string;
+                    /** @description true or false */
+                    include_supplemental?: string;
+                    /** @description JSON object mapping GDPR Profile Name to local profile UUID */
+                    profile_mappings?: string;
+                    /** @description Target local profile UUID */
+                    target_profile_id?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Import job created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        completed_at?: string;
+                        counts: components["schemas"]["ImportCountsDTO"];
+                        created_at: string;
+                        date_order?: string;
+                        error_message?: string;
+                        /** @enum {string} */
+                        format: "netflix_csv_basic" | "netflix_csv_gdpr" | "generic_json";
+                        id: string;
+                        profile_id?: string;
+                        records: components["schemas"]["ImportRecordDTO"][] | null;
+                        requires_date_order: boolean;
+                        source_sha256: string;
+                        /** @enum {string} */
+                        status: "pending" | "pending_confirmation" | "processing" | "completed" | "failed";
+                    };
+                };
+            };
+        };
+    };
+    "get-import": {
+        parameters: {
+            query?: {
+                /** @description Optional filter on returned import_records */
+                match_status?: "" | "pending" | "matched" | "needs_review" | "skipped" | "failed";
+            };
+            header?: never;
+            path: {
+                /** @description Import job UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportJobDetailDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "confirm-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Import job UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmImportInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportJobDetailDTO"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

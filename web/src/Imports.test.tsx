@@ -1,0 +1,349 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearCSRFToken } from './api/client';
+import { createAppRouter } from './router';
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function renderApp(initialPath: string) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+    },
+  });
+  const history = createMemoryHistory({ initialEntries: [initialPath] });
+  const router = createAppRouter(history);
+
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+const baseSession = {
+  authenticated: true,
+  active_profile_id: 'prof-1',
+  unlocked_profile_ids: ['prof-1'],
+  csrf_token: 'csrf-imports-token',
+  expires_at: '2027-01-01T00:00:00Z',
+};
+
+const baseProfiles = [
+  {
+    id: 'prof-1',
+    name: 'Alex',
+    kind: 'individual',
+    has_pin: false,
+    is_locked: false,
+    member_profile_ids: [],
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  },
+];
+
+describe('ImportsPage (Settings & Imports)', () => {
+  afterEach(() => {
+    cleanup();
+    clearCSRFToken();
+    vi.restoreAllMocks();
+  });
+
+  it('uploads Netflix 2-col CSV, prompts on ambiguous dates, and confirms DMY with CSRF token', async () => {
+    const pendingJob = {
+      id: 'job-ambig-1',
+      profile_id: 'prof-1',
+      format: 'netflix_csv_basic',
+      source_sha256: 'abc123def456000000',
+      status: 'pending_confirmation',
+      requires_date_order: true,
+      counts: {
+        total_rows: 2,
+        imported_events: 0,
+        matched_records: 0,
+        needs_review: 0,
+        skipped_duplicates: 0,
+        suppressed_tombstones: 0,
+        skipped_supplemental: 0,
+        skipped_manual: 0,
+        failed_records: 0,
+        ambiguous_date_samples: ['01/02/2025', '03/04/2025'],
+      },
+      created_at: '2026-02-01T12:00:00Z',
+      records: [],
+    };
+
+    const confirmedJob = {
+      ...pendingJob,
+      date_order: 'DMY',
+      status: 'completed',
+      requires_date_order: false,
+      counts: {
+        ...pendingJob.counts,
+        imported_events: 2,
+        matched_records: 2,
+        ambiguous_date_samples: undefined,
+      },
+      completed_at: '2026-02-01T12:01:00Z',
+    };
+
+    let uploadedWithCSRF = false;
+    let confirmedWithDMYAndCSRF = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const headers = new Headers(init?.headers);
+
+      if (url === '/api/health') return jsonResponse({ status: 'ok' });
+      if (url === '/api/auth/session') return jsonResponse(baseSession);
+      if (url === '/api/profiles') return jsonResponse({ profiles: baseProfiles });
+      if (url.startsWith('/api/imports?')) return jsonResponse({ jobs: [] });
+      if (url === '/api/imports' && method === 'POST') {
+        uploadedWithCSRF = headers.get('X-CSRF-Token') === 'csrf-imports-token';
+        return jsonResponse(pendingJob, 201);
+      }
+      if (url === '/api/imports/job-ambig-1' && method === 'GET') {
+        return jsonResponse(confirmedWithDMYAndCSRF ? confirmedJob : pendingJob);
+      }
+      if (url === '/api/imports/job-ambig-1/confirm' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          date_order?: string;
+        };
+        confirmedWithDMYAndCSRF =
+          body.date_order === 'DMY' &&
+          headers.get('X-CSRF-Token') === 'csrf-imports-token';
+        return jsonResponse(confirmedJob);
+      }
+      return jsonResponse({ detail: `unhandled ${method} ${url}` }, 404);
+    });
+
+    renderApp('/settings');
+
+    await screen.findByText(/Settings & Imports/i);
+
+    const fileInput = screen.getByLabelText(/Import file/i);
+    const csvFile = new File(
+      ['Title,Date\nParasite,01/02/2025\nSquid Game,03/04/2025\n'],
+      'ViewingActivity.csv',
+      { type: 'text/csv' },
+    );
+    fireEvent.change(fileInput, { target: { files: [csvFile] } });
+    fireEvent.click(screen.getByRole('button', { name: /Upload & Import/i }));
+
+    await screen.findByTestId('date-order-confirmation');
+    expect(screen.getByText(/01\/02\/2025, 03\/04\/2025/)).toBeInTheDocument();
+    expect(uploadedWithCSRF).toBe(true);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Confirm DMY \(DD\/MM\/YYYY\)/i }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-job-status')).toHaveTextContent(
+        'completed',
+      );
+    });
+    expect(confirmedWithDMYAndCSRF).toBe(true);
+    expect(
+      screen.queryByTestId('date-order-confirmation'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('resolves an episodic review record by name and skips another record', async () => {
+    const initialJob = {
+      id: 'job-review-1',
+      profile_id: 'prof-1',
+      format: 'netflix_csv_gdpr',
+      source_sha256: 'deadbeef1234',
+      status: 'completed',
+      requires_date_order: false,
+      counts: {
+        total_rows: 2,
+        imported_events: 0,
+        matched_records: 0,
+        needs_review: 2,
+        skipped_duplicates: 0,
+        suppressed_tombstones: 0,
+        skipped_supplemental: 0,
+        skipped_manual: 0,
+        failed_records: 0,
+      },
+      created_at: '2026-02-02T10:00:00Z',
+      records: [
+        {
+          id: 'rec-1',
+          import_job_id: 'job-review-1',
+          match_status: 'needs_review',
+          row_number: 2,
+          raw_title: 'Squid Game: Season 1: Episode 1',
+          season_number: 1,
+          episode_number: 1,
+          watched_date: '2025-03-16',
+          profile_name: 'Living Room TV',
+          review_reason: 'unmapped_profile',
+          candidate_titles: [
+            { title_id: 'title-squid', title: 'Squid Game', type: 'tv' },
+          ],
+          created_at: '2026-02-02T10:00:00Z',
+        },
+        {
+          id: 'rec-2',
+          import_job_id: 'job-review-1',
+          target_profile_id: 'prof-1',
+          match_status: 'needs_review',
+          row_number: 3,
+          raw_title: 'Unknown Indie Film',
+          watched_date: '2025-03-17',
+          review_reason: 'unresolved_title',
+          created_at: '2026-02-02T10:00:00Z',
+        },
+      ],
+    };
+
+    let currentJob = initialJob;
+    const confirmCalls: Array<{
+      csrf: string | null;
+      body: { resolutions?: Array<{ record_id: string; action?: string; title_id?: string; profile_id?: string; episode_id?: string }> };
+    }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const headers = new Headers(init?.headers);
+
+      if (url === '/api/health') return jsonResponse({ status: 'ok' });
+      if (url === '/api/auth/session') return jsonResponse(baseSession);
+      if (url === '/api/profiles') return jsonResponse({ profiles: baseProfiles });
+      if (url.startsWith('/api/imports?')) {
+        return jsonResponse({ jobs: [currentJob] });
+      }
+      if (url === '/api/imports/job-review-1' && method === 'GET') {
+        return jsonResponse(currentJob);
+      }
+      if (url === '/api/titles/title-squid' && method === 'GET') {
+        return jsonResponse({
+          id: 'title-squid',
+          type: 'tv',
+          hydration_status: 'complete',
+          seasons: [
+            {
+              season_number: 1,
+              episode_count: 1,
+              episodes: [
+                {
+                  id: 'episode-1',
+                  season_number: 1,
+                  episode_number: 1,
+                  name: 'Red Light, Green Light',
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url === '/api/imports/job-review-1/confirm' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          resolutions?: Array<{
+            record_id: string;
+            action?: string;
+            title_id?: string;
+            profile_id?: string;
+            episode_id?: string;
+          }>;
+        };
+        confirmCalls.push({ csrf: headers.get('X-CSRF-Token'), body });
+        const targetId = body.resolutions?.[0]?.record_id;
+        const action = body.resolutions?.[0]?.action;
+        currentJob = {
+          ...currentJob,
+          counts: {
+            ...currentJob.counts,
+            needs_review: Math.max(0, currentJob.counts.needs_review - 1),
+            imported_events:
+              action === 'resolve'
+                ? currentJob.counts.imported_events + 1
+                : currentJob.counts.imported_events,
+            skipped_manual:
+              action === 'skip'
+                ? currentJob.counts.skipped_manual + 1
+                : currentJob.counts.skipped_manual,
+          },
+          records: currentJob.records.map((r) =>
+            r.id === targetId
+              ? {
+                  ...r,
+                  match_status: action === 'skip' ? 'skipped' : 'matched',
+                }
+              : r,
+          ),
+        };
+        return jsonResponse(currentJob);
+      }
+      return jsonResponse({ detail: `unhandled ${method} ${url}` }, 404);
+    });
+
+    renderApp('/settings');
+
+    // Click the recent import job to inspect its review queue.
+    const jobBtn = await screen.findByRole('button', {
+      name: /Netflix GDPR CSV/i,
+    });
+    fireEvent.click(jobBtn);
+
+    await screen.findByTestId('match-review-queue');
+    expect(screen.getAllByTestId('review-record-row')).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole('button', { name: /Squid Game \(tv\)/i }));
+    const picker = await screen.findByRole('combobox', {
+      name: 'Episode for row 2',
+    });
+    expect(screen.getByRole('option', { name: 'S1E1 — Red Light, Green Light' }))
+      .toHaveValue('episode-1');
+    const [resolve] = screen.getAllByRole('button', {
+      name: /Resolve match/i,
+    });
+    expect(resolve).toBeDisabled();
+    fireEvent.change(picker, { target: { value: 'episode-1' } });
+    expect(resolve).toBeEnabled();
+    fireEvent.click(resolve);
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('review-record-row')).toHaveLength(1);
+    });
+    expect(confirmCalls[0]?.csrf).toBe('csrf-imports-token');
+    expect(confirmCalls[0]?.body.resolutions?.[0]).toMatchObject({
+      record_id: 'rec-1',
+      action: 'resolve',
+      title_id: 'title-squid',
+      profile_id: 'prof-1',
+      episode_id: 'episode-1',
+    });
+
+    // Skip the remaining unresolved row.
+    fireEvent.click(screen.getByRole('button', { name: /^Skip$/i }));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('match-review-queue'),
+      ).not.toBeInTheDocument();
+    });
+    expect(confirmCalls[1]?.csrf).toBe('csrf-imports-token');
+    expect(confirmCalls[1]?.body.resolutions?.[0]).toMatchObject({
+      record_id: 'rec-2',
+      action: 'skip',
+    });
+  });
+});
