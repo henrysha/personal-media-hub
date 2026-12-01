@@ -1,0 +1,174 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import { listLibrary, type LibraryTab } from '../api/client';
+import { useActiveProfileId } from '../hooks/useLibrary';
+import {
+  ErrorAlert,
+  Poster,
+  StatusBadge,
+  errorMessage,
+  progressSummary,
+} from './libraryUi';
+
+export const LIBRARY_TABS: { id: LibraryTab; label: string }[] = [
+  { id: 'want_to_watch', label: 'Want to Watch' },
+  { id: 'watching', label: 'Watching' },
+  { id: 'caught_up', label: 'Caught Up' },
+  { id: 'completed', label: 'Completed' },
+  { id: 'paused', label: 'Paused' },
+  { id: 'dropped', label: 'Dropped' },
+  { id: 'favorites', label: 'Favorites' },
+  { id: 'dismissed', label: 'Dismissed' },
+];
+
+const PAGE_SIZE = 12;
+
+export function LibraryPage() {
+  const profileId = useActiveProfileId();
+  const [tab, setTab] = useState<LibraryTab>('watching');
+  const [offset, setOffset] = useState(0);
+  const [watchlistOnly, setWatchlistOnly] = useState(false);
+
+  const libraryQuery = useQuery({
+    queryKey: ['library', profileId, tab, watchlistOnly, offset],
+    queryFn: ({ signal }) =>
+      listLibrary(
+        profileId as string,
+        { tab, watchlist: watchlistOnly, limit: PAGE_SIZE, offset },
+        signal,
+      ),
+    enabled: Boolean(profileId),
+    retry: false,
+  });
+
+  const data = libraryQuery.data;
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const activeLabel = LIBRARY_TABS.find((t) => t.id === tab)?.label ?? tab;
+
+  function selectTab(next: LibraryTab) {
+    setTab(next);
+    setOffset(0);
+  }
+
+  return (
+    <div className="space-y-6">
+      <h2 className="text-xl font-semibold text-white">Library</h2>
+
+      <div role="tablist" aria-label="Library status" className="flex flex-wrap gap-2">
+        {LIBRARY_TABS.map((t) => {
+          const selected = t.id === tab;
+          const count = data?.counts?.[t.id];
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => selectTab(t.id)}
+              className={
+                selected
+                  ? 'rounded-lg bg-sky-500/20 px-3 py-1.5 text-sm font-medium text-sky-300 ring-1 ring-inset ring-sky-400/40'
+                  : 'rounded-lg px-3 py-1.5 text-sm font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white'
+              }
+            >
+              {t.label}
+              {count !== undefined ? (
+                <span className="ml-1.5 text-xs text-slate-400">{count}</span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+
+      <label className="flex items-center gap-2 text-sm text-slate-300">
+        <input
+          type="checkbox"
+          checked={watchlistOnly}
+          onChange={(e) => {
+            setWatchlistOnly(e.target.checked);
+            setOffset(0);
+          }}
+        />
+        Watchlist only
+      </label>
+
+      {libraryQuery.isError && (
+        <ErrorAlert message={errorMessage(libraryQuery.error, 'Failed to load library.')} />
+      )}
+      {libraryQuery.isPending && profileId && (
+        <p className="text-sm text-slate-400">Loading library...</p>
+      )}
+
+      {libraryQuery.isSuccess && items.length === 0 && (
+        <p
+          data-testid="library-empty"
+          className="rounded-xl border border-dashed border-slate-700 px-4 py-8 text-center text-sm text-slate-400"
+        >
+          Nothing in {activeLabel} yet.
+        </p>
+      )}
+
+      {items.length > 0 && (
+        <ul className="grid gap-4 md:grid-cols-2">
+          {items.map((item) => (
+            <li
+              key={item.title_id}
+              data-testid="library-card"
+              className="flex gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4"
+            >
+              <Poster url={item.poster_url} title={item.title} />
+              <div className="min-w-0 space-y-2">
+                <Link
+                  to="/titles/$titleId"
+                  params={{ titleId: item.title_id }}
+                  className="text-base font-semibold text-white hover:text-sky-300"
+                >
+                  {item.title}
+                </Link>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <StatusBadge status={item.status} />
+                  {item.in_watchlist && (
+                    <span className="rounded-full border border-slate-700 px-2 py-0.5 text-slate-300">
+                      Watchlist
+                    </span>
+                  )}
+                  {item.favorite && <span className="text-amber-300">★ Favorite</span>}
+                  {item.rating ? (
+                    <span className="text-amber-300">{item.rating}/10</span>
+                  ) : null}
+                </div>
+                <p className="text-xs text-slate-400">{progressSummary(item)}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {total > PAGE_SIZE && (
+        <div className="flex items-center justify-between text-sm text-slate-300">
+          <button
+            type="button"
+            disabled={offset === 0}
+            onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 disabled:opacity-40"
+          >
+            Previous
+          </button>
+          <span data-testid="library-page-info">
+            {offset + 1}–{Math.min(offset + PAGE_SIZE, total)} of {total}
+          </span>
+          <button
+            type="button"
+            disabled={offset + PAGE_SIZE >= total}
+            onClick={() => setOffset(offset + PAGE_SIZE)}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 disabled:opacity-40"
+          >
+            Next
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,12 +1,22 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   ApiError,
+  batchHistory,
+  createHistoryEvent,
+  getLibraryEntry,
   getTitleDetails,
+  putLibraryEntry,
   type AvailabilityOffer,
+  type BatchHistoryBody,
+  type LibraryItem,
+  type PutLibraryBody,
   type SeasonGroup,
+  type TitleDetail,
 } from '../api/client';
+import { useActiveProfileId, useInvalidateTracking } from '../hooks/useLibrary';
+import { ErrorAlert, STATUS_LABELS, StatusBadge, errorMessage, progressSummary } from './libraryUi';
 
 function isSafeHTTPSLink(url?: string): url is string {
   if (!url) {
@@ -120,9 +130,31 @@ function HydrationBadge({
   );
 }
 
-function SeasonAccordion({ seasons }: { seasons: SeasonGroup[] }) {
+function SeasonAccordion({
+  seasons,
+  watchedIds,
+  canMark,
+  hydrated,
+  pending,
+  onMarkEpisode,
+  onMarkSelected,
+  onMarkSeason,
+}: {
+  seasons: SeasonGroup[];
+  watchedIds: Set<string>;
+  canMark: boolean;
+  hydrated: boolean;
+  pending: boolean;
+  onMarkEpisode: (episodeId: string) => void;
+  onMarkSelected: (episodeIds: string[]) => void;
+  onMarkSeason: (seasonNumber: number) => void;
+}) {
   const [openSeasons, setOpenSeasons] = useState<Record<number, boolean>>(() =>
     seasons.length > 0 ? { [seasons[0].season_number]: true } : {},
+  );
+  const [selection, setSelection] = useState<Record<string, boolean>>({});
+  const selected = seasons.flatMap((season) =>
+    (season.episodes ?? []).filter((episode) => selection[episode.id] && !watchedIds.has(episode.id)),
   );
 
   function toggleSeason(seasonNum: number) {
@@ -131,49 +163,109 @@ function SeasonAccordion({ seasons }: { seasons: SeasonGroup[] }) {
 
   return (
     <div className="space-y-3">
+      {canMark && selected.length > 0 && (
+        <button
+          type="button"
+          disabled={pending || selected.length > 2000}
+          onClick={() => onMarkSelected(selected.map((episode) => episode.id))}
+          className="rounded-lg border border-sky-400/40 px-3 py-1.5 text-sm text-sky-200 disabled:opacity-50"
+        >
+          Mark selected watched ({selected.length})
+        </button>
+      )}
       {seasons.map((season) => {
         const isOpen = Boolean(openSeasons[season.season_number]);
         const episodes = season.episodes ?? [];
+        const watchedCount = episodes.filter((ep) => watchedIds.has(ep.id)).length;
         return (
           <div
             key={season.season_number}
             className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950/60"
           >
-            <button
-              type="button"
-              aria-expanded={isOpen}
-              onClick={() => toggleSeason(season.season_number)}
-              className="flex w-full items-center justify-between px-4 py-3 text-left transition hover:bg-slate-900"
-            >
-              <span className="text-sm font-semibold text-white">
-                Season {season.season_number}
-              </span>
-              <span className="text-xs text-slate-400">
-                {season.episode_count} episode{season.episode_count === 1 ? '' : 's'}{' '}
-                {isOpen ? '▲' : '▼'}
-              </span>
-            </button>
+            <div className="flex items-center justify-between gap-2 pr-3 hover:bg-slate-900">
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => toggleSeason(season.season_number)}
+                className="flex flex-1 items-center justify-between px-4 py-3 text-left"
+              >
+                <span className="text-sm font-semibold text-white">
+                  Season {season.season_number}
+                </span>
+                <span className="text-xs text-slate-400">
+                  {canMark ? `${watchedCount}/${season.episode_count} watched · ` : ''}
+                  {season.episode_count} episode{season.episode_count === 1 ? '' : 's'}{' '}
+                  {isOpen ? '▲' : '▼'}
+                </span>
+              </button>
+              {canMark && (
+                <button
+                  type="button"
+                  disabled={pending || !hydrated}
+                  onClick={() => onMarkSeason(season.season_number)}
+                  aria-label={`Mark season ${season.season_number} watched`}
+                  className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-200 transition hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-50"
+                >
+                  Mark season watched
+                </button>
+              )}
+            </div>
             {isOpen && (
               <ul className="divide-y divide-slate-800/80 border-t border-slate-800">
-                {episodes.map((ep) => (
-                  <li
-                    key={ep.id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm"
-                  >
-                    <div className="min-w-0">
-                      <span className="mr-2 font-mono text-xs text-slate-400">
-                        E{String(ep.episode_number).padStart(2, '0')}
-                      </span>
-                      <span className="text-slate-100">{ep.name || 'Untitled'}</span>
-                    </div>
-                    <div className="flex items-center gap-3 text-xs text-slate-400">
-                      {ep.air_date && <span>{ep.air_date}</span>}
-                      {ep.runtime_minutes != null && ep.runtime_minutes > 0 && (
-                        <span>{ep.runtime_minutes}m</span>
-                      )}
-                    </div>
-                  </li>
-                ))}
+                {episodes.map((ep) => {
+                  const watched = watchedIds.has(ep.id);
+                  return (
+                    <li
+                      key={ep.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm"
+                    >
+                      <div className="min-w-0">
+                        {canMark && !watched && (
+                          <input
+                            type="checkbox"
+                            aria-label={`Select S${season.season_number}E${ep.episode_number}`}
+                            checked={Boolean(selection[ep.id])}
+                            disabled={pending || (!selection[ep.id] && selected.length >= 2000)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setSelection((previous) => ({ ...previous, [ep.id]: checked }));
+                            }}
+                            className="mr-3"
+                          />
+                        )}
+                        <span className="mr-2 font-mono text-xs text-slate-400">
+                          E{String(ep.episode_number).padStart(2, '0')}
+                        </span>
+                        <span className="text-slate-100">{ep.name || 'Untitled'}</span>
+                      </div>
+                      <div className="flex items-center gap-3 text-xs text-slate-400">
+                        {ep.air_date && <span>{ep.air_date}</span>}
+                        {ep.runtime_minutes != null && ep.runtime_minutes > 0 && (
+                          <span>{ep.runtime_minutes}m</span>
+                        )}
+                        {canMark &&
+                          (watched ? (
+                            <span
+                              data-testid="episode-watched"
+                              className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-emerald-200"
+                            >
+                              ✓ Watched
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={pending}
+                              onClick={() => onMarkEpisode(ep.id)}
+                              aria-label={`Mark S${season.season_number}E${ep.episode_number} watched`}
+                              className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-200 transition hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-50"
+                            >
+                              Mark watched
+                            </button>
+                          ))}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
@@ -280,6 +372,153 @@ function AvailabilitySection({
   );
 }
 
+const OVERRIDE_OPTIONS = [
+  'want_to_watch',
+  'watching',
+  'caught_up',
+  'completed',
+  'paused',
+  'dropped',
+] as const;
+
+function entryToBody(entry: LibraryItem | null): PutLibraryBody {
+  if (!entry) {
+    return {};
+  }
+  return {
+    in_watchlist: entry.in_watchlist,
+    favorite: entry.favorite,
+    status_override: entry.status_override
+      ? (entry.status_override as PutLibraryBody['status_override'])
+      : undefined,
+    rating: entry.rating ?? undefined,
+    notes: entry.notes,
+    dismissed: Boolean(entry.dismissed_at),
+  };
+}
+
+function TrackingPanel({
+  title,
+  entry,
+  pending,
+  error,
+  onChange,
+  onMarkMovie,
+}: {
+  title: TitleDetail;
+  entry: LibraryItem | null;
+  pending: boolean;
+  error: string | null;
+  onChange: (patch: Partial<PutLibraryBody>) => void;
+  onMarkMovie: () => void;
+}) {
+  const inWatchlist = entry?.in_watchlist ?? false;
+  const favorite = entry?.favorite ?? false;
+  const dismissed = Boolean(entry?.dismissed_at);
+  const override = entry?.status_override ?? '';
+  const derivedLabel = STATUS_LABELS[entry?.derived_status ?? 'none'] ?? 'Untracked';
+
+  return (
+    <section
+      aria-label="Library tracking"
+      className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-sm"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-base font-semibold text-white">Your library</h3>
+        <div className="flex items-center gap-2">
+          <StatusBadge status={entry?.status ?? 'none'} />
+          {entry && <span className="text-xs text-slate-400">{progressSummary(entry)}</span>}
+        </div>
+      </div>
+
+      {error && <ErrorAlert message={error} />}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          aria-pressed={inWatchlist}
+          disabled={pending}
+          onClick={() => onChange({ in_watchlist: !inWatchlist })}
+          className={`rounded-lg px-3 py-1.5 text-sm font-medium ring-1 ring-inset transition disabled:opacity-60 ${inWatchlist ? 'bg-sky-500/20 text-sky-200 ring-sky-400/40' : 'text-slate-200 ring-slate-700 hover:bg-slate-800'}`}
+        >
+          {inWatchlist ? 'In watchlist' : 'Add to watchlist'}
+        </button>
+        <button
+          type="button"
+          aria-pressed={favorite}
+          disabled={pending}
+          onClick={() => onChange({ favorite: !favorite })}
+          className={`rounded-lg px-3 py-1.5 text-sm font-medium ring-1 ring-inset transition disabled:opacity-60 ${favorite ? 'bg-amber-500/20 text-amber-200 ring-amber-400/40' : 'text-slate-200 ring-slate-700 hover:bg-slate-800'}`}
+        >
+          {favorite ? '★ Favorite' : '☆ Favorite'}
+        </button>
+        <button
+          type="button"
+          aria-pressed={dismissed}
+          disabled={pending}
+          onClick={() => onChange({ dismissed: !dismissed })}
+          className={`rounded-lg px-3 py-1.5 text-sm font-medium ring-1 ring-inset transition disabled:opacity-60 ${dismissed ? 'bg-rose-500/20 text-rose-200 ring-rose-400/40' : 'text-slate-200 ring-slate-700 hover:bg-slate-800'}`}
+        >
+          {dismissed ? 'Dismissed' : 'Dismiss'}
+        </button>
+        {title.type === 'movie' && (
+          <button
+            type="button"
+            disabled={pending}
+            onClick={onMarkMovie}
+            className="rounded-lg bg-emerald-500/20 px-3 py-1.5 text-sm font-medium text-emerald-200 ring-1 ring-inset ring-emerald-400/40 transition hover:bg-emerald-500/30 disabled:opacity-60"
+          >
+            {entry?.progress.movie_watched ? 'Mark watched again' : 'Mark watched'}
+          </button>
+        )}
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="text-xs text-slate-300">
+          Rating
+          <select
+            value={entry?.rating ?? ''}
+            disabled={pending}
+            onChange={(e) =>
+              onChange({ rating: e.target.value ? Number(e.target.value) : undefined })
+            }
+            className="mt-1 block w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-white"
+          >
+            <option value="">No rating</option>
+            {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs text-slate-300">
+          Status
+          <select
+            value={override}
+            disabled={pending}
+            onChange={(e) =>
+              onChange({
+                status_override: e.target.value
+                  ? (e.target.value as PutLibraryBody['status_override'])
+                  : undefined,
+              })
+            }
+            className="mt-1 block w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-white"
+          >
+            <option value="">Automatic ({derivedLabel})</option>
+            {OVERRIDE_OPTIONS.map((o) => (
+              <option key={o} value={o}>
+                {STATUS_LABELS[o]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+    </section>
+  );
+}
+
 export function TitleDetailPage({ titleId }: { titleId: string }) {
   const detailQuery = useQuery({
     queryKey: ['title-detail', titleId],
@@ -301,6 +540,63 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
       return false;
     },
   });
+
+  const profileId = useActiveProfileId();
+  const invalidate = useInvalidateTracking();
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const libraryQuery = useQuery({
+    queryKey: ['library-entry', profileId, titleId],
+    queryFn: ({ signal }) => getLibraryEntry(profileId as string, titleId, signal),
+    enabled: Boolean(profileId),
+    retry: false,
+  });
+  const entry = libraryQuery.data ?? null;
+
+  const trackMutation = useMutation({
+    mutationFn: (action: () => Promise<unknown>) => action(),
+    onSuccess: () => {
+      setActionError(null);
+      return invalidate();
+    },
+    onError: (err) => setActionError(errorMessage(err, 'Update failed.')),
+  });
+
+  const trackingPending = !libraryQuery.isSuccess || libraryQuery.isFetching || trackMutation.isPending;
+  const libraryError = libraryQuery.isError
+    ? errorMessage(libraryQuery.error, 'Failed to load library tracking.')
+    : null;
+
+  function changeEntry(patch: Partial<PutLibraryBody>) {
+    if (!profileId || trackingPending) {
+      return;
+    }
+    const body: PutLibraryBody = { ...entryToBody(entry), ...patch };
+    trackMutation.mutate(() => putLibraryEntry(profileId, titleId, body));
+  }
+
+  function markEpisode(episodeId: string) {
+    if (!profileId) {
+      return;
+    }
+    trackMutation.mutate(() =>
+      createHistoryEvent(profileId, { title_id: titleId, episode_id: episodeId }),
+    );
+  }
+
+  function markMovie() {
+    if (!profileId) {
+      return;
+    }
+    trackMutation.mutate(() => createHistoryEvent(profileId, { title_id: titleId }));
+  }
+
+  function markBatch(body: Omit<BatchHistoryBody, 'title_id'>) {
+    if (!profileId) {
+      return;
+    }
+    trackMutation.mutate(() => batchHistory(profileId, { ...body, title_id: titleId }));
+  }
 
   if (detailQuery.isPending) {
     return (
@@ -337,6 +633,8 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
   const seasons = title.seasons ?? [];
   const availability = title.availability ?? [];
   const statusLabel = formatSeriesStatus(title.series_status);
+  const watchedIds = new Set(entry?.watched_episode_ids ?? []);
+  const episodesHydrated = Boolean(title.episodes_fetched_at);
 
   return (
     <div className="space-y-6">
@@ -458,6 +756,17 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
         </div>
       </section>
 
+      {profileId && (
+        <TrackingPanel
+          title={title}
+          entry={entry}
+          pending={trackingPending}
+          error={actionError ?? libraryError}
+          onChange={changeEntry}
+          onMarkMovie={markMovie}
+        />
+      )}
+
       <AvailabilitySection
         offers={availability}
         region={title.region}
@@ -473,10 +782,22 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
                 ? ` (${title.season_count} season${title.season_count === 1 ? '' : 's'})`
                 : ''}
             </h3>
-            <HydrationBadge
-              status={title.hydration_status}
-              episodesFetchedAt={title.episodes_fetched_at}
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              {profileId && (
+                <button
+                  type="button"
+                  disabled={trackingPending || !episodesHydrated}
+                  onClick={() => markBatch({ scope: 'all_released' })}
+                  className="rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-medium text-emerald-200 ring-1 ring-inset ring-emerald-400/40 transition hover:bg-emerald-500/30 disabled:opacity-50"
+                >
+                  Mark all released watched
+                </button>
+              )}
+              <HydrationBadge
+                status={title.hydration_status}
+                episodesFetchedAt={title.episodes_fetched_at}
+              />
+            </div>
           </div>
 
           {seasons.length === 0 ? (
@@ -486,7 +807,17 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
                 : 'No episodes cached yet.'}
             </p>
           ) : (
-            <SeasonAccordion seasons={seasons} />
+            <SeasonAccordion
+              key={`${profileId}/${titleId}`}
+              seasons={seasons}
+              watchedIds={watchedIds}
+              canMark={Boolean(profileId)}
+              hydrated={episodesHydrated}
+              pending={trackingPending}
+              onMarkEpisode={markEpisode}
+              onMarkSelected={(ids) => markBatch({ scope: 'selected', episode_ids: ids })}
+              onMarkSeason={(n) => markBatch({ scope: 'season', season_number: n })}
+            />
           )}
         </section>
       )}

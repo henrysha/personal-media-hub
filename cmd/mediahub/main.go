@@ -126,6 +126,7 @@ func runServe(
 		TMDBAPIKey:            cfg.TMDBAPIKey,
 		PosterCacheDir:        cfg.PosterCacheDir,
 		DefaultRegion:         cfg.DefaultRegion,
+		DefaultTimezone:       cfg.DefaultTimezone,
 		DefaultLanguage:       cfg.DefaultLanguage,
 	})
 	defer srv.Close()

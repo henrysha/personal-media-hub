@@ -50,6 +50,9 @@ type ServerOptions struct {
 	DefaultRegion    string
 	DefaultLanguage  string
 	Now              func() time.Time
+	// DefaultTimezone is the IANA zone used to project watched_date and decide
+	// whether an episode is released (settings.timezone overrides it).
+	DefaultTimezone string
 }
 
 // Server holds the HTTP router, Huma OpenAPI 3.1 contract, auth, and catalog services.
@@ -69,6 +72,8 @@ type Server struct {
 	hydrator              *tmdb.SeasonHydrator
 	ownsHydrator          bool
 	catalog               *tmdb.CatalogService
+	now                   func() time.Time
+	defaultTimezone       string
 }
 
 // HealthOutput is the response envelope for GET /api/health.
@@ -184,6 +189,8 @@ func NewServer(opts ServerOptions) *Server {
 		hydrator:              hydrator,
 		ownsHydrator:          ownsHydrator,
 		catalog:               catalogSvc,
+		now:                   opts.Now,
+		defaultTimezone:       opts.DefaultTimezone,
 	}
 
 	devOrigins := opts.ExtraDevOrigins
@@ -269,5 +276,7 @@ func (s *Server) registerRoutes() {
 	s.registerAuthRoutes()
 	s.registerProfileRoutes()
 	s.registerCatalogRoutes()
+	s.registerLibraryRoutes()
+	s.registerHistoryRoutes()
 	s.registerPosterRoutes()
 }

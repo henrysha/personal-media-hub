@@ -10,6 +10,26 @@ import (
 	"database/sql"
 )
 
+const countHistory = `-- name: CountHistory :one
+SELECT COUNT(*)
+FROM watch_events we
+WHERE we.profile_id = ?
+  AND (CAST(?2 AS INTEGER) = 1
+       OR (we.voided_at IS NULL AND we.superseded_by_id IS NULL))
+`
+
+type CountHistoryParams struct {
+	ProfileID       sql.NullString `json:"profile_id"`
+	IncludeInactive int64          `json:"include_inactive"`
+}
+
+func (q *Queries) CountHistory(ctx context.Context, arg CountHistoryParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countHistory, arg.ProfileID, arg.IncludeInactive)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createWatchEvent = `-- name: CreateWatchEvent :one
 INSERT INTO watch_events (
     id,
@@ -100,6 +120,127 @@ func (q *Queries) DeleteLibraryEntry(ctx context.Context, arg DeleteLibraryEntry
 	return err
 }
 
+const ensureLibraryEntry = `-- name: EnsureLibraryEntry :exec
+INSERT INTO library_entries (profile_id, title_id, watchlist, favorite, notes, created_at, updated_at)
+VALUES (?, ?, 0, 0, '', ?, ?)
+ON CONFLICT(profile_id, title_id) DO NOTHING
+`
+
+type EnsureLibraryEntryParams struct {
+	ProfileID string `json:"profile_id"`
+	TitleID   string `json:"title_id"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+func (q *Queries) EnsureLibraryEntry(ctx context.Context, arg EnsureLibraryEntryParams) error {
+	_, err := q.db.ExecContext(ctx, ensureLibraryEntry,
+		arg.ProfileID,
+		arg.TitleID,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const getEpisode = `-- name: GetEpisode :one
+SELECT id, title_id, tmdb_episode_id, season_number, episode_number, name, air_date, runtime_seconds
+FROM episodes
+WHERE id = ?
+`
+
+func (q *Queries) GetEpisode(ctx context.Context, id string) (Episode, error) {
+	row := q.db.QueryRowContext(ctx, getEpisode, id)
+	var i Episode
+	err := row.Scan(
+		&i.ID,
+		&i.TitleID,
+		&i.TmdbEpisodeID,
+		&i.SeasonNumber,
+		&i.EpisodeNumber,
+		&i.Name,
+		&i.AirDate,
+		&i.RuntimeSeconds,
+	)
+	return i, err
+}
+
+const getHistoryRow = `-- name: GetHistoryRow :one
+SELECT
+    we.id,
+    we.profile_id,
+    we.title_id,
+    we.episode_id,
+    we.provider_id,
+    we.source,
+    we.watched_date,
+    we.watched_at,
+    we.progress_seconds,
+    we.completion_state,
+    we.superseded_by_id,
+    we.voided_at,
+    we.created_at,
+    mt.title AS title_name,
+    mt.type AS title_type,
+    mt.poster_local_path,
+    ep.season_number AS season_number,
+    ep.episode_number AS episode_number,
+    ep.name AS episode_name
+FROM watch_events we
+JOIN media_titles mt ON mt.id = we.title_id
+LEFT JOIN episodes ep ON ep.id = we.episode_id
+WHERE we.id = ?
+`
+
+type GetHistoryRowRow struct {
+	ID              string         `json:"id"`
+	ProfileID       sql.NullString `json:"profile_id"`
+	TitleID         string         `json:"title_id"`
+	EpisodeID       sql.NullString `json:"episode_id"`
+	ProviderID      sql.NullString `json:"provider_id"`
+	Source          string         `json:"source"`
+	WatchedDate     string         `json:"watched_date"`
+	WatchedAt       sql.NullString `json:"watched_at"`
+	ProgressSeconds sql.NullInt64  `json:"progress_seconds"`
+	CompletionState string         `json:"completion_state"`
+	SupersededByID  sql.NullString `json:"superseded_by_id"`
+	VoidedAt        sql.NullString `json:"voided_at"`
+	CreatedAt       string         `json:"created_at"`
+	TitleName       string         `json:"title_name"`
+	TitleType       string         `json:"title_type"`
+	PosterLocalPath sql.NullString `json:"poster_local_path"`
+	SeasonNumber    sql.NullInt64  `json:"season_number"`
+	EpisodeNumber   sql.NullInt64  `json:"episode_number"`
+	EpisodeName     sql.NullString `json:"episode_name"`
+}
+
+func (q *Queries) GetHistoryRow(ctx context.Context, id string) (GetHistoryRowRow, error) {
+	row := q.db.QueryRowContext(ctx, getHistoryRow, id)
+	var i GetHistoryRowRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProfileID,
+		&i.TitleID,
+		&i.EpisodeID,
+		&i.ProviderID,
+		&i.Source,
+		&i.WatchedDate,
+		&i.WatchedAt,
+		&i.ProgressSeconds,
+		&i.CompletionState,
+		&i.SupersededByID,
+		&i.VoidedAt,
+		&i.CreatedAt,
+		&i.TitleName,
+		&i.TitleType,
+		&i.PosterLocalPath,
+		&i.SeasonNumber,
+		&i.EpisodeNumber,
+		&i.EpisodeName,
+	)
+	return i, err
+}
+
 const getLibraryEntry = `-- name: GetLibraryEntry :one
 SELECT profile_id, title_id, watchlist, favorite, status_override, rating, notes, dismissed_at, created_at, updated_at
 FROM library_entries
@@ -125,6 +266,77 @@ func (q *Queries) GetLibraryEntry(ctx context.Context, arg GetLibraryEntryParams
 		&i.DismissedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getLibraryRow = `-- name: GetLibraryRow :one
+SELECT
+    le.profile_id,
+    le.title_id,
+    le.watchlist,
+    le.favorite,
+    le.status_override,
+    le.rating,
+    le.notes,
+    le.dismissed_at,
+    le.created_at,
+    le.updated_at,
+    mt.type AS title_type,
+    mt.title AS title_name,
+    mt.release_year,
+    mt.series_status,
+    mt.poster_local_path,
+    mt.episodes_fetched_at
+FROM library_entries le
+JOIN media_titles mt ON mt.id = le.title_id
+WHERE le.profile_id = ? AND le.title_id = ?
+`
+
+type GetLibraryRowParams struct {
+	ProfileID string `json:"profile_id"`
+	TitleID   string `json:"title_id"`
+}
+
+type GetLibraryRowRow struct {
+	ProfileID         string         `json:"profile_id"`
+	TitleID           string         `json:"title_id"`
+	Watchlist         int64          `json:"watchlist"`
+	Favorite          int64          `json:"favorite"`
+	StatusOverride    sql.NullString `json:"status_override"`
+	Rating            sql.NullInt64  `json:"rating"`
+	Notes             string         `json:"notes"`
+	DismissedAt       sql.NullString `json:"dismissed_at"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+	TitleType         string         `json:"title_type"`
+	TitleName         string         `json:"title_name"`
+	ReleaseYear       sql.NullInt64  `json:"release_year"`
+	SeriesStatus      sql.NullString `json:"series_status"`
+	PosterLocalPath   sql.NullString `json:"poster_local_path"`
+	EpisodesFetchedAt sql.NullString `json:"episodes_fetched_at"`
+}
+
+func (q *Queries) GetLibraryRow(ctx context.Context, arg GetLibraryRowParams) (GetLibraryRowRow, error) {
+	row := q.db.QueryRowContext(ctx, getLibraryRow, arg.ProfileID, arg.TitleID)
+	var i GetLibraryRowRow
+	err := row.Scan(
+		&i.ProfileID,
+		&i.TitleID,
+		&i.Watchlist,
+		&i.Favorite,
+		&i.StatusOverride,
+		&i.Rating,
+		&i.Notes,
+		&i.DismissedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TitleType,
+		&i.TitleName,
+		&i.ReleaseYear,
+		&i.SeriesStatus,
+		&i.PosterLocalPath,
+		&i.EpisodesFetchedAt,
 	)
 	return i, err
 }
@@ -204,6 +416,214 @@ func (q *Queries) ListActiveWatchEventsByProfile(ctx context.Context, profileID 
 	return items, nil
 }
 
+const listActiveWatchEventsByProfileTitle = `-- name: ListActiveWatchEventsByProfileTitle :many
+SELECT id, profile_id, title_id, episode_id, provider_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at
+FROM watch_events
+WHERE profile_id = ?
+  AND title_id = ?
+  AND voided_at IS NULL
+  AND superseded_by_id IS NULL
+ORDER BY watched_date DESC, created_at DESC
+`
+
+type ListActiveWatchEventsByProfileTitleParams struct {
+	ProfileID sql.NullString `json:"profile_id"`
+	TitleID   string         `json:"title_id"`
+}
+
+func (q *Queries) ListActiveWatchEventsByProfileTitle(ctx context.Context, arg ListActiveWatchEventsByProfileTitleParams) ([]WatchEvent, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveWatchEventsByProfileTitle, arg.ProfileID, arg.TitleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []WatchEvent{}
+	for rows.Next() {
+		var i WatchEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.TitleID,
+			&i.EpisodeID,
+			&i.ProviderID,
+			&i.Source,
+			&i.ExternalEventKey,
+			&i.WatchedDate,
+			&i.WatchedAt,
+			&i.ProgressSeconds,
+			&i.CompletionState,
+			&i.SupersededByID,
+			&i.VoidedAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEpisodesForProfileLibrary = `-- name: ListEpisodesForProfileLibrary :many
+SELECT e.id, e.title_id, e.season_number, e.episode_number, e.name, e.air_date
+FROM episodes e
+JOIN library_entries le ON le.title_id = e.title_id
+WHERE le.profile_id = ?
+ORDER BY e.title_id ASC, e.season_number ASC, e.episode_number ASC
+`
+
+type ListEpisodesForProfileLibraryRow struct {
+	ID            string         `json:"id"`
+	TitleID       string         `json:"title_id"`
+	SeasonNumber  int64          `json:"season_number"`
+	EpisodeNumber int64          `json:"episode_number"`
+	Name          string         `json:"name"`
+	AirDate       sql.NullString `json:"air_date"`
+}
+
+func (q *Queries) ListEpisodesForProfileLibrary(ctx context.Context, profileID string) ([]ListEpisodesForProfileLibraryRow, error) {
+	rows, err := q.db.QueryContext(ctx, listEpisodesForProfileLibrary, profileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListEpisodesForProfileLibraryRow{}
+	for rows.Next() {
+		var i ListEpisodesForProfileLibraryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TitleID,
+			&i.SeasonNumber,
+			&i.EpisodeNumber,
+			&i.Name,
+			&i.AirDate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHistoryPage = `-- name: ListHistoryPage :many
+SELECT
+    we.id,
+    we.profile_id,
+    we.title_id,
+    we.episode_id,
+    we.provider_id,
+    we.source,
+    we.watched_date,
+    we.watched_at,
+    we.progress_seconds,
+    we.completion_state,
+    we.superseded_by_id,
+    we.voided_at,
+    we.created_at,
+    mt.title AS title_name,
+    mt.type AS title_type,
+    mt.poster_local_path,
+    ep.season_number AS season_number,
+    ep.episode_number AS episode_number,
+    ep.name AS episode_name
+FROM watch_events we
+JOIN media_titles mt ON mt.id = we.title_id
+LEFT JOIN episodes ep ON ep.id = we.episode_id
+WHERE we.profile_id = ?1
+  AND (CAST(?2 AS INTEGER) = 1
+       OR (we.voided_at IS NULL AND we.superseded_by_id IS NULL))
+ORDER BY we.watched_date DESC, RTRIM(we.watched_at, 'Z') DESC, we.created_at DESC, we.id DESC
+LIMIT ?4 OFFSET ?3
+`
+
+type ListHistoryPageParams struct {
+	ProfileID       sql.NullString `json:"profile_id"`
+	IncludeInactive int64          `json:"include_inactive"`
+	PageOffset      int64          `json:"page_offset"`
+	PageLimit       int64          `json:"page_limit"`
+}
+
+type ListHistoryPageRow struct {
+	ID              string         `json:"id"`
+	ProfileID       sql.NullString `json:"profile_id"`
+	TitleID         string         `json:"title_id"`
+	EpisodeID       sql.NullString `json:"episode_id"`
+	ProviderID      sql.NullString `json:"provider_id"`
+	Source          string         `json:"source"`
+	WatchedDate     string         `json:"watched_date"`
+	WatchedAt       sql.NullString `json:"watched_at"`
+	ProgressSeconds sql.NullInt64  `json:"progress_seconds"`
+	CompletionState string         `json:"completion_state"`
+	SupersededByID  sql.NullString `json:"superseded_by_id"`
+	VoidedAt        sql.NullString `json:"voided_at"`
+	CreatedAt       string         `json:"created_at"`
+	TitleName       string         `json:"title_name"`
+	TitleType       string         `json:"title_type"`
+	PosterLocalPath sql.NullString `json:"poster_local_path"`
+	SeasonNumber    sql.NullInt64  `json:"season_number"`
+	EpisodeNumber   sql.NullInt64  `json:"episode_number"`
+	EpisodeName     sql.NullString `json:"episode_name"`
+}
+
+func (q *Queries) ListHistoryPage(ctx context.Context, arg ListHistoryPageParams) ([]ListHistoryPageRow, error) {
+	rows, err := q.db.QueryContext(ctx, listHistoryPage,
+		arg.ProfileID,
+		arg.IncludeInactive,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListHistoryPageRow{}
+	for rows.Next() {
+		var i ListHistoryPageRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.TitleID,
+			&i.EpisodeID,
+			&i.ProviderID,
+			&i.Source,
+			&i.WatchedDate,
+			&i.WatchedAt,
+			&i.ProgressSeconds,
+			&i.CompletionState,
+			&i.SupersededByID,
+			&i.VoidedAt,
+			&i.CreatedAt,
+			&i.TitleName,
+			&i.TitleType,
+			&i.PosterLocalPath,
+			&i.SeasonNumber,
+			&i.EpisodeNumber,
+			&i.EpisodeName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLibraryEntriesByProfile = `-- name: ListLibraryEntriesByProfile :many
 SELECT profile_id, title_id, watchlist, favorite, status_override, rating, notes, dismissed_at, created_at, updated_at
 FROM library_entries
@@ -245,6 +665,89 @@ func (q *Queries) ListLibraryEntriesByProfile(ctx context.Context, profileID str
 	return items, nil
 }
 
+const listLibraryRowsByProfile = `-- name: ListLibraryRowsByProfile :many
+SELECT
+    le.profile_id,
+    le.title_id,
+    le.watchlist,
+    le.favorite,
+    le.status_override,
+    le.rating,
+    le.notes,
+    le.dismissed_at,
+    le.created_at,
+    le.updated_at,
+    mt.type AS title_type,
+    mt.title AS title_name,
+    mt.release_year,
+    mt.series_status,
+    mt.poster_local_path,
+    mt.episodes_fetched_at
+FROM library_entries le
+JOIN media_titles mt ON mt.id = le.title_id
+WHERE le.profile_id = ?
+ORDER BY le.updated_at DESC, le.title_id ASC
+`
+
+type ListLibraryRowsByProfileRow struct {
+	ProfileID         string         `json:"profile_id"`
+	TitleID           string         `json:"title_id"`
+	Watchlist         int64          `json:"watchlist"`
+	Favorite          int64          `json:"favorite"`
+	StatusOverride    sql.NullString `json:"status_override"`
+	Rating            sql.NullInt64  `json:"rating"`
+	Notes             string         `json:"notes"`
+	DismissedAt       sql.NullString `json:"dismissed_at"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+	TitleType         string         `json:"title_type"`
+	TitleName         string         `json:"title_name"`
+	ReleaseYear       sql.NullInt64  `json:"release_year"`
+	SeriesStatus      sql.NullString `json:"series_status"`
+	PosterLocalPath   sql.NullString `json:"poster_local_path"`
+	EpisodesFetchedAt sql.NullString `json:"episodes_fetched_at"`
+}
+
+func (q *Queries) ListLibraryRowsByProfile(ctx context.Context, profileID string) ([]ListLibraryRowsByProfileRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLibraryRowsByProfile, profileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLibraryRowsByProfileRow{}
+	for rows.Next() {
+		var i ListLibraryRowsByProfileRow
+		if err := rows.Scan(
+			&i.ProfileID,
+			&i.TitleID,
+			&i.Watchlist,
+			&i.Favorite,
+			&i.StatusOverride,
+			&i.Rating,
+			&i.Notes,
+			&i.DismissedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TitleType,
+			&i.TitleName,
+			&i.ReleaseYear,
+			&i.SeriesStatus,
+			&i.PosterLocalPath,
+			&i.EpisodesFetchedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const supersedeWatchEvent = `-- name: SupersedeWatchEvent :exec
 UPDATE watch_events
 SET superseded_by_id = ?
@@ -258,6 +761,23 @@ type SupersedeWatchEventParams struct {
 
 func (q *Queries) SupersedeWatchEvent(ctx context.Context, arg SupersedeWatchEventParams) error {
 	_, err := q.db.ExecContext(ctx, supersedeWatchEvent, arg.SupersededByID, arg.ID)
+	return err
+}
+
+const touchLibraryEntry = `-- name: TouchLibraryEntry :exec
+UPDATE library_entries
+SET updated_at = ?
+WHERE profile_id = ? AND title_id = ?
+`
+
+type TouchLibraryEntryParams struct {
+	UpdatedAt string `json:"updated_at"`
+	ProfileID string `json:"profile_id"`
+	TitleID   string `json:"title_id"`
+}
+
+func (q *Queries) TouchLibraryEntry(ctx context.Context, arg TouchLibraryEntryParams) error {
+	_, err := q.db.ExecContext(ctx, touchLibraryEntry, arg.UpdatedAt, arg.ProfileID, arg.TitleID)
 	return err
 }
 
