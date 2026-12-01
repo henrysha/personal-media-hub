@@ -18,7 +18,7 @@ export function useActiveProfileId(): string | null {
 /** Invalidates every query that depends on library/watch-history state. */
 export function invalidateTracking(queryClient: QueryClient): Promise<void[]> {
   return Promise.all(
-    ['library', 'library-entry', 'home', 'history'].map((key) =>
+    ['library', 'library-entry', 'home', 'history', 'recommendations'].map((key) =>
       queryClient.invalidateQueries({ queryKey: [key] }),
     ),
   );

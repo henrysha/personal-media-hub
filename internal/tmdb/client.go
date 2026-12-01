@@ -307,27 +307,55 @@ type ExternalIDs struct {
 	TVDBID int64  `json:"tvdb_id,omitempty"`
 }
 
+// CollectionRef represents a TMDB movie franchise/collection reference.
+type CollectionRef struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// Keyword represents a TMDB keyword entry.
+type Keyword struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// KeywordsBlock handles TMDB's movie ("keywords") vs TV ("results") keyword field names.
+type KeywordsBlock struct {
+	Keywords []Keyword `json:"keywords,omitempty"`
+	Results  []Keyword `json:"results,omitempty"`
+}
+
+// All returns the combined keywords slice.
+func (b KeywordsBlock) All() []Keyword {
+	if len(b.Keywords) > 0 {
+		return b.Keywords
+	}
+	return b.Results
+}
+
 // MovieDetails represents /3/movie/{id} with optional appended sub-resources.
 type MovieDetails struct {
-	ID                int64                  `json:"id"`
-	Title             string                 `json:"title"`
-	OriginalTitle     string                 `json:"original_title"`
-	OriginalLanguage  string                 `json:"original_language"`
-	Overview          string                 `json:"overview"`
-	Tagline           string                 `json:"tagline"`
-	ReleaseDate       string                 `json:"release_date"`
-	Runtime           int                    `json:"runtime"`
-	Status            string                 `json:"status"`
-	PosterPath        string                 `json:"poster_path"`
-	BackdropPath      string                 `json:"backdrop_path"`
-	VoteAverage       float64                `json:"vote_average"`
-	VoteCount         int64                  `json:"vote_count"`
-	Popularity        float64                `json:"popularity"`
-	IMDBID            string                 `json:"imdb_id"`
-	Genres            []Genre                `json:"genres"`
-	AlternativeTitles AlternativeTitlesBlock `json:"alternative_titles"`
-	WatchProviders    WatchProvidersResponse `json:"watch/providers"`
-	ExternalIDs       ExternalIDs            `json:"external_ids"`
+	ID                  int64                  `json:"id"`
+	Title               string                 `json:"title"`
+	OriginalTitle       string                 `json:"original_title"`
+	OriginalLanguage    string                 `json:"original_language"`
+	Overview            string                 `json:"overview"`
+	Tagline             string                 `json:"tagline"`
+	ReleaseDate         string                 `json:"release_date"`
+	Runtime             int                    `json:"runtime"`
+	Status              string                 `json:"status"`
+	PosterPath          string                 `json:"poster_path"`
+	BackdropPath        string                 `json:"backdrop_path"`
+	VoteAverage         float64                `json:"vote_average"`
+	VoteCount           int64                  `json:"vote_count"`
+	Popularity          float64                `json:"popularity"`
+	IMDBID              string                 `json:"imdb_id"`
+	BelongsToCollection *CollectionRef         `json:"belongs_to_collection,omitempty"`
+	Genres              []Genre                `json:"genres"`
+	Keywords            KeywordsBlock          `json:"keywords,omitempty"`
+	AlternativeTitles   AlternativeTitlesBlock `json:"alternative_titles"`
+	WatchProviders      WatchProvidersResponse `json:"watch/providers"`
+	ExternalIDs         ExternalIDs            `json:"external_ids"`
 }
 
 // TVSeasonSummary represents a season summary embedded in /3/tv/{id}.
@@ -360,10 +388,83 @@ type TVDetails struct {
 	VoteCount         int64                  `json:"vote_count"`
 	Popularity        float64                `json:"popularity"`
 	Genres            []Genre                `json:"genres"`
+	Keywords          KeywordsBlock          `json:"keywords,omitempty"`
 	Seasons           []TVSeasonSummary      `json:"seasons"`
 	AlternativeTitles AlternativeTitlesBlock `json:"alternative_titles"`
 	WatchProviders    WatchProvidersResponse `json:"watch/providers"`
 	ExternalIDs       ExternalIDs            `json:"external_ids"`
+}
+
+// DiscoverParams configures TMDB /3/discover/movie and /3/discover/tv queries.
+type DiscoverParams struct {
+	WatchRegion                string
+	WithWatchProviders         []int64
+	WithWatchMonetizationTypes []string
+	Language                   string
+	WithOriginalLanguage       string
+	WithGenres                 []int64
+	RuntimeLTE                 int
+	YearMin                    int
+	YearMax                    int
+	WithStatus                 string
+	SortBy                     string
+	Page                       int
+}
+
+// DiscoverResult represents a single item from /3/discover/movie or /3/discover/tv.
+type DiscoverResult struct {
+	ID               int64   `json:"id"`
+	MediaType        string  `json:"media_type,omitempty"`
+	Title            string  `json:"title,omitempty"`
+	OriginalTitle    string  `json:"original_title,omitempty"`
+	Name             string  `json:"name,omitempty"`
+	OriginalName     string  `json:"original_name,omitempty"`
+	OriginalLanguage string  `json:"original_language,omitempty"`
+	Overview         string  `json:"overview,omitempty"`
+	PosterPath       string  `json:"poster_path,omitempty"`
+	BackdropPath     string  `json:"backdrop_path,omitempty"`
+	ReleaseDate      string  `json:"release_date,omitempty"`
+	FirstAirDate     string  `json:"first_air_date,omitempty"`
+	VoteAverage      float64 `json:"vote_average,omitempty"`
+	VoteCount        int64   `json:"vote_count,omitempty"`
+	Popularity       float64 `json:"popularity,omitempty"`
+	GenreIDs         []int64 `json:"genre_ids,omitempty"`
+}
+
+// DisplayTitle returns the localized title (movie) or name (TV).
+func (r DiscoverResult) DisplayTitle() string {
+	if r.MediaType == "tv" {
+		if r.Name != "" {
+			return r.Name
+		}
+		return r.Title
+	}
+	if r.Title != "" {
+		return r.Title
+	}
+	return r.Name
+}
+
+// DisplayOriginalTitle returns the original title (movie) or original name (TV).
+func (r DiscoverResult) DisplayOriginalTitle() string {
+	if r.MediaType == "tv" {
+		if r.OriginalName != "" {
+			return r.OriginalName
+		}
+		return r.OriginalTitle
+	}
+	if r.OriginalTitle != "" {
+		return r.OriginalTitle
+	}
+	return r.OriginalName
+}
+
+// DiscoverResponse wraps a page of TMDB /3/discover/{movie|tv} results.
+type DiscoverResponse struct {
+	Page         int              `json:"page"`
+	Results      []DiscoverResult `json:"results"`
+	TotalPages   int              `json:"total_pages"`
+	TotalResults int              `json:"total_results"`
 }
 
 // TVEpisode represents an episode returned by /3/tv/{id}/season/{season_number}.
@@ -467,6 +568,100 @@ func (c *Client) GetAlternativeTitles(ctx context.Context, mediaType string, tmd
 		return nil, err
 	}
 	return out.All(), nil
+}
+
+// DiscoverMovies calls /3/discover/movie with regional watch-provider and catalog filters.
+func (c *Client) DiscoverMovies(ctx context.Context, params DiscoverParams) (*DiscoverResponse, error) {
+	q := buildDiscoverQuery("movie", params)
+	var out DiscoverResponse
+	if err := c.getJSON(ctx, "/3/discover/movie", q, &out); err != nil {
+		return nil, err
+	}
+	for i := range out.Results {
+		out.Results[i].MediaType = "movie"
+	}
+	return &out, nil
+}
+
+// DiscoverTV calls /3/discover/tv with regional watch-provider and catalog filters.
+func (c *Client) DiscoverTV(ctx context.Context, params DiscoverParams) (*DiscoverResponse, error) {
+	q := buildDiscoverQuery("tv", params)
+	var out DiscoverResponse
+	if err := c.getJSON(ctx, "/3/discover/tv", q, &out); err != nil {
+		return nil, err
+	}
+	for i := range out.Results {
+		out.Results[i].MediaType = "tv"
+	}
+	return &out, nil
+}
+
+func buildDiscoverQuery(mediaType string, params DiscoverParams) url.Values {
+	q := url.Values{}
+	q.Set("include_adult", "false")
+	if params.Language != "" {
+		q.Set("language", params.Language)
+	}
+	if params.WatchRegion != "" {
+		q.Set("watch_region", strings.ToUpper(strings.TrimSpace(params.WatchRegion)))
+	}
+	if len(params.WithWatchProviders) > 0 {
+		parts := make([]string, 0, len(params.WithWatchProviders))
+		for _, id := range params.WithWatchProviders {
+			if id > 0 {
+				parts = append(parts, strconv.FormatInt(id, 10))
+			}
+		}
+		if len(parts) > 0 {
+			q.Set("with_watch_providers", strings.Join(parts, "|"))
+		}
+	}
+	if len(params.WithWatchMonetizationTypes) > 0 {
+		q.Set("with_watch_monetization_types", strings.Join(params.WithWatchMonetizationTypes, "|"))
+	}
+	if params.WithOriginalLanguage != "" {
+		q.Set("with_original_language", strings.ToLower(strings.TrimSpace(params.WithOriginalLanguage)))
+	}
+	if len(params.WithGenres) > 0 {
+		parts := make([]string, 0, len(params.WithGenres))
+		for _, id := range params.WithGenres {
+			if id > 0 {
+				parts = append(parts, strconv.FormatInt(id, 10))
+			}
+		}
+		if len(parts) > 0 {
+			q.Set("with_genres", strings.Join(parts, ","))
+		}
+	}
+	if params.RuntimeLTE > 0 {
+		q.Set("with_runtime.lte", strconv.Itoa(params.RuntimeLTE))
+	}
+	if params.YearMin > 0 {
+		if mediaType == "tv" {
+			q.Set("first_air_date.gte", fmt.Sprintf("%04d-01-01", params.YearMin))
+		} else {
+			q.Set("primary_release_date.gte", fmt.Sprintf("%04d-01-01", params.YearMin))
+		}
+	}
+	if params.YearMax > 0 {
+		if mediaType == "tv" {
+			q.Set("first_air_date.lte", fmt.Sprintf("%04d-12-31", params.YearMax))
+		} else {
+			q.Set("primary_release_date.lte", fmt.Sprintf("%04d-12-31", params.YearMax))
+		}
+	}
+	if mediaType == "tv" && strings.TrimSpace(params.WithStatus) != "" {
+		q.Set("with_status", strings.TrimSpace(params.WithStatus))
+	}
+	sortBy := strings.TrimSpace(params.SortBy)
+	if sortBy == "" {
+		sortBy = "popularity.desc"
+	}
+	q.Set("sort_by", sortBy)
+	if params.Page > 0 {
+		q.Set("page", strconv.Itoa(params.Page))
+	}
+	return q
 }
 
 // GetWatchProviders fetches /3/{movie|tv}/{id}/watch/providers.

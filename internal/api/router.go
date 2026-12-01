@@ -278,8 +278,10 @@ func (s *Server) registerRoutes() {
 	s.registerAuthRoutes()
 	s.registerProfileRoutes()
 	s.registerCatalogRoutes()
+	s.registerDiscoverRoutes()
 	s.registerLibraryRoutes()
 	s.registerHistoryRoutes()
+	s.registerRecommendationRoutes()
 	s.registerSubscriptionRoutes()
 	s.registerPosterRoutes()
 }

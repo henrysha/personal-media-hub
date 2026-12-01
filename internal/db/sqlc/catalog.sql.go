@@ -10,6 +10,41 @@ import (
 	"database/sql"
 )
 
+const countRegularEpisodesByTitle = `-- name: CountRegularEpisodesByTitle :many
+SELECT title_id, COUNT(*) AS regular_episode_count
+FROM episodes
+WHERE season_number > 0
+GROUP BY title_id
+`
+
+type CountRegularEpisodesByTitleRow struct {
+	TitleID             string `json:"title_id"`
+	RegularEpisodeCount int64  `json:"regular_episode_count"`
+}
+
+func (q *Queries) CountRegularEpisodesByTitle(ctx context.Context) ([]CountRegularEpisodesByTitleRow, error) {
+	rows, err := q.db.QueryContext(ctx, countRegularEpisodesByTitle)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountRegularEpisodesByTitleRow{}
+	for rows.Next() {
+		var i CountRegularEpisodesByTitleRow
+		if err := rows.Scan(&i.TitleID, &i.RegularEpisodeCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteAvailabilityByTitleRegion = `-- name: DeleteAvailabilityByTitleRegion :exec
 DELETE FROM availability
 WHERE title_id = ? AND region = ?
@@ -170,6 +205,46 @@ func (q *Queries) ListAliasesByTitle(ctx context.Context, titleID string) ([]Med
 	return items, nil
 }
 
+const listAvailabilityByRegion = `-- name: ListAvailabilityByRegion :many
+SELECT id, title_id, provider_id, tmdb_provider_id, region, offer_type, source_link, observed_at, expires_at
+FROM availability
+WHERE region = ?
+ORDER BY title_id ASC, provider_id ASC, offer_type ASC
+`
+
+func (q *Queries) ListAvailabilityByRegion(ctx context.Context, region string) ([]Availability, error) {
+	rows, err := q.db.QueryContext(ctx, listAvailabilityByRegion, region)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Availability{}
+	for rows.Next() {
+		var i Availability
+		if err := rows.Scan(
+			&i.ID,
+			&i.TitleID,
+			&i.ProviderID,
+			&i.TmdbProviderID,
+			&i.Region,
+			&i.OfferType,
+			&i.SourceLink,
+			&i.ObservedAt,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAvailabilityByTitle = `-- name: ListAvailabilityByTitle :many
 SELECT id, title_id, provider_id, tmdb_provider_id, region, offer_type, source_link, observed_at, expires_at
 FROM availability
@@ -240,6 +315,50 @@ func (q *Queries) ListEpisodesByTitle(ctx context.Context, titleID string) ([]Ep
 			&i.Name,
 			&i.AirDate,
 			&i.RuntimeSeconds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMediaTitles = `-- name: ListMediaTitles :many
+SELECT id, type, tmdb_id, title, original_title, original_language, release_year, runtime_minutes, series_status, season_count, poster_local_path, metadata_json, fetched_at, episodes_fetched_at
+FROM media_titles
+ORDER BY fetched_at DESC, id ASC
+`
+
+func (q *Queries) ListMediaTitles(ctx context.Context) ([]MediaTitle, error) {
+	rows, err := q.db.QueryContext(ctx, listMediaTitles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MediaTitle{}
+	for rows.Next() {
+		var i MediaTitle
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.TmdbID,
+			&i.Title,
+			&i.OriginalTitle,
+			&i.OriginalLanguage,
+			&i.ReleaseYear,
+			&i.RuntimeMinutes,
+			&i.SeriesStatus,
+			&i.SeasonCount,
+			&i.PosterLocalPath,
+			&i.MetadataJson,
+			&i.FetchedAt,
+			&i.EpisodesFetchedAt,
 		); err != nil {
 			return nil, err
 		}

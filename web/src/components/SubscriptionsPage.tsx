@@ -666,6 +666,8 @@ export function SubscriptionsPage() {
     void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
     void queryClient.invalidateQueries({ queryKey: ['subscription-insights'] });
     void queryClient.invalidateQueries({ queryKey: ['home'] });
+    void queryClient.invalidateQueries({ queryKey: ['discover'] });
+    void queryClient.invalidateQueries({ queryKey: ['recommendations'] });
   };
 
   const subs = subsQuery.data?.subscriptions ?? [];

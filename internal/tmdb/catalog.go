@@ -56,6 +56,9 @@ type TitleMetadata struct {
 	Overview                string                            `json:"overview,omitempty"`
 	Tagline                 string                            `json:"tagline,omitempty"`
 	Genres                  []string                          `json:"genres,omitempty"`
+	Keywords                []string                          `json:"keywords,omitempty"`
+	CollectionID            *int64                            `json:"collection_id,omitempty"`
+	CollectionName          string                            `json:"collection_name,omitempty"`
 	VoteAverage             float64                           `json:"vote_average,omitempty"`
 	VoteCount               int64                             `json:"vote_count,omitempty"`
 	Popularity              float64                           `json:"popularity,omitempty"`
@@ -70,6 +73,11 @@ type TitleMetadata struct {
 	MetadataRefreshedAt     string                            `json:"metadata_refreshed_at,omitempty"`
 	AvailabilityRefreshedAt map[string]string                 `json:"availability_refreshed_at,omitempty"`
 	Localizations           map[string]LocalizedTitleMetadata `json:"localizations,omitempty"`
+}
+
+// ParseTitleMetadata decodes media_titles.metadata_json safely.
+func ParseTitleMetadata(raw string) TitleMetadata {
+	return parseTitleMetadata(raw)
 }
 
 func parseTitleMetadata(raw string) TitleMetadata {
@@ -903,6 +911,9 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 		fetchedOverview  string
 		fetchedTagline   string
 		fetchedGenres    []string
+		fetchedKeywords  []string
+		collectionID     *int64
+		collectionName   string
 		voteAverage      float64
 		voteCount        int64
 		popularity       float64
@@ -934,6 +945,12 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 		fetchedOverview = mv.Overview
 		fetchedTagline = mv.Tagline
 		fetchedGenres = genreNames(mv.Genres)
+		fetchedKeywords = keywordNames(mv.Keywords.All())
+		if mv.BelongsToCollection != nil && mv.BelongsToCollection.ID > 0 {
+			cid := mv.BelongsToCollection.ID
+			collectionID = &cid
+			collectionName = strings.TrimSpace(mv.BelongsToCollection.Name)
+		}
 		voteAverage = mv.VoteAverage
 		voteCount = mv.VoteCount
 		popularity = mv.Popularity
@@ -965,6 +982,7 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 		fetchedOverview = tv.Overview
 		fetchedTagline = tv.Tagline
 		fetchedGenres = genreNames(tv.Genres)
+		fetchedKeywords = keywordNames(tv.Keywords.All())
 		voteAverage = tv.VoteAverage
 		voteCount = tv.VoteCount
 		popularity = tv.Popularity
@@ -1065,6 +1083,13 @@ func (s *CatalogService) fetchAndPersistFullTitle(ctx context.Context, existingI
 		}
 		if imdbID != "" {
 			meta.IMDBID = imdbID
+		}
+		if len(fetchedKeywords) > 0 {
+			meta.Keywords = fetchedKeywords
+		}
+		if collectionID != nil {
+			meta.CollectionID = collectionID
+			meta.CollectionName = collectionName
 		}
 		meta.AvailabilityRefreshedAt[region] = nowStr
 
@@ -1491,6 +1516,16 @@ func genreNames(genres []Genre) []string {
 	out := make([]string, 0, len(genres))
 	for _, g := range genres {
 		if name := strings.TrimSpace(g.Name); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func keywordNames(kws []Keyword) []string {
+	out := make([]string, 0, len(kws))
+	for _, k := range kws {
+		if name := strings.TrimSpace(k.Name); name != "" {
 			out = append(out, name)
 		}
 	}

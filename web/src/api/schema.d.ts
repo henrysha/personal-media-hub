@@ -64,6 +64,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Discover titles on entitled streaming subscriptions
+         * @description Joins active subscription entitlements with provider_tmdb_mappings (including ad tiers and excluding unentitled add-on channels) to query TMDB discover and local SQLite cached availability, keeping rent/buy offers separate and flagging stale availability.
+         */
+        get: operations["discover-catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -280,6 +300,26 @@ export interface paths {
          * @description Removes the library entry (watchlist, favorite, rating, override, notes, dismissal). Append-only watch history is preserved; a later watch event recreates a bare entry.
          */
         delete: operations["delete-library-entry"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}/recommendations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get personalized or household recommendations
+         * @description Two-stage local recommendation engine with greedy MMR diversity reranking and 5-item sliding-window genre/franchise caps. Enforces profile PIN protection on both the target profile and household member profiles.
+         */
+        get: operations["get-profile-recommendations"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -554,6 +594,52 @@ export interface components {
             started_on: string;
             /** @enum {string} */
             status?: "active" | "paused" | "canceled" | "expired";
+        };
+        DiscoverCatalogResponse: {
+            active_entitled_providers: components["schemas"]["EntitledProviderSummary"][] | null;
+            attribution: components["schemas"]["Attribution"];
+            entitled_only: boolean;
+            language: string;
+            offline: boolean;
+            region: string;
+            results: components["schemas"]["DiscoverItem"][] | null;
+            source: string;
+            stale: boolean;
+            warning?: string;
+        };
+        DiscoverItem: {
+            availability_stale: boolean;
+            availability_unverified: boolean;
+            entitled_offers: components["schemas"]["AvailabilityOffer"][] | null;
+            /** Format: int64 */
+            episode_count?: number;
+            genres: string[] | null;
+            id: string;
+            original_language: string;
+            original_title: string;
+            overview?: string;
+            poster_pending?: boolean;
+            poster_url?: string;
+            /** Format: int64 */
+            release_year?: number;
+            /** Format: int64 */
+            runtime_minutes?: number;
+            series_status?: string;
+            source: string;
+            streaming_offers: components["schemas"]["AvailabilityOffer"][] | null;
+            title: string;
+            /** Format: int64 */
+            tmdb_id?: number;
+            transactional_offers: components["schemas"]["AvailabilityOffer"][] | null;
+            /** @enum {string} */
+            type: "movie" | "tv";
+            /** Format: double */
+            vote_average?: number;
+        };
+        EntitledProviderSummary: {
+            provider_id: string;
+            provider_name: string;
+            tmdb_provider_ids: number[] | null;
         };
         EntitlementInput: {
             /**
@@ -906,6 +992,53 @@ export interface components {
              * @enum {string}
              */
             status_override?: "want_to_watch" | "watching" | "caught_up" | "completed" | "paused" | "dropped";
+        };
+        RecommendationItemDTO: {
+            availability_stale: boolean;
+            entitled_offers: components["schemas"]["AvailabilityOffer"][] | null;
+            /** Format: int64 */
+            episode_count?: number;
+            genres: string[] | null;
+            in_watchlist: boolean;
+            original_language: string;
+            original_title: string;
+            overview?: string;
+            poster_pending?: boolean;
+            poster_url?: string;
+            /** @description Deterministic human-readable recommendation reasons */
+            reasons: string[] | null;
+            /** Format: int64 */
+            release_year?: number;
+            /** Format: int64 */
+            runtime_minutes?: number;
+            series_status?: string;
+            streaming_offers: components["schemas"]["AvailabilityOffer"][] | null;
+            title: string;
+            title_id: string;
+            transactional_offers: components["schemas"]["AvailabilityOffer"][] | null;
+            /** @enum {string} */
+            type: "movie" | "tv";
+            /** Format: double */
+            vote_average?: number;
+        };
+        RecommendationsOutputBody: {
+            active_entitled_providers: components["schemas"]["EntitledProviderSummary"][] | null;
+            attribution: components["schemas"]["Attribution"];
+            entitled_only: boolean;
+            /** Format: int64 */
+            included_member_count: number;
+            items: components["schemas"]["RecommendationItemDTO"][] | null;
+            /**
+             * Format: int64
+             * @description Count of PIN-locked household member profiles excluded until unlocked
+             */
+            locked_member_count: number;
+            profile_id: string;
+            /** @enum {string} */
+            profile_kind: "individual" | "household";
+            profile_name: string;
+            region: string;
+            rewatch: boolean;
         };
         RotationOptionDTO: {
             /** Format: int64 */
@@ -1317,6 +1450,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "discover-catalog": {
+        parameters: {
+            query?: {
+                /** @description Filter to actively subscribed streaming services (defaults to true when active subscriptions exist) */
+                entitled_only?: "true" | "false" | "";
+                /** @description Optional media type filter (movie or tv) */
+                media_type?: "movie" | "tv" | "";
+                /** @description Optional original language filter (e.g. en, ko, ja) */
+                language?: string;
+                /** @description Optional genre name or TMDB genre ID */
+                genre?: string;
+                /** @description Optional maximum runtime in minutes */
+                max_runtime?: number;
+                /** @description Optional inclusive minimum release year */
+                year_min?: number;
+                /** @description Optional inclusive maximum release year */
+                year_max?: number;
+                /** @description TV only: restrict to ended or canceled series */
+                completed_only?: boolean;
+                /** @description TV only: maximum regular episode count */
+                max_episodes?: number;
+                /** @description Optional ISO 3166-1 region override (defaults to configured region) */
+                region?: string;
+                /** @description Maximum number of results to return */
+                limit?: number;
+                /** @description When true, reads only local SQLite cache without calling upstream TMDB */
+                local_only?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoverCatalogResponse"];
                 };
             };
             /** @description Error */
@@ -1867,6 +2054,63 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-profile-recommendations": {
+        parameters: {
+            query?: {
+                /** @description Restrict to actively subscribed streaming services (defaults to true when active subscriptions exist) */
+                entitled_only?: "true" | "false" | "";
+                /** @description When true, includes already-completed titles as rewatch candidates */
+                rewatch?: boolean;
+                /** @description Optional media type filter */
+                media_type?: "movie" | "tv" | "";
+                /** @description Optional original language filter */
+                language?: string;
+                /** @description Optional genre filter */
+                genre?: string;
+                /** @description Optional maximum runtime in minutes */
+                max_runtime?: number;
+                /** @description Optional inclusive minimum release year */
+                year_min?: number;
+                /** @description Optional inclusive maximum release year */
+                year_max?: number;
+                /** @description TV only: restrict to ended or canceled series */
+                completed_only?: boolean;
+                /** @description TV only: maximum regular episode count */
+                max_episodes?: number;
+                /** @description Optional ISO 3166-1 region override */
+                region?: string;
+                /** @description Maximum number of recommendations to return */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Profile UUID (individual or household; must be unlocked when PIN-protected) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecommendationsOutputBody"];
+                };
             };
             /** @description Error */
             default: {

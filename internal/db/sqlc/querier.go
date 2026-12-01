@@ -15,6 +15,7 @@ type Querier interface {
 	ClearProfileMembers(ctx context.Context, householdProfileID string) error
 	CloseSubscriptionPricePeriod(ctx context.Context, arg CloseSubscriptionPricePeriodParams) (SubscriptionPricePeriod, error)
 	CountHistory(ctx context.Context, arg CountHistoryParams) (int64, error)
+	CountRegularEpisodesByTitle(ctx context.Context) ([]CountRegularEpisodesByTitleRow, error)
 	CreateImportJob(ctx context.Context, arg CreateImportJobParams) (ImportJob, error)
 	CreateImportRecord(ctx context.Context, arg CreateImportRecordParams) (ImportRecord, error)
 	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
@@ -57,6 +58,7 @@ type Querier interface {
 	ListAllProviderTMDBMappings(ctx context.Context) ([]ProviderTmdbMapping, error)
 	ListAllSubscriptionEntitlements(ctx context.Context) ([]SubscriptionEntitlement, error)
 	ListAllSubscriptionPricePeriods(ctx context.Context) ([]SubscriptionPricePeriod, error)
+	ListAvailabilityByRegion(ctx context.Context, region string) ([]Availability, error)
 	ListAvailabilityByTitle(ctx context.Context, arg ListAvailabilityByTitleParams) ([]Availability, error)
 	ListDesiredLibraryTitles(ctx context.Context) ([]ListDesiredLibraryTitlesRow, error)
 	ListEpisodesByTitle(ctx context.Context, titleID string) ([]Episode, error)
@@ -65,6 +67,7 @@ type Querier interface {
 	ListImportRecordsByJob(ctx context.Context, importJobID string) ([]ImportRecord, error)
 	ListLibraryEntriesByProfile(ctx context.Context, profileID string) ([]LibraryEntry, error)
 	ListLibraryRowsByProfile(ctx context.Context, profileID string) ([]ListLibraryRowsByProfileRow, error)
+	ListMediaTitles(ctx context.Context) ([]MediaTitle, error)
 	ListProfileMembers(ctx context.Context, householdProfileID string) ([]Profile, error)
 	ListProfiles(ctx context.Context) ([]Profile, error)
 	ListProviderTMDBMappings(ctx context.Context, region string) ([]ProviderTmdbMapping, error)

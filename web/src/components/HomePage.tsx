@@ -1,10 +1,14 @@
+import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   createHistoryEvent,
   getHome,
+  getRecommendations,
+  putLibraryEntry,
   type LibraryItem,
   type NewlyAiredEpisode,
+  type RecommendationItem,
   type UpcomingRenewal,
 } from '../api/client';
 import { formatMoneyMinor } from './SubscriptionsPage';
@@ -75,6 +79,114 @@ function ContinueCard({
   );
 }
 
+function RecommendationCard({
+  item,
+  pending,
+  onAddWatchlist,
+  onDismiss,
+}: {
+  item: RecommendationItem;
+  pending: boolean;
+  onAddWatchlist: (titleId: string) => void;
+  onDismiss: (titleId: string) => void;
+}) {
+  const providerNames = Array.from(
+    new Set((item.entitled_offers ?? []).map((o) => o.provider_name)),
+  );
+
+  return (
+    <li
+      data-testid="recommendation-card"
+      className="flex gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4"
+    >
+      <Poster url={item.poster_url} title={item.title} />
+      <div className="min-w-0 flex-1 space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/titles/$titleId"
+            params={{ titleId: item.title_id }}
+            className="text-base font-semibold text-white hover:text-sky-300"
+          >
+            {item.title}
+          </Link>
+          <span className="rounded-md border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium uppercase text-sky-300">
+            {item.type === 'tv' ? 'TV' : 'Movie'}
+          </span>
+          {item.release_year && (
+            <span className="text-xs text-slate-400">{item.release_year}</span>
+          )}
+          {item.runtime_minutes && (
+            <span className="text-xs text-slate-400">{item.runtime_minutes}m</span>
+          )}
+        </div>
+
+        {/* Rule-based human-readable reasons (never raw scores) */}
+        {(item.reasons ?? []).length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {(item.reasons ?? []).map((reason) => (
+              <span
+                key={reason}
+                data-testid="recommendation-reason"
+                className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-200 ring-1 ring-inset ring-sky-400/30"
+              >
+                {reason}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Availability badges */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {providerNames.map((name) => (
+            <span
+              key={name}
+              data-testid="recommendation-provider"
+              className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-inset ring-emerald-500/30"
+            >
+              {name}
+            </span>
+          ))}
+          {item.availability_stale && (
+            <span
+              data-testid="recommendation-stale"
+              className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-300 ring-1 ring-inset ring-amber-500/30"
+            >
+              Stale availability
+            </span>
+          )}
+        </div>
+
+        {/* Quick actions */}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Link
+            to="/titles/$titleId"
+            params={{ titleId: item.title_id }}
+            className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-sky-400/50 hover:text-sky-200"
+          >
+            Details
+          </Link>
+          <button
+            type="button"
+            disabled={pending || item.in_watchlist}
+            onClick={() => onAddWatchlist(item.title_id)}
+            className="rounded-lg bg-sky-500/20 px-2.5 py-1 text-xs font-medium text-sky-200 ring-1 ring-inset ring-sky-400/40 transition hover:bg-sky-500/30 disabled:opacity-60"
+          >
+            {item.in_watchlist ? 'In watchlist' : 'Add to watchlist'}
+          </button>
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => onDismiss(item.title_id)}
+            className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-400 transition hover:border-rose-400/50 hover:text-rose-200 disabled:opacity-60"
+          >
+            Dismiss
+          </button>
+        </div>
+      </div>
+    </li>
+  );
+}
+
 function NewlyAiredRow({
   ep,
   onMark,
@@ -117,10 +229,19 @@ function NewlyAiredRow({
 export function HomePage() {
   const profileId = useActiveProfileId();
   const invalidate = useInvalidateTracking();
+  const [rewatch, setRewatch] = useState(false);
 
   const homeQuery = useQuery({
     queryKey: ['home', profileId],
     queryFn: ({ signal }) => getHome(profileId as string, signal),
+    enabled: Boolean(profileId),
+    retry: false,
+  });
+
+  const recsQuery = useQuery({
+    queryKey: ['recommendations', profileId, rewatch],
+    queryFn: ({ signal }) =>
+      getRecommendations(profileId as string, { rewatch, limit: 8 }, signal),
     enabled: Boolean(profileId),
     retry: false,
   });
@@ -131,9 +252,22 @@ export function HomePage() {
     onSuccess: () => invalidate(),
   });
 
+  const libraryActionMutation = useMutation({
+    mutationFn: ({
+      titleId,
+      body,
+    }: {
+      titleId: string;
+      body: { in_watchlist?: boolean; dismissed?: boolean };
+    }) => putLibraryEntry(profileId as string, titleId, body),
+    onSuccess: () => invalidate(),
+  });
+
   const continueItems = homeQuery.data?.continue_watching ?? [];
   const newlyAired = homeQuery.data?.newly_aired ?? [];
   const upcomingRenewals: UpcomingRenewal[] = homeQuery.data?.upcoming_renewals ?? [];
+  const recsData = recsQuery.data;
+  const recItems = recsData?.items ?? [];
 
   return (
     <div className="space-y-8">
@@ -141,6 +275,14 @@ export function HomePage() {
 
       {markMutation.isError && (
         <ErrorAlert message={errorMessage(markMutation.error, 'Failed to mark watched.')} />
+      )}
+      {libraryActionMutation.isError && (
+        <ErrorAlert
+          message={errorMessage(
+            libraryActionMutation.error,
+            'Failed to update library entry.',
+          )}
+        />
       )}
       {homeQuery.isError && (
         <ErrorAlert message={errorMessage(homeQuery.error, 'Failed to load Home.')} />
@@ -175,6 +317,77 @@ export function HomePage() {
                 ))}
               </ul>
             )}
+          </section>
+
+          <section aria-labelledby="recommended-heading" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 id="recommended-heading" className="text-base font-semibold text-white">
+                  Recommended tonight
+                </h3>
+                {recsData?.profile_kind === 'household' && (
+                  <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-xs font-medium text-indigo-300">
+                    Household ({recsData.included_member_count} member
+                    {recsData.included_member_count === 1 ? '' : 's'})
+                  </span>
+                )}
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  aria-label="Include rewatches"
+                  checked={rewatch}
+                  onChange={(e) => setRewatch(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-sky-400"
+                />
+                <span>Include rewatches</span>
+              </label>
+            </div>
+
+            {recsData && recsData.locked_member_count > 0 && (
+              <p
+                data-testid="locked-members-notice"
+                className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+              >
+                {recsData.locked_member_count} PIN-locked household member profile
+                {recsData.locked_member_count === 1 ? ' is' : 's are'} excluded until unlocked.
+              </p>
+            )}
+
+            {recsQuery.isSuccess && recItems.length === 0 ? (
+              <p
+                data-testid="recommended-empty"
+                className="rounded-xl border border-dashed border-slate-700 px-4 py-6 text-sm text-slate-400"
+              >
+                No recommendations ready yet. Browse{' '}
+                <Link to="/discover" className="text-sky-300 underline">
+                  Discover
+                </Link>{' '}
+                or add active subscriptions to build your personalized picks.
+              </p>
+            ) : recsQuery.isSuccess ? (
+              <ul className="grid gap-4 md:grid-cols-2">
+                {recItems.map((item) => (
+                  <RecommendationCard
+                    key={item.title_id}
+                    item={item}
+                    pending={libraryActionMutation.isPending}
+                    onAddWatchlist={(titleId) =>
+                      libraryActionMutation.mutate({
+                        titleId,
+                        body: { in_watchlist: true },
+                      })
+                    }
+                    onDismiss={(titleId) =>
+                      libraryActionMutation.mutate({
+                        titleId,
+                        body: { dismissed: true },
+                      })
+                    }
+                  />
+                ))}
+              </ul>
+            ) : null}
           </section>
 
           <section aria-labelledby="aired-heading" className="space-y-3">
