@@ -211,17 +211,20 @@ ORDER BY le.title_id ASC, le.profile_id ASC;
 -- name: ListSubscriptionAvailabilityForRegion :many
 SELECT
     a.title_id,
-    a.provider_id,
+    CAST(COALESCE(m.provider_id, a.provider_id) AS TEXT) AS provider_id,
     a.tmdb_provider_id,
     a.offer_type,
     a.observed_at,
     a.expires_at
 FROM availability a
 LEFT JOIN provider_tmdb_mappings m
-  ON m.provider_id = a.provider_id
- AND m.region = a.region
+  ON m.region = a.region
  AND m.tmdb_provider_id = a.tmdb_provider_id
+ AND (
+      m.provider_id = a.provider_id
+      OR a.provider_id = 'tmdb-' || CAST(m.tmdb_provider_id AS TEXT)
+ )
 WHERE a.region = ?
   AND a.offer_type IN ('flatrate', 'ads')
   AND (m.include_by_default IS NULL OR m.include_by_default = 1)
-ORDER BY a.title_id ASC, a.provider_id ASC;
+ORDER BY a.title_id ASC, CAST(COALESCE(m.provider_id, a.provider_id) AS TEXT) ASC;

@@ -90,6 +90,7 @@ type WatchObservation struct {
 	ProviderID            string
 	WatchedDate           string // YYYY-MM-DD
 	ProgressSeconds       int64
+	CompletionState       string // "completed" | "in_progress" | "started"
 	EpisodeRuntimeSeconds int64
 	TitleRuntimeMinutes   int64
 	TitleType             string
@@ -563,6 +564,7 @@ func ComputeInsights(in InsightsInput) (InsightsReport, error) {
 	for _, av := range in.Availability {
 		if av.Stale {
 			staleCount++
+			continue
 		}
 		if _, ok := desiredSet[av.TitleID]; !ok {
 			continue
@@ -1088,15 +1090,14 @@ func computeRotationPlan(
 	}
 }
 
+// observedDurationSeconds returns verified/measured viewing duration in seconds.
+// Only explicit measured playback durations (ProgressSeconds > 0) count as verified
+// viewing time toward the >= 70% cost-per-hour threshold; catalog runtimes on
+// missing-duration or incomplete events are intentionally excluded so date-only
+// imports (such as 2-column Netflix CSV) fall back to the utilization proxy.
 func observedDurationSeconds(ev WatchObservation) (int64, bool) {
 	if ev.ProgressSeconds > 0 {
 		return ev.ProgressSeconds, true
-	}
-	if ev.EpisodeRuntimeSeconds > 0 {
-		return ev.EpisodeRuntimeSeconds, true
-	}
-	if ev.TitleRuntimeMinutes > 0 {
-		return ev.TitleRuntimeMinutes * 60, true
 	}
 	return 0, false
 }

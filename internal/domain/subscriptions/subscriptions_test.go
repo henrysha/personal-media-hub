@@ -301,8 +301,9 @@ func TestRotationPlannerMustKeepCommitmentAndAtomicBundles(t *testing.T) {
 			{TitleID: "t1", ProviderID: "prime-video"},
 			{TitleID: "t2", ProviderID: "max"},
 			{TitleID: "t3", ProviderID: "disney-plus"},
-			{TitleID: "t4", ProviderID: "hulu", Stale: true},
+			{TitleID: "t4", ProviderID: "hulu"},
 			{TitleID: "t5", ProviderID: "netflix"},
+			{TitleID: "t5", ProviderID: "max", Stale: true},
 		},
 	})
 	if err != nil {
@@ -338,5 +339,95 @@ func TestRotationPlannerMustKeepCommitmentAndAtomicBundles(t *testing.T) {
 	joinedDisclaimers := strings.ToLower(strings.Join(rot.Disclaimers, " "))
 	if !strings.Contains(joinedDisclaimers, "stale") || !strings.Contains(joinedDisclaimers, "sunk") {
 		t.Fatalf("expected stale and sunk-cost disclaimers, got %v", rot.Disclaimers)
+	}
+}
+
+func TestRotationPlannerExcludesExpiredOffersFromCoverage(t *testing.T) {
+	// t1 has a fresh offer on netflix; t2's ONLY offer (on netflix) is expired/stale.
+	// Target coverage is 100% (2/2 titles). Because expired offers must NOT count
+	// toward the optimizer's coverage guarantee, netflix covers only 1/2 (50%),
+	// MeetsTarget must be false, and StaleAvailabilityCount must be 1.
+	report, err := ComputeInsights(InsightsInput{
+		ReportingCurrency: "USD",
+		Today:             "2026-06-01",
+		WindowStart:       "2026-05-01",
+		WindowEnd:         "2026-06-01",
+		CoverageTarget:    1.0,
+		Subscriptions: []Subscription{
+			{
+				ID: "sub_nf", Name: "Netflix", BillingInterval: IntervalMonthly, IntervalMonths: 1,
+				StartedOn: "2026-01-01", Status: StatusActive,
+				PricePeriods: []PricePeriod{{ID: "p1", Currency: "USD", AmountMinor: 1500, ReportingFXRate: 1, EffectiveFrom: "2026-01-01"}},
+				Entitlements: []Entitlement{{ProviderID: "netflix", CostWeight: 1}},
+			},
+		},
+		DesiredTitles: []DesiredTitle{
+			{TitleID: "t1", Title: "Fresh Title"},
+			{TitleID: "t2", Title: "Expired Offer Only Title"},
+		},
+		Availability: []ProviderAvailability{
+			{TitleID: "t1", ProviderID: "netflix", Stale: false},
+			{TitleID: "t2", ProviderID: "netflix", Stale: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ComputeInsights error: %v", err)
+	}
+
+	if report.StaleAvailabilityCount != 1 {
+		t.Fatalf("StaleAvailabilityCount = %d, want 1", report.StaleAvailabilityCount)
+	}
+	if report.CoveredDesiredTitleCount != 1 || report.WatchlistCoveragePct != 50.0 {
+		t.Fatalf("watchlist coverage = %d (%.1f%%), want 1 (50.0%%) excluding stale offer", report.CoveredDesiredTitleCount, report.WatchlistCoveragePct)
+	}
+	if report.Rotation.Recommended == nil {
+		t.Fatal("expected non-nil recommended option")
+	}
+	if report.Rotation.Recommended.MeetsTarget {
+		t.Fatalf("recommended option must NOT meet 100%% target using an expired offer: %+v", report.Rotation.Recommended)
+	}
+	if report.Rotation.Recommended.CoveredDesiredTitleCount != 1 {
+		t.Fatalf("recommended covered count = %d, want 1", report.Rotation.Recommended.CoveredDesiredTitleCount)
+	}
+}
+
+func TestVerifiedDurationCoverageIgnoresCatalogRuntimeFallback(t *testing.T) {
+	// 5 watch events on Netflix that have known catalog runtimes (EpisodeRuntimeSeconds
+	// and TitleRuntimeMinutes) but ProgressSeconds == 0 (e.g., 2-col CSV or manual
+	// completion without measured viewing duration), plus 1 incomplete event.
+	// Verified duration coverage must be 0% (< 70%) and fall back to utilization_proxy.
+	report, err := ComputeInsights(InsightsInput{
+		ReportingCurrency: "USD",
+		Today:             "2026-01-31",
+		WindowStart:       "2026-01-01",
+		WindowEnd:         "2026-01-31",
+		Subscriptions: []Subscription{
+			{
+				ID: "sub_nf", Name: "Netflix", BillingInterval: IntervalMonthly, IntervalMonths: 1,
+				StartedOn: "2026-01-01", Status: StatusActive,
+				PricePeriods: []PricePeriod{{ID: "p1", Currency: "USD", AmountMinor: 1500, ReportingFXRate: 1, EffectiveFrom: "2026-01-01"}},
+				Entitlements: []Entitlement{{ProviderID: "netflix", CostWeight: 1}},
+			},
+		},
+		WatchEvents: []WatchObservation{
+			{EventID: "e1", TitleID: "t1", ProviderID: "netflix", WatchedDate: "2026-01-05", CompletionState: "completed", ProgressSeconds: 0, EpisodeRuntimeSeconds: 3600, TitleRuntimeMinutes: 60, TitleType: "tv"},
+			{EventID: "e2", TitleID: "t1", ProviderID: "netflix", WatchedDate: "2026-01-06", CompletionState: "completed", ProgressSeconds: 0, EpisodeRuntimeSeconds: 3600, TitleRuntimeMinutes: 60, TitleType: "tv"},
+			{EventID: "e3", TitleID: "t2", ProviderID: "netflix", WatchedDate: "2026-01-07", CompletionState: "completed", ProgressSeconds: 0, TitleRuntimeMinutes: 120, TitleType: "movie"},
+			{EventID: "e4", TitleID: "t2", ProviderID: "netflix", WatchedDate: "2026-01-08", CompletionState: "in_progress", ProgressSeconds: 0, TitleRuntimeMinutes: 120, TitleType: "movie"},
+			{EventID: "e5", TitleID: "t3", ProviderID: "netflix", WatchedDate: "2026-01-09", CompletionState: "started", ProgressSeconds: 0, EpisodeRuntimeSeconds: 2700, TitleType: "tv"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ComputeInsights error: %v", err)
+	}
+
+	if report.TotalWatchEvents != 5 {
+		t.Fatalf("TotalWatchEvents = %d, want 5", report.TotalWatchEvents)
+	}
+	if report.TotalObservedSeconds != 0 || report.DurationCoveragePct != 0 {
+		t.Fatalf("observed seconds = %d, coverage = %.1f%%, want 0 / 0%%", report.TotalObservedSeconds, report.DurationCoveragePct)
+	}
+	if report.MetricMode != MetricModeUtilizationProxy || report.CostPerHourMinor != nil {
+		t.Fatalf("expected utilization_proxy with nil CostPerHourMinor, got mode=%s cph=%v", report.MetricMode, report.CostPerHourMinor)
 	}
 }

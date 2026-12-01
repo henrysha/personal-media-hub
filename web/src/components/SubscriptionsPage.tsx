@@ -14,18 +14,45 @@ import {
 import { useActiveProfileId } from '../hooks/useLibrary';
 import { ErrorAlert, errorMessage } from './libraryUi';
 
+export function currencyFractionDigits(currency: string): number {
+  const cur = (currency || 'USD').trim().toUpperCase();
+  if (cur.length !== 3) {
+    return 2;
+  }
+  try {
+    const resolved = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: cur,
+    }).resolvedOptions();
+    return resolved.maximumFractionDigits ?? 2;
+  } catch {
+    return 2;
+  }
+}
+
+export function minorToMajor(minor: number, currency: string): number {
+  const digits = currencyFractionDigits(currency);
+  return minor / Math.pow(10, digits);
+}
+
+export function majorToMinor(major: number, currency: string): number {
+  const digits = currencyFractionDigits(currency);
+  return Math.round(major * Math.pow(10, digits));
+}
+
 export function formatMoneyMinor(minor: number, currency: string): string {
-  const cur = (currency || 'USD').toUpperCase();
-  const amount = minor / 100;
+  const cur = (currency || 'USD').trim().toUpperCase();
+  const digits = currencyFractionDigits(cur);
+  const amount = minor / Math.pow(10, digits);
   try {
     return new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency: cur,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(amount);
   } catch {
-    return `${cur} ${amount.toFixed(2)}`;
+    return `${cur} ${amount.toFixed(digits)}`;
   }
 }
 
@@ -77,14 +104,18 @@ function SubscriptionFormModal({
   const [notes, setNotes] = useState(initial?.notes ?? '');
 
   // Price period fields (initial period on create, optional append period on edit)
+  const initialCurrency =
+    initial?.active_price_period?.currency ?? reportingCurrency;
+  const initialDigits = currencyFractionDigits(initialCurrency);
   const [addPricePeriod, setAddPricePeriod] = useState(!isEdit);
-  const [currency, setCurrency] = useState(
-    initial?.active_price_period?.currency ?? reportingCurrency,
-  );
+  const [currency, setCurrency] = useState(initialCurrency);
   const [amountMajor, setAmountMajor] = useState(
     initial?.active_price_period
-      ? (initial.active_price_period.amount_minor / 100).toFixed(2)
-      : '15.99',
+      ? minorToMajor(
+          initial.active_price_period.amount_minor,
+          initialCurrency,
+        ).toFixed(initialDigits)
+      : (15.99).toFixed(initialDigits),
   );
   const [fxRate, setFxRate] = useState(
     String(initial?.active_price_period?.reporting_fx_rate ?? 1),
@@ -123,7 +154,7 @@ function SubscriptionFormModal({
       }));
 
       const normalizedCurrency = currency.trim().toUpperCase();
-      const amountMinor = Math.round(Number(amountMajor) * 100);
+      const amountMinor = majorToMinor(Number(amountMajor), normalizedCurrency);
       const parsedFX =
         normalizedCurrency === reportingCurrency.toUpperCase()
           ? 1
@@ -489,7 +520,13 @@ function SubscriptionFormModal({
                     <span>Amount ({currency || reportingCurrency})</span>
                     <input
                       type="number"
-                      step="0.01"
+                      step={
+                        currencyFractionDigits(currency || reportingCurrency) === 0
+                          ? '1'
+                          : (1 / Math.pow(10, currencyFractionDigits(currency || reportingCurrency))).toFixed(
+                              currencyFractionDigits(currency || reportingCurrency),
+                            )
+                      }
                       min="0"
                       required
                       value={amountMajor}

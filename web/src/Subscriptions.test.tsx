@@ -3,6 +3,12 @@ import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearCSRFToken } from './api/client';
+import {
+  currencyFractionDigits,
+  formatMoneyMinor,
+  majorToMinor,
+  minorToMajor,
+} from './components/SubscriptionsPage';
 import { createAppRouter } from './router';
 
 function jsonResponse(body: unknown, status = 200) {
@@ -310,5 +316,96 @@ describe('Subscriptions UI & Home renewals', () => {
     expect(row).toHaveTextContent('Netflix Standard');
     expect(row).toHaveTextContent('in 5 days');
     expect(row).toHaveTextContent('$20.00');
+  });
+
+  it('uses currency-specific minor units for 0-decimal (JPY) and 3-decimal (KWD) currencies in display and form submission', async () => {
+    // Unit check on currency minor-unit helpers.
+    expect(currencyFractionDigits('JPY')).toBe(0);
+    expect(currencyFractionDigits('KWD')).toBe(3);
+    expect(formatMoneyMinor(1500, 'JPY')).toContain('1,500');
+    expect(formatMoneyMinor(1500, 'JPY')).not.toContain('15.00');
+    expect(majorToMinor(1500, 'JPY')).toBe(1500);
+    expect(minorToMajor(1500, 'JPY')).toBe(1500);
+
+    expect(formatMoneyMinor(12345, 'KWD')).toContain('12.345');
+    expect(majorToMinor(12.345, 'KWD')).toBe(12345);
+    expect(minorToMajor(12345, 'KWD')).toBeCloseTo(12.345, 5);
+
+    const submittedPayloads: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/health') return jsonResponse({ status: 'ok' });
+      if (url === '/api/auth/session') return jsonResponse(baseSession);
+      if (url === '/api/profiles') return jsonResponse({ profiles: baseProfiles });
+      if (url === '/api/providers') return jsonResponse(sampleProviders);
+      if (url === '/api/subscriptions' && (!init?.method || init.method === 'GET')) {
+        return jsonResponse({ reporting_currency: 'USD', today: '2026-01-31', subscriptions: [] });
+      }
+      if (url === '/api/subscriptions' && init?.method === 'POST') {
+        submittedPayloads.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return jsonResponse(sampleSubscriptions.subscriptions[0], 201);
+      }
+      if (url.startsWith('/api/subscriptions/insights')) {
+        return jsonResponse(sampleInsights);
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderApp('/subscriptions');
+
+    // 1. Submit a 0-decimal JPY plan (¥1,500 -> amount_minor: 1500).
+    fireEvent.click(await screen.findByTestId('add-subscription-button'));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/Netflix Standard/i), {
+      target: { value: 'Netflix Japan' },
+    });
+    fireEvent.change(screen.getByLabelText(/Currency \(ISO 4217\)/i), {
+      target: { value: 'JPY' },
+    });
+    fireEvent.change(screen.getByLabelText(/Amount \(JPY\)/i), {
+      target: { value: '1500' },
+    });
+    fireEvent.change(screen.getByLabelText(/FX rate to USD/i), {
+      target: { value: '0.67' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create plan' }));
+
+    await waitFor(() => {
+      expect(submittedPayloads).toHaveLength(1);
+    });
+    const jpyPeriods = submittedPayloads[0].price_periods as Array<{
+      currency: string;
+      amount_minor: number;
+    }>;
+    expect(jpyPeriods[0].currency).toBe('JPY');
+    expect(jpyPeriods[0].amount_minor).toBe(1500);
+
+    // 2. Submit a 3-decimal KWD plan (KWD 12.345 -> amount_minor: 12345).
+    fireEvent.click(screen.getByTestId('add-subscription-button'));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/Netflix Standard/i), {
+      target: { value: 'Disney+ Kuwait' },
+    });
+    fireEvent.change(screen.getByLabelText(/Currency \(ISO 4217\)/i), {
+      target: { value: 'KWD' },
+    });
+    fireEvent.change(screen.getByLabelText(/Amount \(KWD\)/i), {
+      target: { value: '12.345' },
+    });
+    fireEvent.change(screen.getByLabelText(/FX rate to USD/i), {
+      target: { value: '0.325' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create plan' }));
+
+    await waitFor(() => {
+      expect(submittedPayloads).toHaveLength(2);
+    });
+    const kwdPeriods = submittedPayloads[1].price_periods as Array<{
+      currency: string;
+      amount_minor: number;
+    }>;
+    expect(kwdPeriods[0].currency).toBe('KWD');
+    expect(kwdPeriods[0].amount_minor).toBe(12345);
   });
 });

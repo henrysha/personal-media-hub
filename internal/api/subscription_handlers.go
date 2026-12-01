@@ -841,27 +841,41 @@ func (s *Server) handleGetSubscriptionInsights(ctx context.Context, in *Subscrip
 	}
 	defer closeSnapshot()
 
-	today, loc := s.localToday(ctx, q)
+	today, _ := s.localToday(ctx, q)
 	repCur := s.reportingCurrency(ctx, q)
 	region := s.configuredRegion(ctx, q)
 
-	// Optional profile scope with mandatory server-side PIN enforcement!
+	// Enforce per-profile PIN authorization in both default household scope and
+	// explicit profile/household scope so PIN-locked profiles contribute zero
+	// watch events, viewing time, or watchlist coverage until unlocked.
 	scopeLabel := "household"
-	var allowedProfiles map[string]struct{}
+	allowedProfiles := make(map[string]struct{})
 	if pid := strings.TrimSpace(in.ProfileID); pid != "" {
 		prof, err := s.authorizeProfile(ctx, q, pid)
 		if err != nil {
 			return nil, err
 		}
 		scopeLabel = "profile:" + prof.ID
-		allowedProfiles = map[string]struct{}{prof.ID: {}}
+		allowedProfiles[prof.ID] = struct{}{}
 		if prof.Kind == "household" {
 			members, err := q.ListProfileMembers(ctx, prof.ID)
 			if err != nil {
 				return nil, huma.Error500InternalServerError("failed to load household members")
 			}
 			for _, m := range members {
-				allowedProfiles[m.ID] = struct{}{}
+				if s.RequireProfileUnlocked(ctx, m) == nil {
+					allowedProfiles[m.ID] = struct{}{}
+				}
+			}
+		}
+	} else {
+		allProfiles, err := q.ListProfiles(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to load profiles")
+		}
+		for _, p := range allProfiles {
+			if s.RequireProfileUnlocked(ctx, p) == nil {
+				allowedProfiles[p.ID] = struct{}{}
 			}
 		}
 	}
@@ -881,7 +895,7 @@ func (s *Server) handleGetSubscriptionInsights(ctx context.Context, in *Subscrip
 			days = 30
 		}
 		endT, _ := subscriptions.ParseDate(windowEnd)
-		windowStart = endT.In(loc).AddDate(0, 0, -(days - 1)).Format("2006-01-02")
+		windowStart = endT.AddDate(0, 0, -(days - 1)).Format("2006-01-02")
 	}
 	if _, err := subscriptions.ParseDate(windowStart); err != nil {
 		return nil, huma.Error400BadRequest("start_date: " + err.Error())
@@ -909,13 +923,11 @@ func (s *Server) handleGetSubscriptionInsights(ctx context.Context, in *Subscrip
 	}
 	observations := make([]subscriptions.WatchObservation, 0, len(watchRows))
 	for _, r := range watchRows {
-		if allowedProfiles != nil {
-			if !r.ProfileID.Valid {
-				continue
-			}
-			if _, ok := allowedProfiles[r.ProfileID.String]; !ok {
-				continue
-			}
+		if !r.ProfileID.Valid {
+			continue
+		}
+		if _, ok := allowedProfiles[r.ProfileID.String]; !ok {
+			continue
 		}
 		observations = append(observations, subscriptions.WatchObservation{
 			EventID:               r.ID,
@@ -924,6 +936,7 @@ func (s *Server) handleGetSubscriptionInsights(ctx context.Context, in *Subscrip
 			ProviderID:            nullStr(r.ProviderID),
 			WatchedDate:           r.WatchedDate,
 			ProgressSeconds:       r.ProgressSeconds.Int64,
+			CompletionState:       r.CompletionState,
 			EpisodeRuntimeSeconds: r.EpisodeRuntimeSeconds.Int64,
 			TitleRuntimeMinutes:   r.TitleRuntimeMinutes.Int64,
 			TitleType:             r.TitleType,
@@ -937,10 +950,8 @@ func (s *Server) handleGetSubscriptionInsights(ctx context.Context, in *Subscrip
 	desiredSeen := make(map[string]struct{})
 	desiredTitles := make([]subscriptions.DesiredTitle, 0)
 	for _, r := range desiredRows {
-		if allowedProfiles != nil {
-			if _, ok := allowedProfiles[r.ProfileID]; !ok {
-				continue
-			}
+		if _, ok := allowedProfiles[r.ProfileID]; !ok {
+			continue
 		}
 		if _, dup := desiredSeen[r.TitleID]; dup {
 			continue
