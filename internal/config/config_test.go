@@ -29,6 +29,9 @@ func TestLoadDefaults(t *testing.T) {
 	if !cfg.IsLoopback() {
 		t.Error("expected default host to be loopback")
 	}
+	if cfg.DataDir != DefaultDataDir {
+		t.Errorf("DataDir = %q, want %q", cfg.DataDir, DefaultDataDir)
+	}
 	if cfg.DatabasePath != DefaultDatabasePath {
 		t.Errorf("DatabasePath = %q, want %q", cfg.DatabasePath, DefaultDatabasePath)
 	}

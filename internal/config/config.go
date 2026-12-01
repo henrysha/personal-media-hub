@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -15,6 +16,7 @@ import (
 const (
 	DefaultAppHost         = "127.0.0.1"
 	DefaultAppPort         = 8080
+	DefaultDataDir         = "./data"
 	DefaultDatabasePath    = "./data/db/media.sqlite"
 	DefaultPosterCacheDir  = "./data/posters"
 	DefaultBackupDir       = "./data/backups"
@@ -36,6 +38,7 @@ type Config struct {
 	TrustedProxies []string
 
 	// Storage & logging
+	DataDir        string
 	DatabasePath   string
 	PosterCacheDir string
 	BackupDir      string
@@ -76,14 +79,27 @@ func Load(getenv func(string) string, args []string) (Config, error) {
 		getenv = func(string) string { return "" }
 	}
 
+	rawDataDir := strings.TrimSpace(getenv("DATA_DIR"))
+	dataDir := DefaultDataDir
+	defaultDBPath := DefaultDatabasePath
+	defaultPosterDir := DefaultPosterCacheDir
+	defaultBackupDir := DefaultBackupDir
+	if rawDataDir != "" {
+		dataDir = rawDataDir
+		defaultDBPath = filepath.Join(dataDir, "db", "media.sqlite")
+		defaultPosterDir = filepath.Join(dataDir, "posters")
+		defaultBackupDir = filepath.Join(dataDir, "backups")
+	}
+
 	cfg := Config{
 		AppHost:               envOrDefault(getenv, "APP_HOST", DefaultAppHost),
 		AppPort:               DefaultAppPort,
 		AppOrigin:             strings.TrimSpace(getenv("APP_ORIGIN")),
 		TrustedProxies:        parseCSV(getenv("TRUSTED_PROXIES")),
-		DatabasePath:          envOrDefault(getenv, "DATABASE_PATH", DefaultDatabasePath),
-		PosterCacheDir:        envOrDefault(getenv, "POSTER_CACHE_DIR", DefaultPosterCacheDir),
-		BackupDir:             envOrDefault(getenv, "BACKUP_DIR", DefaultBackupDir),
+		DataDir:               dataDir,
+		DatabasePath:          envOrDefault(getenv, "DATABASE_PATH", defaultDBPath),
+		PosterCacheDir:        envOrDefault(getenv, "POSTER_CACHE_DIR", defaultPosterDir),
+		BackupDir:             envOrDefault(getenv, "BACKUP_DIR", defaultBackupDir),
 		LogLevel:              strings.ToLower(envOrDefault(getenv, "LOG_LEVEL", DefaultLogLevel)),
 		AuthSecret:            getenv("AUTH_SECRET"),
 		HouseholdPasswordHash: getenv("HOUSEHOLD_PASSWORD_HASH"),
@@ -127,6 +143,7 @@ func Load(getenv func(string) string, args []string) (Config, error) {
 			trustedProxiesSet = true
 			return nil
 		})
+		fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Root directory for mutable runtime state (default ./data)")
 		fs.StringVar(&cfg.DatabasePath, "database-path", cfg.DatabasePath, "SQLite database path")
 		fs.StringVar(&cfg.PosterCacheDir, "poster-cache-dir", cfg.PosterCacheDir, "Local poster cache directory")
 		fs.StringVar(&cfg.BackupDir, "backup-dir", cfg.BackupDir, "Backup directory")

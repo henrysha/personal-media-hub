@@ -17,6 +17,7 @@ import (
 
 	"github.com/henrysha/personal-media-hub/internal/api"
 	"github.com/henrysha/personal-media-hub/internal/config"
+	"github.com/henrysha/personal-media-hub/internal/db"
 	"github.com/henrysha/personal-media-hub/web"
 )
 
@@ -99,6 +100,21 @@ func runServe(
 	if cfg.AuthSecret == "" || cfg.HouseholdPasswordHash == "" {
 		logger.Warn("household auth credentials are not configured yet; loopback-only scaffold mode active")
 	}
+
+	database, err := db.Open(ctx, db.Options{
+		DataDir:      cfg.DataDir,
+		DatabasePath: cfg.DatabasePath,
+		AutoMigrate:  true,
+	})
+	if err != nil {
+		logger.Error("failed to initialize database", "path", cfg.DatabasePath, "error", err)
+		return 1
+	}
+	defer func() {
+		if closeErr := database.Close(); closeErr != nil {
+			logger.Error("failed to close database", "error", closeErr)
+		}
+	}()
 
 	srv := api.NewServer(spaFS)
 	ln, err := net.Listen("tcp", cfg.ListenAddr())
