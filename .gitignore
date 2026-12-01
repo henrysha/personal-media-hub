@@ -1,33 +1,40 @@
-# Dependencies
+# Go binaries & test artifacts
+bin/
+mediahub
+*.test
+*.out
+
+# Frontend (Vite + React PWA) dependencies & build output
 node_modules/
-
-# Next.js / build output
-.next/
-out/
-build/
+web/node_modules/
 dist/
+web/dist/
 *.tsbuildinfo
-next-env.d.ts
 
-# Local data & SQLite (Section 4.3: local DB and import staging)
+# Local runtime state, SQLite WAL files, backups & browser profiles
 data/
-*.sqlite
-*.sqlite-wal
-*.sqlite-shm
+backups/
+*browser-profile*/
+*.sqlite*
+*.sqlite-journal
 *.db
+*.bak
+
+# TLS certificates & private keys
+*.pem
+*.key
+*.crt
 
 # Environment files (keep .env.example tracked)
 .env
 .env.*
 !.env.example
 
-# Logs & debug
+# Logs & test reports
 *.log
 npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*
-
-# Testing
 coverage/
 playwright-report/
 test-results/

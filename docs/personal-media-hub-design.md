@@ -3,34 +3,36 @@
 | Field | Value |
 | --- | --- |
 | Status | Proposed / pre-implementation |
-| Version | 0.1 |
-| Date | 2026-11-30 |
+| Version | 0.2 |
+| Date | 2026-12-01 |
 | Audience | Personal developer and household users |
-| Deployment | Self-hosted on macOS; browser/PWA clients |
-| Primary stack | TypeScript, Next.js, SQLite, Drizzle |
-| External integrations | TMDB (catalog); Aside Browser (optional collection runtime) |
+| Deployment | Self-hosted single Go binary on macOS (or Linux home server); embedded Vite React PWA |
+| Primary stack | Go (`net/http`, `chi` + `huma`, `sqlc`, `modernc.org/sqlite`), Vite, React, TypeScript, TanStack Router & Query, Tailwind CSS |
+| External integrations | TMDB API (public catalog & watch providers); Aside Browser CLI/REPL or Playwright (optional collection runtime) |
 
 ## 1. Executive summary
 
-Build a private, centralized application for discovering movies and TV shows across existing streaming subscriptions, maintaining a personal library and viewing history, and understanding subscription costs and value.
+Build a private, centralized application for discovering movies and TV shows across existing streaming subscriptions, maintaining a canonical personal library and viewing history, and understanding subscription costs and value.
 
-The application owns all personal data in a local SQLite database. It uses TMDB for public media metadata and regional streaming availability. Aside Browser is the preferred initial runtime for collecting data exposed by authenticated streaming websites, using deterministic scripts where permitted. It is an optional adapter, not a core dependency. Manual tracking and file imports work without it; Playwright is a potential replacement.
+The system runs as a **single self-contained Go binary** (`cmd/mediahub`) that embeds the compiled **Vite + React + TypeScript PWA** (`embed.FS` / `go:embed`) and SQL migrations, owning all personal data in a local SQLite database (`./data/db/media.sqlite`). It uses TMDB for public media metadata and regional streaming availability, caching compressed poster thumbnails locally (`./data/posters/`). Aside Browser is the preferred initial runtime for collecting read-only data exposed by authenticated streaming websites via static, reviewed scripts invoked over `os/exec` JSON `stdin`/`stdout`. Browser collection remains strictly optional: manual tracking, Netflix CSV imports, and portable JSON exports/restores work without it, and Playwright is a drop-in runtime alternative.
 
-The system is intended for personal and household use, not commercialization. Prioritize reliability, simplicity, data portability, and minimal recurring costs over scale or comprehensive provider coverage.
+The application is built for personal and cooperative household use rather than commercialization. Every trade-off prioritizes operational simplicity, security by default, offline resilience, data portability, and zero recurring infrastructure cost over multi-tenant scale or universal provider coverage.
 
 ### 1.1 Key architectural decisions
 
 | Decision | Rationale |
 | --- | --- |
-| Self-hosted modular monolith | One deployable application, no distributed infrastructure |
-| SQLite over PostgreSQL | Small household workload; simple backups and deployment |
-| PWA over native apps | One codebase for desktop, iPhone and iPad |
-| TMDB for public catalog | Avoid maintaining a comprehensive media database |
-| Local data as source of truth | No mandatory Trakt, Younify or external account for library data |
-| Aside REPL for initial automation | Reuse browser-managed authentication and deterministic automation |
-| Read-only provider collection first | Reduce risk, accidental changes and synchronization conflicts |
-| Local recommendation scoring | No required LLM, embedding service or paid AI API |
-| Manual subscription registry first | Few subscriptions; no banking or email account access required |
+| Single-binary Go daemon + embedded SPA | One ~20 MB static executable embeds SQL migrations and `web/dist`, eliminating Node.js runtime management and multi-process worker coordination |
+| Vite React PWA over Next.js or native apps | One TypeScript codebase for desktop, iPhone, and iPad Safari with a Workbox static app shell and IndexedDB query cache—without RSC flight-payload fragility |
+| Pure-Go SQLite (`modernc.org/sqlite`) + `sqlc` | Built-in FTS5 (`trigram`) and Online Backup API with zero CGO cross-compile friction; raw SQL migrations + `sqlc` prevent ORM drift on virtual tables and triggers |
+| In-process scheduler & single-writer WAL topology | One process owns a `MaxOpenConns(1)` `BEGIN IMMEDIATE` writer pool plus concurrent WAL readers, eliminating cross-process `SQLITE_BUSY` contention |
+| OpenAPI 3.1 REST contract (`/api/*`) | Single HTTP middleware boundary (`huma`) generates frontend TypeScript types from one source of truth instead of duplicating validation across RSC/Server Actions |
+| Loopback-by-default + Phase 1 household auth | Explicit `127.0.0.1:8080` bind, startup LAN guard, Argon2id session cookies, and CSRF/Origin/CSP protections guard **all** reads and writes from day one |
+| TMDB + local poster cache for public catalog | Avoid maintaining a global catalog while keeping library browsing and artwork fast and offline-capable |
+| Local SQLite as canonical source of truth | Remote provider watchlists and unmapped shared-profile observations are isolated from canonical local library state |
+| Deterministic subprocess collection + circuit breakers | Static allowlisted scripts with JSON `stdin`/`stdout`, fenced SQLite leases, and empty-DOM/mass-drop circuit breakers prevent silent data loss |
+| Two-stage local recommendation scoring + MMR | Transparent affinity scoring followed by Maximal Marginal Relevance diversity reranking—no paid LLM, embedding service, or cloud vector store |
+| Dated subscription price & entitlement model | Unified single-service and bundle entitlements with effective-dated price periods preserve historical cost-per-hour accuracy across price hikes |
 
 ## 2. Goals and scope
 
@@ -38,35 +40,36 @@ The system is intended for personal and household use, not commercialization. Pr
 
 | ID | Requirement | Priority |
 | --- | --- | --- |
-| F01 | Search movies and TV series by title, including localized titles | P0 |
-| F02 | Discover titles available on currently subscribed services in the configured region | P0 |
-| F03 | Display title details, posters, seasons, episodes and availability | P0 |
-| F04 | Create watchlists; mark titles/episodes watched, in progress, paused or dropped | P0 |
-| F05 | Track subscriptions, price, billing frequency, renewals and active periods | P0 |
-| F06 | Import Netflix viewing history from user-provided CSV; generic JSON import/export | P0 |
-| F07 | Maintain separate viewer profiles and a shared household watchlist | P0 |
-| F08 | Recommend unwatched titles based on preferences and existing subscriptions | P0 |
-| F09 | Synchronize exposed provider history, watchlists and progress using local browser adapters | P1, subject to feasibility |
-| F10 | Display integration health, last sync time, errors and unresolved title matches | P1 |
-| F11 | Estimate subscription utilization and suggest subscription rotation | P1 |
-| F12 | Offer provider watchlist write-back with explicit confirmation | P2, optional |
-| F13 | Natural-language discovery using an optional local model | P2 |
+| F01 | Search movies and TV series by English, Korean, original, and localized aliases (local FTS5 `trigram` + TMDB) | P0 |
+| F02 | Discover titles available on currently entitled streaming services in the configured region (including ad-tier/channel mappings) | P0 |
+| F03 | Display title details, locally cached posters, seasons, episodes, hydration status, and regional availability | P0 |
+| F04 | Manage watchlists; mark titles, seasons, or episodes watched, in progress, paused, dropped, or dismissed | P0 |
+| F05 | Track single and bundled subscriptions, dated price periods, billing intervals, renewals, commitments, and must-keep flags | P0 |
+| F06 | Import Netflix viewing history (both basic 2-column and GDPR CSV variants) plus lossless versioned JSON export/restore | P0 |
+| F07 | Authenticate household sessions and support individual viewer profiles, a shared household profile, and optional profile PINs | P0 |
+| F08 | Recommend unwatched titles across individual or joint household profiles with MMR diversity reranking | P0 |
+| F09 | Synchronize exposed provider history, watchlists, and playback progress via local browser collectors | P1, subject to feasibility |
+| F10 | Display connection health, fenced sync status, circuit-breaker warnings, unmapped profile events, and unresolved title matches | P1 |
+| F11 | Compute historical subscription cost-per-hour, watchlist coverage, and constraint-aware rotation suggestions | P1 |
+| F12 | Offer provider watchlist write-back with explicit per-action confirmation | P2, optional |
+| F13 | Natural-language filter translation using an optional local model (Ollama / MLX) | P2, optional |
 
-P0 = core MVP; P1 = enhanced personal workflow; P2 = optional. Automated collection is valuable but deliberately not a release blocker for the core app.
+`P0` = core MVP (Phases 1–2); `P1` = automated personal workflow (Phase 3); `P2` = optional extensions. Automated browser collection is explicitly non-blocking for shipping and daily use of the core application.
 
 ### 2.2 Non-functional requirements
 
-- No required cloud hosting, hosted database, paid AI service, Trakt, Younify, or bank integration.
-- Core library reads and writes continue without internet, provided the local server is reachable; new catalog searches and provider collection require connectivity.
-- No storage of streaming passwords, session cookies or authentication tokens in the application database.
-- Repeated imports must be idempotent; preserve legitimate repeat viewings when the source distinguishes them.
-- Provider outages must not corrupt existing personal records or block the core UI.
-- Backup and restore must be possible without a proprietary service.
-- Prefer a single running application plus an optional on-demand worker; no dedicated queue server.
+- **Zero mandatory cloud dependencies**: No hosted database, external queue/cache (Redis), paid AI API, Trakt, Younify, FX feed, or bank/email scraping.
+- **Single-process operational footprint**: One Go binary (`mediahub`) serves the embedded PWA, `/api/*` endpoints, and in-process background scheduler/sync runner.
+- **Two-tier offline resilience**:
+  1. *WAN offline, local server reachable*: Full library reads/writes, local FTS5 search, subscription analytics, and locally cached posters continue without internet; only uncached TMDB lookups and live provider syncs require WAN connectivity.
+  2. *Host unreachable / MacBook asleep*: The installed Vite PWA serves its precached Workbox app shell and IndexedDB-persisted TanStack Query cache so desktop and iPhone/iPad Safari users can browse their library, watchlists, and subscriptions read-only with clear offline indicators.
+- **Mandatory Phase 1 security**: Explicit `127.0.0.1:8080` default bind, Argon2id-backed household sessions gating **all** personal reads and writes, strict CSRF/Origin/Host/CSP enforcement, and zero storage of streaming passwords, cookies, payment cards, or MFA tokens.
+- **Idempotency and non-destructive failure modes**: Repeated CSV/JSON imports and retried sync runs produce zero duplicate observations while preserving legitimate intra-day rewatches. Provider outages, selector changes, or empty-DOM glitches never delete or corrupt local library state.
+- **Consistent portability**: Daily hot backups via SQLite's Online Backup API plus lossless versioned JSON export and transactional restore without proprietary tooling.
 
 ### 2.3 Non-goals
 
-Video playback or hosting, downloading video, bypassing DRM or access controls, cross-device real-time playback interception, global streaming catalog mirroring, social networking, commercial billing, automated subscription purchases/cancellations, and universal streaming provider coverage.
+Video playback or hosting, media downloading, bypassing DRM/CAPTCHA/access controls, network-traffic or native Apple TV playback interception, mirroring the global TMDB catalog, multi-household public SaaS tenancy, social feeds, automated subscription purchases/cancellations, and universal streaming provider coverage.
 
 ## 3. User experience
 
@@ -74,465 +77,672 @@ Video playback or hosting, downloading video, bypassing DRM or access controls, 
 
 | Screen | Contents |
 | --- | --- |
-| Home | Continue watching, recommended tonight, upcoming episodes, renewal reminders |
-| Discover | Search, provider filters, genre, language, release year, rating, runtime |
-| Title details | Synopsis, seasons/episodes, availability, watchlist and watched actions |
-| Library | Want to watch, watching, caught up, completed, paused, dropped, favorites |
-| History | Chronological viewings, source, date, profile, corrections and imports |
-| Subscriptions | Active and past plans, costs, renewal dates, value and rotation suggestions |
-| Settings / integrations | Viewer profiles, provider mappings, sync status, imports, exports, backups |
+| Sign in & profile picker | Household password login, Netflix-style viewer profile selector (`individual` or `household`), optional 4–6 digit profile PIN unlock |
+| Home | Continue watching, recommended tonight (individual or joint household), newly aired episodes, upcoming subscription renewals |
+| Discover | English/Korean/localized search, entitled-provider filter, genre, language, release year, rating, runtime, completed-series toggle |
+| Title details | Synopsis, aliases, season/episode checklist, hydration indicator, verified `https:` availability links, local watchlist & provider-list badges |
+| Library | Canonical tabs (`want_to_watch`, `watching`, `caught_up`, `completed`, `paused`, `dropped`, `favorites`, `dismissed`) + per-provider watchlist filter |
+| History | Chronological `watch_events`, precision badge (exact time vs date-only), append-only corrections/voids, unmapped shared-profile holding queue |
+| Subscriptions | Active/past single & bundled plans, dated price periods, monthly-equivalent spend, cost-per-hour, coverage, and rotation planner |
+| Settings & integrations | Profiles & household member mappings, `provider_profiles` mappings, collector health & circuit-breaker alerts, CSV/JSON imports, backups & lossless restore |
 
 ### 3.2 Key workflows
 
-**Find something tonight:** select a viewer or household, filter to active subscriptions, exclude completed or dismissed titles, rank candidates, and open the provider website or TMDB availability page. Only display direct playback links when a reliable source supplies them.
+**Find something tonight:** Select an `individual` viewer or the `household` profile, filter to active subscription entitlements, exclude completed, dropped, and `dismissed_at` titles, score and MMR-rerank candidates, and open the verified `https:` TMDB/JustWatch or provider link. When browsing offline on iPhone/iPad while the host sleeps, review the cached watchlist and recommendations in read-only mode.
 
-**Track viewing:** manually mark an episode complete, import history, or run a permitted provider collector. Update progress only after identity resolution and validation. For ongoing series, distinguish caught up from completed.
+**Track viewing:** Mark an episode, full season, or movie watched manually, upload a Netflix CSV, or trigger an allowlisted collector. Imported titles immediately enter the library while background TMDB hydration fetches season/episode counts; ongoing shows transition to `caught_up` only once `episodes_fetched_at` is populated and all released regular episodes are watched.
 
-**Manage subscriptions:** record a plan and effective dates, see monthly-equivalent cost, review catalog coverage, and decide whether to keep or pause the plan. Any actual cancellation happens manually at the provider.
+**Manage subscriptions:** Record single-service or bundled plans with dated price periods (`effective_from` / `effective_to`), `must_keep` flags, and `commitment_until` lock-in dates. Review utilization and rotation candidates without historical cost-per-hour distortion after provider price hikes; execute any plan changes manually at the provider.
 
 ## 4. Architecture
 
 ```mermaid
 flowchart TD
-    Clients[Mac / iPhone / iPad browsers or PWA] -->|LAN or private VPN| App[Next.js UI and local API]
-    App --> Services[Domain services]
-    Services --> DB[(SQLite)]
-    Services --> Catalog[Catalog adapter]
-    Catalog --> TMDB[TMDB API]
-    Scheduler[macOS launchd or manual sync] --> Worker[Local sync worker]
-    Worker --> DB
-    Worker --> Collectors[Provider collectors]
-    Collectors --> Aside[Aside CLI / REPL]
-    Collectors -. alternative .-> PW[Playwright]
-    Aside --> Sites[Signed-in streaming websites]
+    Clients["Mac / iPhone / iPad PWA (Workbox Shell + IndexedDB Cache)"] -->|"127.0.0.1:8080 or Private HTTPS Proxy / VPN"| Middleware["Security Middleware (Host, Auth Session, Origin/CSRF, CSP)"]
+
+    subgraph Daemon["Single Go Binary (cmd/mediahub)"]
+        Middleware --> SPA["Embedded Vite React SPA (go:embed web/dist)"]
+        Middleware --> API["REST/JSON API (/api/* + Huma OpenAPI 3.1)"]
+        API --> Domain["Domain Services (Catalog, Library, History, Subs, Recs)"]
+        API --> Importers["Bounded Importers & Lossless Restore (<= 10 MiB)"]
+        Importers --> Domain
+        Scheduler["In-Process Scheduler & Single-Flight Sync Runner"] --> SyncSink["SyncSink (Fenced Lease Commit)"]
+        API -->|"POST /api/internal/sync-results"| SyncSink
+        Domain --> DBPool["SQLite Pool: 1 Writer (BEGIN IMMEDIATE) + WAL Readers"]
+        SyncSink --> DBPool
+        Domain --> TMDBClient["Rate-Limited TMDB Client (x/time/rate)"]
+        Scheduler --> Runtime["BrowserRuntime (exec.CommandContext + JSON stdin/stdout)"]
+        BackupSvc["Backup Service (SQLite Online Backup API)"] --> DBPool
+    end
+
+    DBPool --> SQLite[("SQLite DB + FTS5 trigram (./data/db/media.sqlite)")]
+    TMDBClient --> Posters[("Local Poster Cache (./data/posters)")]
+    TMDBClient --> TMDB["TMDB REST API"]
+    BackupSvc --> Backups[("Consistent Snapshots & Exports (./data/backups)")]
+    Runtime --> Collectors["Static Reviewed Collectors (./collectors/*)"]
+    Collectors --> Aside["Aside CLI / REPL"]
+    Collectors -. "alternative" .-> PW["Playwright Persistent Context"]
+    Aside --> Sites["Signed-in Streaming Websites"]
     PW --> Sites
-    Import[CSV / JSON files] --> Services
-    DB --> Backup[Local backup and export]
 ```
 
-### 4.1 Trust boundaries and data ownership
+### 4.1 Why Go + Vite React PWA replaced Next.js
 
-The personal database, UI, worker and backup files live on the host. Browser authentication stays in the browser's credential/session storage. TMDB receives public catalog requests, not a complete personal history or profile. Searches and title lookups still disclose queried titles to the catalog service. Aside may have its own account, synchronization and model dependencies; review those settings before enabling it. Do not assume that using its local CLI guarantees zero external communication.
+Revisiting the v0.1 Next.js App Router + Drizzle + separate Node worker design surfaced five structural mismatches for a private, local-first household appliance:
 
-### 4.2 Technology choices
+1. **Zero SSR/SEO value for an authenticated private app**: Every data view sits behind a household login. Server-side rendering, React Server Components (RSC), and dynamic metadata generation add framework complexity with zero public indexing benefit.
+2. **Reliable offline PWA shell on Safari**: A Vite + `vite-plugin-pwa` (Workbox) static app shell paired with TanStack Query persisted to IndexedDB (`idb-keyval`) loads predictably on desktop and iPhone/iPad Safari even when the host MacBook is asleep—eliminating Next.js App Router RSC flight-payload cache misses and broken client transitions during offline navigation.
+3. **Single HTTP security and schema boundary**: Consolidating all reads and mutations behind an explicit `/api/*` JSON API backed by OpenAPI 3.1 (`huma`) enforces authentication, CSRF/Origin checks, and input validation in one middleware chain and generates frontend TypeScript types from a single schema—instead of maintaining parallel guards across RSC renders, Server Actions, and Route Handlers.
+4. **Elimination of multi-process SQLite WAL contention**: Running a Next.js web process alongside an out-of-process Node sync worker creates cross-process lock contention (`SQLITE_BUSY`) during batch imports and sync commits. An in-process Go scheduler and single-flight sync runner share one process-owned SQLite coordination layer (`MaxOpenConns(1)` writer pool + concurrent WAL reader pool).
+5. **Self-contained ~20 MB single-binary deployment**: Pure-Go `modernc.org/sqlite` + `go:embed` compiles the HTTP server, SPA assets, SQL migrations, and CLI utilities into a single static binary (`mediahub`) that runs cleanly under macOS `launchd` (`KeepAlive`) or on a minimal Linux/Mac mini home server without shipping a Node.js runtime or `node_modules`.
+
+### 4.2 Trust boundaries and data ownership
+
+All personal state—`media.sqlite`, cached poster thumbnails, consistent backups, and optional Playwright profiles—lives under `./data/` on the host with `0700` directory and `0600` file permissions. Streaming credentials and session cookies remain exclusively inside the user's dedicated browser profile and never enter the Go process or SQLite.
+
+TMDB receives only public catalog and watch-provider queries (plus image fetches on cache miss), never user profiles, ratings, or watch histories; searches for uncached titles necessarily disclose the queried title string or TMDB ID to TMDB. Collector subprocesses run without shell interpolation, receive stripped environment variables (excluding `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, and `TMDB_READ_TOKEN`), read structured JSON parameters on `stdin`, and emit bounded JSON observations on `stdout`. Because Aside Browser is a third-party product with its own account, sync, and AI settings, those settings must be audited before enabling it; invoking a local CLI does not by itself guarantee zero vendor telemetry.
+
+### 4.3 Technology choices
 
 | Layer | Choice |
 | --- | --- |
-| UI/API | Next.js App Router, React, TypeScript, Route Handlers |
-| UI styling | Tailwind CSS or existing component library |
-| Database | SQLite on local disk, Drizzle ORM, migrations, foreign keys, WAL mode |
-| Search | SQLite FTS5 for local catalog; TMDB search for uncached titles |
-| Validation | Zod for input, provider payloads and configuration |
-| Jobs | Small TypeScript worker, SQLite-backed sync state, launchd on macOS |
-| Browser automation | Aside CLI/REPL; optional Playwright persistent context |
-| Testing | Vitest, fixture-based parser tests, Playwright UI tests |
-| Deployment | Native Node.js on macOS; containerization optional for the core only |
-| Access | Loopback by default; private HTTPS LAN/VPN access for household devices |
+| Backend & daemon | Go LTS (`cmd/mediahub`), standard `net/http`, `chi` router, `embed.FS` (`go:embed`) for SPA and SQL migrations |
+| API & contract | Versioned JSON REST (`/api/*`) via `huma` v2 (OpenAPI 3.1 validation & spec emission) + generated TS types (`openapi-typescript` / `oapi-codegen` / `tygo`) |
+| Frontend PWA | Vite, React, TypeScript, Tailwind CSS, TanStack Router, TanStack Query (IndexedDB cache persistence), `vite-plugin-pwa` (Workbox) |
+| Database & SQL | Local SQLite (`./data/db/media.sqlite`) via pure-Go `modernc.org/sqlite` (`mattn/go-sqlite3` with `-tags "fts5"` as CGO alternative), `sqlc`, raw SQL migrations |
+| Search | SQLite FTS5 (`trigram` tokenizer) + normalized alias B-tree prefix fallback (`< 3` chars) locally; rate-limited TMDB search remotely |
+| Concurrency & jobs | In-process Go scheduler & single-flight sync runner (`context.Context`, `errgroup`, `golang.org/x/time/rate`), fenced SQLite leases, macOS `launchd` |
+| Auth & crypto | Argon2id (`golang.org/x/crypto/argon2`) for household password & optional profile PINs; SHA-256 hashed session tokens in `sessions`; `HttpOnly` cookies |
+| Browser collection | `exec.CommandContext` invoking allowlisted static scripts in `./collectors/` (JSON `stdin`/`stdout`) via Aside CLI/REPL or Playwright |
+| Testing | `go test -race ./...` (unit, WAL/lease concurrency, migration upgrade, auth/CSRF matrix, round-trip restore), Vitest (`web/` & `testdata/`), Playwright |
+| Deployment & access | Single binary bound explicitly to `127.0.0.1:8080` by default; optional private HTTPS LAN/VPN reverse proxy (Caddy / Tailscale Serve) |
 
-Use a supported Node.js LTS release and pin dependencies. A native worker avoids complications of invoking a desktop browser from a Linux container. Do not add GraphQL, Redis, vector storage or a separate queue unless a concrete need emerges.
+### 4.4 SQLite driver, connection pools, and why `sqlc` + raw SQL
 
-### 4.3 Suggested repository layout
+- **Pure-Go driver (`modernc.org/sqlite`)**: Compiles SQLite's amalgamation in pure Go (`CGO_ENABLED=0`) with FTS5 (`trigram` tokenizer included) and SQLite's Online Backup API enabled out of the box, simplifying reproducible builds across Apple Silicon macOS and Linux home servers. Because access sits behind standard `database/sql` + `sqlc` interfaces, CGO `mattn/go-sqlite3` compiled with `-tags "fts5"` remains a drop-in alternative if ever desired.
+- **Process-owned dual pool topology**:
+  - `dbWrite`: Configured with `SetMaxOpenConns(1)` and `BEGIN IMMEDIATE` transactions. Every mutation acquires SQLite's write lock upfront and serializes cleanly in Go without mid-transaction read-to-write `SQLITE_BUSY_SNAPSHOT` deadlocks.
+  - `dbRead`: Configured with `SetMaxOpenConns(max(4, runtime.NumCPU()))` to serve concurrent UI/API reads over snapshot-isolated WAL frames while sync or hydration writes proceed.
+  - **Per-connection `PRAGMA` initialization** (enforced via driver connection hook):
+    ```sql
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 5000;
+    PRAGMA temp_store = MEMORY;
+    ```
+- **Why `sqlc` + versioned raw SQL migrations (`internal/db/migrations/`)**: External-content `FTS5(..., tokenize='trigram')` virtual tables, `AFTER INSERT/UPDATE/DELETE` index-maintenance triggers, scoped partial unique indexes (`WHERE ... IS NOT NULL`), and multi-column `CHECK` constraints across nullable foreign keys are first-class SQLite features that ORMs (such as Drizzle or GORM) either cannot express or repeatedly corrupt during schema-diff generation. Writing explicit `.sql` migrations keeps DDL exact and auditable, while `sqlc` verifies queries against that exact schema at compile time and generates zero-reflection Go types.
+
+### 4.5 Repository layout
 
 ```text
 personal-media-hub/
-  app/                         # Next.js UI and route handlers
-    api/
-    (dashboard)/
-  src/
-    domain/
-      catalog/
-      library/
-      history/
-      subscriptions/
-      recommendations/
+  cmd/
+    mediahub/                    # Single-binary CLI & server entrypoint (serve, sync --once, backup, restore, hash-password)
+  internal/
+    config/                      # Env/flag loader & fail-closed loopback/auth/proxy startup validation
+    auth/                        # Argon2id verifier, household session store, profile PINs, Host/Origin/CSRF/CSP middleware
+    api/                         # Chi + Huma OpenAPI 3.1 route handlers, DTO schemas, embedded SPA handler
+    domain/                      # Pure domain logic: catalog, library, history, subscriptions, recommendations
     db/
-      schema.ts
-      migrations/
-    integrations/
-      tmdb/
-      browser/
-        aside/
-        playwright/
-      providers/
-        netflix/
-        prime-video/
-        disney-plus/
-        hbo-max/
-      importers/
-    sync/
-      runner.ts
-      matching.ts
-      reconciliation.ts
-    security/
-    config/
-  scripts/                     # Sync, backup, restore, launchd setup
-  tests/
-    fixtures/                  # Sanitized provider data only
-  data/                        # Ignored; local DB and import staging
+      migrations/                # Embedded sequential .sql migrations (Phase 1–2 core + Phase 3 sync tables)
+      queries/                   # sqlc-annotated SQL queries
+      sqlc/                      # Generated type-safe Go query & model code
+    tmdb/                        # Rate-limited TMDB client (x/time/rate), async season hydrator, poster cache writer
+    sync/                        # In-process scheduler, single-flight runner, BrowserRuntime, SyncSink, circuit breakers
+    importers/                   # Streaming bounded (<= 10 MiB) Netflix 2-col/GDPR CSV & generic JSON parsers, lossless restore
+    backup/                      # SQLite Online Backup API hot snapshots, retention pruning, versioned JSON export
+  collectors/                    # Static, reviewed Aside REPL / Playwright / CDP scripts (JSON stdin -> JSON stdout)
+    netflix/
+    prime-video/
+    disney-plus/
+    hbo-max/
+  web/                           # Vite + React + TypeScript + Tailwind + TanStack Router/Query PWA (built to web/dist)
+    public/
+    src/
+  testdata/                      # Sanitized collector HTML/JSON snapshots & Netflix 2-col / GDPR CSV fixtures
+  data/                          # Gitignored mutable runtime state (0700 directory permissions)
+    db/                          # media.sqlite (+ -wal, -shm)
+    posters/                     # Locally cached compressed poster thumbnails
+    backups/                     # Consistent SQLite hot backups & scheduled JSON exports
+    browser-profiles/            # Optional dedicated Playwright persistent browser contexts
+    debug/                       # Opt-in sanitized collector diagnostic artifacts
   docs/
+    personal-media-hub-design.md
   .env.example
+  .gitignore
+  README.md
 ```
 
 ## 5. Data model
 
+The Mermaid ER diagram and entity table below correspond **1:1 across all 23 relational tables** (with the derived `media_search_fts` FTS5 external-content virtual index documented in Section 5.2).
+
+**Migration staging across phases**: Phases 1–2 create the 18 core auth, catalog, library, history, import, and subscription tables. The 5 browser-sync tables (`connections`, `provider_profiles`, `sync_runs`, `playback_snapshots`, `provider_watchlist_items`)—along with the `provider_profile_id` and `sync_run_id` foreign-key columns on `watch_events` and `import_records`—are introduced in **Phase 3 migrations** after the Phase 0 integration spike validates real provider payloads.
+
 ```mermaid
 erDiagram
-    PROFILE ||--o{ LIBRARY_ENTRY : owns
-    PROFILE ||--o{ WATCH_EVENT : records
-    MEDIA_TITLE ||--o{ LIBRARY_ENTRY : referenced_by
-    MEDIA_TITLE ||--o{ EPISODE : contains
-    MEDIA_TITLE ||--o{ WATCH_EVENT : viewed
-    EPISODE o|--o{ WATCH_EVENT : identifies
-    MEDIA_TITLE ||--o{ AVAILABILITY : offered_as
-    PROVIDER ||--o{ AVAILABILITY : offers
-    PROVIDER ||--o{ SUBSCRIPTION : bills
-    PROVIDER ||--o{ CONNECTION : connected_via
-    CONNECTION ||--o{ PROVIDER_PROFILE : exposes
-    PROFILE o|--o{ PROVIDER_PROFILE : maps_to
-    CONNECTION ||--o{ SYNC_RUN : executes
-    PROVIDER_PROFILE o|--o{ WATCH_EVENT : originates
-    SYNC_RUN o|--o{ IMPORT_RECORD : captures
-    MEDIA_TITLE o|--o{ IMPORT_RECORD : matches
+    profiles ||--o{ sessions : "active_in"
+    profiles ||--o{ profile_members : "household_has"
+    profiles ||--o{ profile_members : "member_in"
+    profiles ||--o{ library_entries : "owns"
+    profiles o|--o{ watch_events : "records"
+    profiles o|--o{ playback_snapshots : "observes"
+    profiles o|--o{ import_jobs : "uploads"
+    profiles o|--o{ provider_profiles : "maps_to"
+
+    media_titles ||--o{ media_title_aliases : "aliased_as"
+    media_titles ||--o{ episodes : "contains"
+    media_titles o|--o{ external_ids : "identified_by"
+    episodes o|--o{ external_ids : "identified_by"
+    media_titles ||--o{ library_entries : "tracked_in"
+    media_titles ||--o{ availability : "offered_as"
+    media_titles ||--o{ watch_events : "viewed"
+    episodes o|--o{ watch_events : "identifies"
+    watch_events o|--o| watch_events : "superseded_by"
+    media_titles ||--o{ playback_snapshots : "position_for"
+    episodes o|--o{ playback_snapshots : "episode_pos"
+    media_titles ||--o{ provider_watchlist_items : "listed_in"
+
+    providers ||--o{ provider_tmdb_mappings : "maps_tmdb"
+    providers ||--o{ availability : "offers"
+    providers ||--o{ subscription_entitlements : "included_in"
+    providers o|--o{ watch_events : "streamed_on"
+    providers ||--o{ playback_snapshots : "observed_on"
+    providers ||--o{ connections : "connected_via"
+
+    subscriptions ||--o{ subscription_price_periods : "priced_by"
+    subscriptions ||--o{ subscription_entitlements : "entitles"
+
+    connections ||--o{ provider_profiles : "exposes"
+    connections ||--o{ sync_runs : "executes"
+    provider_profiles o|--o{ watch_events : "originates"
+    provider_profiles o|--o{ playback_snapshots : "reports"
+    provider_profiles ||--o{ provider_watchlist_items : "maintains"
+    sync_runs o|--o{ provider_watchlist_items : "verified_in"
+
+    import_jobs o|--o{ import_records : "stages"
+    sync_runs o|--o{ import_records : "stages"
+    media_titles o|--o{ import_records : "matches_title"
+    episodes o|--o{ import_records : "matches_episode"
+    import_records o|--o{ watch_events : "produces"
+
+    settings {
+        text key PK
+        text value_json
+        text updated_at
+    }
 ```
 
-| Entity | Important fields and constraints |
-| --- | --- |
-| `profiles` | `id`, `name`, `preferences_json`; individual or household viewing context |
-| `media_titles` | `id`, `type`, `tmdb_id`, `title`, `original_title`, `release_year`, metadata JSON, `fetched_at`; unique `(type, tmdb_id)` when mapped |
-| `episodes` | `id`, `title_id`, `tmdb_episode_id`, `season_number`, `episode_number`, `air_date`, `runtime_seconds`; unique title/season/episode |
-| `library_entries` | `profile_id`, `title_id`, `watchlist`, `status_override`, `rating`, `notes`, timestamps; unique profile/title |
-| `watch_events` | `id`, `profile_id`, `title_id`, nullable `episode_id`, `provider_id`, `provider_profile_id`, `source`, `external_event_key`, `watched_at`, `date_precision`, `progress_seconds`, `completion_state`, `created_at` |
-| `playback_snapshots` | Profile, title/episode, provider, observed time, nullable progress and duration; latest observation per source |
-| `providers` | `id`, display name, nullable TMDB provider ID, account/home URL |
-| `subscriptions` | Provider, plan, currency, amount in minor units, billing interval, start/end, next renewal, status, optional bundle ID |
-| `subscription_entitlements` | Subscription ID, provider ID; supports bundles without double-counting billing costs |
-| `availability` | Title, provider, region, offer type, source link, observed time, expiry; no guarantee of episode or tier entitlement |
-| `connections` | Provider, adapter, enabled, non-secret browser reference, last success, state |
-| `provider_profiles` | Connection, external profile identifier or stable local alias, nullable local profile ID |
-| `sync_runs` | Connection, start/end, status, cursor/checkpoint, counts, sanitized error |
-| `import_records` | Run/import ID, source key, sanitized source fields, match status, matched title/episode, payload hash |
-| `external_ids` | Source namespace, external identifier, local media/episode reference; unique source and external identifier within entity type |
-| `settings` | Region, language, cache policy, schedule and feature flags; secrets excluded |
+| Table | Phase | Important fields, foreign keys, and constraints |
+| --- | :---: | --- |
+| `sessions` | 1 | `id`, `token_hash` (UNIQUE SHA-256 of cookie secret), nullable `active_profile_id` (`-> profiles.id`), `unlocked_profiles_json`, `created_at`, `last_seen_at`, `expires_at`, `user_agent`, `ip_addr` |
+| `profiles` | 1 | `id`, `name` (UNIQUE), `kind` (`CHECK (kind IN ('individual', 'household'))`), nullable `pin_hash` (Argon2id), `preferences_json`, `created_at`, `updated_at` |
+| `profile_members` | 1 | `household_profile_id` (`-> profiles.id`), `member_profile_id` (`-> profiles.id`); PK `(household_profile_id, member_profile_id)`, `CHECK (household_profile_id <> member_profile_id)` |
+| `media_titles` | 1 | `id`, `type` (`'movie' \| 'tv'`), nullable `tmdb_id`, `title`, `original_title`, `original_language`, `release_year`, `runtime_minutes`, nullable `series_status`, nullable `season_count`, nullable `poster_local_path`, `metadata_json`, `fetched_at`, nullable `episodes_fetched_at`; partial `UNIQUE (type, tmdb_id) WHERE tmdb_id IS NOT NULL` |
+| `media_title_aliases` | 1 | `id`, `title_id` (`-> media_titles.id` CASCADE), `alias`, `normalized_alias`, `language_tag` (`'en'`, `'ko'`, `'original'`, etc.), `source`; `UNIQUE (title_id, normalized_alias)`, B-tree index on `normalized_alias` |
+| `episodes` | 1 | `id`, `title_id` (`-> media_titles.id` CASCADE), nullable `tmdb_episode_id` (UNIQUE), `season_number`, `episode_number`, `name`, `air_date` (`YYYY-MM-DD`), nullable `runtime_seconds`; `UNIQUE (title_id, season_number, episode_number)` |
+| `external_ids` | 1 | `id`, `namespace`, `external_id`, `entity_type` (`'title' \| 'episode'`), nullable `title_id` (`-> media_titles.id` CASCADE), nullable `episode_id` (`-> episodes.id` CASCADE), `confidence`; `CHECK ((entity_type = 'title' AND title_id IS NOT NULL AND episode_id IS NULL) OR (entity_type = 'episode' AND episode_id IS NOT NULL AND title_id IS NULL))`, `UNIQUE (namespace, entity_type, external_id)` |
+| `library_entries` | 1 | `profile_id` (`-> profiles.id` CASCADE), `title_id` (`-> media_titles.id` CASCADE), `watchlist`, `favorite`, nullable `status_override`, nullable `rating` (1–10), `notes`, nullable `dismissed_at`, `created_at`, `updated_at`; PK `(profile_id, title_id)` |
+| `providers` | 1 | `id` (slug), `display_name`, `home_url` (`https:` CHECK), nullable `account_url` (`https:` CHECK), `is_active` |
+| `provider_tmdb_mappings` | 1 | `provider_id` (`-> providers.id` CASCADE), `region`, `tmdb_provider_id`, `tier_kind` (`'standard' \| 'ads' \| 'addon_channel'`), `include_by_default`; PK `(provider_id, region, tmdb_provider_id)` |
+| `availability` | 1 | `id`, `title_id` (`-> media_titles.id` CASCADE), `provider_id` (`-> providers.id` CASCADE), `tmdb_provider_id`, `region`, `offer_type` (`'flatrate' \| 'ads' \| 'free' \| 'rent' \| 'buy'`), nullable `source_link` (`https:` CHECK), `observed_at`, `expires_at`; `UNIQUE (title_id, provider_id, tmdb_provider_id, region, offer_type)` |
+| `watch_events` | 1 (+3) | `id`, nullable `profile_id` (`-> profiles.id`), nullable `provider_profile_id` (`-> provider_profiles.id`, Phase 3), `title_id` (`-> media_titles.id`), nullable `episode_id` (`-> episodes.id`), nullable `provider_id` (`-> providers.id`), nullable `import_record_id` (`-> import_records.id`), `source`, nullable `external_event_key`, `watched_date` (`YYYY-MM-DD` NOT NULL), nullable `watched_at` (UTC RFC3339), nullable `progress_seconds`, `completion_state`, nullable `superseded_by_id` (`-> watch_events.id`), nullable `voided_at`, `created_at`; `CHECK (profile_id IS NOT NULL OR provider_profile_id IS NOT NULL)`, scoped partial unique index on `(profile_id, provider_id, source, external_event_key) WHERE profile_id IS NOT NULL AND external_event_key IS NOT NULL` (plus provider-profile equivalent when `profile_id IS NULL`) |
+| `settings` | 1 | `key` (PK), `value_json`, `updated_at`; stores non-secret household settings (`region`, `language`, `timezone`, `reporting_currency`, `require_profile_pins`, `cache_policy`, `sync_schedule`) |
+| `subscriptions` | 2 | `id`, `name`, `billing_interval` (`'monthly' \| 'annual' \| 'custom_months'`), `interval_months`, `started_on` (`YYYY-MM-DD`), nullable `ended_on`, nullable `next_renewal_on`, `status`, `must_keep` (bool), nullable `commitment_until` (`YYYY-MM-DD`), `notes`, `created_at`, `updated_at` (no `provider_id` or `bundle_id`—unified via `subscription_entitlements`) |
+| `subscription_price_periods` | 2 | `id`, `subscription_id` (`-> subscriptions.id` CASCADE), `currency` (ISO 4217), `amount_minor` (int), `reporting_fx_rate` (explicit manual rate to `settings.reporting_currency`, `1.0` when matching), `effective_from` (`YYYY-MM-DD`), nullable `effective_to` (`YYYY-MM-DD`); non-overlapping per subscription |
+| `subscription_entitlements` | 2 | `subscription_id` (`-> subscriptions.id` CASCADE), `provider_id` (`-> providers.id` CASCADE), nullable `plan_tier`, `cost_weight` (default `1.0`); PK `(subscription_id, provider_id)` |
+| `import_jobs` | 2 | `id`, nullable `profile_id` (`-> profiles.id`), `format` (`'netflix_csv_basic' \| 'netflix_csv_gdpr' \| 'generic_json'`), `source_sha256`, nullable `date_order` (`'MDY' \| 'DMY' \| 'YMD'`), `status`, `counts_json`, nullable `error_message`, `created_at`, nullable `completed_at` |
+| `import_records` | 2 (+3) | `id`, nullable `import_job_id` (`-> import_jobs.id` CASCADE), nullable `sync_run_id` (`-> sync_runs.id` CASCADE, Phase 3), nullable `target_profile_id`, nullable `provider_profile_id`, `source_key`, `sanitized_payload_json`, `payload_sha256`, `match_status`, nullable `matched_title_id`, nullable `matched_episode_id`, `created_at`, nullable `resolved_at`; `CHECK ((import_job_id IS NOT NULL AND sync_run_id IS NULL) OR (import_job_id IS NULL AND sync_run_id IS NOT NULL))` |
+| `connections` | 3 | `id`, `provider_id` (`-> providers.id` CASCADE), `adapter` (`'aside' \| 'playwright' \| 'remote_push'`), `enabled`, `browser_profile_ref`, nullable `lease_owner`, nullable `lease_token` (monotonic fencing token), nullable `lease_expires_at`, nullable `last_success_at`, `health_state`, `health_detail` |
+| `provider_profiles` | 3 | `id`, `connection_id` (`-> connections.id` CASCADE), `external_profile_key`, `display_name`, nullable `profile_id` (`-> profiles.id` SET NULL), `is_kids`; `UNIQUE (connection_id, external_profile_key)` |
+| `sync_runs` | 3 | `id`, `connection_id` (`-> connections.id` CASCADE), `lease_token`, `capability`, `started_at`, nullable `finished_at`, `status`, nullable `checkpoint_cursor`, `counts_json`, `warnings_json`, nullable `sanitized_error` |
+| `playback_snapshots` | 3 | `id`, nullable `profile_id` (`-> profiles.id` CASCADE), nullable `provider_profile_id` (`-> provider_profiles.id` CASCADE), `title_id` (`-> media_titles.id` CASCADE), nullable `episode_id` (`-> episodes.id` CASCADE), `provider_id` (`-> providers.id` CASCADE), nullable `progress_seconds`, nullable `duration_seconds`, `observed_at`; `CHECK (profile_id IS NOT NULL OR provider_profile_id IS NOT NULL)` |
+| `provider_watchlist_items` | 3 | `id`, `provider_profile_id` (`-> provider_profiles.id` CASCADE), `title_id` (`-> media_titles.id` CASCADE), nullable `external_item_key`, `first_seen_at`, `last_seen_at`, nullable `removed_at`, nullable `last_sync_run_id` (`-> sync_runs.id` SET NULL); `UNIQUE (provider_profile_id, title_id)` |
 
-### 5.1 State semantics
+### 5.1 State, precision, tombstone, and profile-mapping semantics
 
-Library state is derived from watch events and released episode metadata, with explicit user overrides. Watchlist membership is independent of completion state. An ongoing show with every released episode watched is `caught_up`, not automatically `completed`. Specials (season zero) are excluded from required completion by default.
+- **Canonical local library vs remote watchlists**: `library_entries` is strictly user-owned local state. Provider watchlists populate `provider_watchlist_items` as separate source memberships (viewable as provider badges/filters or one-click promoted to `library_entries`). Remote removals only set `provider_watchlist_items.removed_at` and never mutate `library_entries`. Setting `library_entries.dismissed_at` suppresses unwanted titles from Discover and Recommendations without fabricating watch history.
+- **Episode hydration guard on series status**: Derived series state distinguishes `caught_up` (`series_status` ongoing) from `completed` (`series_status IN ('ended', 'canceled')`), excluding season `0` specials by default. Crucially, the domain layer **never derives `caught_up` or `completed` while `media_titles.episodes_fetched_at IS NULL`**—preventing newly imported TV shows with `0` cached episodes from falsely displaying as completed before background TMDB season hydration finishes.
+- **Calendar-date vs UTC-instant precision & append-only corrections**:
+  - `watch_events.watched_date` (`YYYY-MM-DD` text) is mandatory and stores date-only CSV imports verbatim without converting through UTC midnight (which otherwise shifts dates backward in US timezones). `watched_at` (nullable UTC RFC3339) is set only when an exact timestamp is observed; when set, `watched_date` is projected in `settings.timezone`.
+  - User edits never overwrite or delete imported rows: retracting a mistaken viewing sets `voided_at`, and modifying a viewing inserts a replacement row (`source = 'correction'`) and sets `superseded_by_id` on the original row. Keeping the tombstoned original row intact with its `external_event_key` guarantees subsequent CSV imports or collector syncs remain idempotent and never resurrect user-corrected mistakes.
+- **Unmapped shared provider profiles**: `watch_events.profile_id` is nullable whenever `provider_profile_id` is set. Activity collected from an unmapped or shared living-room provider profile is stored with `profile_id = NULL`, isolated from every individual viewer's library and recommendations, and held in `/api/history/unmapped` until mapped to an `individual` or `household` profile.
 
-History records and playback observations are distinct. A provider listing a title in its history is evidence of viewing, not necessarily completion. Store unknown progress as `null`, not zero or 100%. Imported date-only events retain date precision; never invent viewing timestamps or minutes watched.
+### 5.2 Localized & Korean search (`media_title_aliases` + FTS5 `trigram`)
 
-A household profile represents intentionally shared viewings. Do not infer who watched based solely on a shared provider profile. Support manual mapping or leave the record unresolved.
+`media_titles` and `media_title_aliases` store canonical, original, translated, and romanized titles (for example, English `Squid Game` alongside Korean `오징어 게임`). SQL triggers synchronize alias rows into an external-content FTS5 virtual table configured with `tokenize = 'trigram case_sensitive 0'`.
 
-## 6. Catalog and streaming availability
+- **Queries with `>= 3` Unicode characters (runes)**: Execute against `media_search_fts MATCH`, giving fast case-insensitive substring and phrase matching across both Latin and Hangul scripts without word-segmentation gaps.
+- **Queries with `< 3` characters**: Because trigram indexes require at least 3 runes (missing short titles such as `킹덤` (`Kingdom`, 2 Hangul syllables) or `Up`), the repository layer automatically falls back to an indexed prefix/exact query (`normalized_alias LIKE ? || '%'`) over `media_title_aliases(normalized_alias)`.
+- **Remote fallback**: When online and the user requests catalog search, local hits merge with rate-limited TMDB `/3/search/multi` results (`language` from settings plus original-language matching for non-ASCII queries), caching newly viewed titles and aliases on demand.
 
-Use TMDB's movie/TV search, discovery, details, season details and watch-provider endpoints. Maintain region and preferred language as settings (initial defaults: US and en-US, with support for Korean and original-language titles).
+## 6. Catalog, availability, and local media caching
 
-Example discovery request (values supplied from the local provider registry):
+Use TMDB's search, discovery, movie/TV details, season details, alternative titles, and watch-provider endpoints with configurable default region (`US`), language (`en-US`), and timezone (`America/New_York`).
+
+Example discovery query constructed dynamically from `subscription_entitlements` joined with `provider_tmdb_mappings` (`region = 'US' AND include_by_default = 1`, e.g., Netflix Standard `8` + Netflix Standard with Ads `1796`, Disney+ `337`):
 
 ```http
-GET /3/discover/tv?watch_region=US&with_watch_providers=8%7C337&with_watch_monetization_types=flatrate&sort_by=popularity.desc
+GET /3/discover/tv?watch_region=US&with_watch_providers=8%7C1796%7C337&with_watch_monetization_types=flatrate%7Cads&sort_by=popularity.desc
 ```
 
-Use provider IDs obtained from the provider API, not hard-coded mappings in production. `flatrate` is a catalog classification, not proof that a particular household plan includes the title. Keep rent/buy offers separate. Check individual title availability before showing a confident availability claim and show when the information was last refreshed.
+Modeling `provider_tmdb_mappings(provider_id, region, tmdb_provider_id, tier_kind, include_by_default)` solves TMDB's split watch-provider IDs across ad-supported tiers and regional catalog variants while keeping paid add-on channels (`tier_kind = 'addon_channel'`, `include_by_default = 0`, such as Prime Video Channels or Apple TV Channels) excluded unless explicitly entitled. `flatrate`/`ads` offers remain catalog hints rather than proof of plan-tier entitlement; `rent` and `buy` offers stay segregated and never qualify a title as "included with your subscriptions."
 
-### 6.1 Caching
+### 6.1 Rate limiting, async hydration, and poster caching
 
-- Cache only needed data in accordance with current TMDB terms; do not mirror the entire catalog.
-- Suggested refresh intervals, subject to applicable terms: availability 24 hours, ongoing series metadata 24 hours, other details 7 days.
-- Use bounded pagination, request timeouts, rate-limit backoff and stale-data indicators.
-- Retain the user's own library independently of metadata cache expiry.
-- Include TMDB and JustWatch attribution where required; use their documented availability links, not fabricated provider URLs.
+- **Token-bucket rate limiting**: All outbound TMDB calls pass through a single in-process `golang.org/x/time/rate.Limiter` (default 20 req/s steady, burst 30) with `429 Retry-After` respect, `10s` per-request timeouts, and stale-if-error fallback.
+- **Asynchronous season/episode hydration**: Large imports resolve `media_titles` first and enqueue TV series onto an in-process background hydration worker that fetches `/3/tv/{id}` (`series_status`, `season_count`) and `/3/tv/{id}/season/{n}` (`episodes`), setting `episodes_fetched_at` atomically once all regular seasons are stored.
+- **Local poster thumbnail cache (`./data/posters/`)**: Poster thumbnails (`w342` WebP/JPEG) for library, watchlist, and cached discovery titles are downloaded once, validated (MIME type, `<= 2 MiB` byte cap, image header decode), saved under `./data/posters/`, and served from `/api/posters/:file`. Offline LAN and PWA sessions render full artwork without external requests to `image.tmdb.org`.
+- **Refresh TTLs & attribution**: Availability refreshes after 24 hours, returning/in-production TV metadata after 24 hours, and ended movies/series after 7 days, in compliance with TMDB terms (never mirroring the full catalog). Display TMDB and JustWatch attribution and validate every persisted `source_link` via `net/url` to allow `https:` schemes only.
 
-## 7. Streaming account integration
+## 7. Streaming account integration and import parsers
 
-### 7.1 Aside-first approach
+### 7.1 Hardened subprocess boundary (`BrowserRuntime`)
 
-Aside documents a local CLI, MCP server and a deterministic browser REPL. Its public HTTP API is for installer downloads, not remote task execution. Use the installed CLI from a local worker; MCP and agent prompts are optional development aids rather than required runtime components.
+Aside Browser provides a local CLI and browser REPL (`aside`); Playwright persistent contexts provide an open-source alternative. Collectors run strictly on the user's machine against streaming accounts the user signed into manually inside a dedicated browser profile, reading only user-visible account data where permitted and never bypassing sign-in, MFA, CAPTCHA, access controls, or DRM.
 
-The user signs into each streaming service normally in a dedicated browser environment where supported. Collectors read only the data exposed to that user, where provider terms permit. They do not bypass sign-in, MFA, CAPTCHA, access controls or DRM. Do not automate a provider that prohibits the intended access; use official export or manual entry instead.
+To prevent command and script injection (`H4`), `BrowserRuntime` enforces four invariants:
 
-A documented basic REPL example is:
+1. **No shell, no dynamic JS string interpolation**: Never invoke `sh -c` or construct `aside repl "... ${cursor} ..."` strings. `(providerId, capability)` resolves via a static Go map to a reviewed script file inside `./collectors/`.
+2. **Executable & script path verification**: Before `exec.CommandContext`, verify that the configured binary (`ASIDE_CLI_PATH` or Playwright runner) and collector script are regular files owned by the running UID (or root) with neither group-write nor world-write permissions (`mode.Perm() & 0o022 == 0`).
+3. **Structured JSON over `stdin` / bounded `stdout`**: Pass collector inputs (`provider_profile_key`, `cursor`, `since`, `max_items`) exclusively as serialized JSON over `stdin`. Read `stdout` and `stderr` through `io.LimitReader` (`<= 10 MiB`) under a strict context deadline, with sanitized diagnostics.
+4. **Environment scrubbing**: Spawn subprocesses with an explicit minimal `Env` allowlist (`PATH`, `HOME`, `TMPDIR`, browser profile dir)—never inheriting `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, `SYNC_INGEST_TOKEN`, or `TMDB_READ_TOKEN`.
 
-```bash
-aside repl "const p = await openTab('https://example.com')"
-```
+### 7.2 Go collector and `SyncSink` interfaces
 
-The actual streaming scripts, CLI output format, profile isolation, non-interactive operation and ability to reuse logged-in sessions must be validated against the installed version. Aside integration code below is an application-level design, not a vendor SDK.
+```go
+package sync
 
-### 7.2 Runtime and provider boundaries
+import (
+	"context"
+	"encoding/json"
+	"time"
+)
 
-```typescript
-type Capability = 'history' | 'watchlist' | 'progress' | 'billing';
-type CollectionStatus = 'complete' | 'partial' | 'auth_required' |
-  'unsupported' | 'failed';
+type Capability string       // "history" | "watchlist" | "progress" | "billing"
+type CollectionStatus string // "complete" | "partial" | "auth_required" | "unsupported" | "failed"
 
-type CollectionResult<T> = {
-  status: CollectionStatus;
-  records: T[];
-  nextCursor?: string;
-  observedAt: string;
-  warnings: string[];
-};
-
-interface BrowserRuntime {
-  // scriptId resolves only to a locally installed, reviewed script.
-  run(scriptId: string, input: unknown): Promise<unknown>;
+type CollectInput struct {
+	Capability         Capability `json:"capability"`
+	ProviderProfileKey string     `json:"provider_profile_key"`
+	Cursor             string     `json:"cursor,omitempty"`
+	Since              string     `json:"since,omitempty"`
+	MaxItems           int        `json:"max_items"`
 }
 
-interface ProviderCollector {
-  providerId: string;
-  capabilities: ReadonlySet<Capability>;
-  collect(input: {
-    capability: Capability;
-    providerProfileId: string;
-    cursor?: string;
-    since?: string;
-  }): Promise<CollectionResult<unknown>>;
+// PageAssertion supplies mandatory DOM verification signals for the empty-snapshot circuit breaker.
+type PageAssertion struct {
+	AuthenticatedMarkerSeen bool   `json:"authenticated_marker_seen"`
+	EmptyStateSentinelSeen  bool   `json:"empty_state_sentinel_seen"`
+	ObservedURL             string `json:"observed_url"`
+}
+
+type CollectionResult struct {
+	Status     CollectionStatus  `json:"status"`
+	Records    []json.RawMessage `json:"records"`
+	NextCursor string            `json:"next_cursor,omitempty"`
+	ObservedAt time.Time         `json:"observed_at"`
+	Assertion  PageAssertion     `json:"assertion"`
+	Warnings   []string          `json:"warnings,omitempty"`
+}
+
+type BrowserRuntime interface {
+	// scriptID must exist in the static reviewed collector registry.
+	Run(ctx context.Context, scriptID string, input CollectInput) (CollectionResult, error)
+}
+
+type ProviderCollector interface {
+	ProviderID() string
+	Capabilities() []Capability
+	Collect(ctx context.Context, input CollectInput) (CollectionResult, error)
+}
+
+type LeaseFence struct {
+	ConnectionID string `json:"connection_id"`
+	LeaseOwner   string `json:"lease_owner"`
+	LeaseToken   int64  `json:"lease_token"`
+}
+
+// SyncSink decouples collector execution from database persistence:
+// LocalDBSyncSink commits directly in-process via BEGIN IMMEDIATE;
+// HTTPSyncSink posts to POST /api/internal/sync-results for split-host setups.
+type SyncSink interface {
+	Commit(ctx context.Context, fence LeaseFence, batch ValidatedBatch) (CommitSummary, error)
 }
 ```
 
-Implement a validated provider-specific payload schema behind each collector. Keep browser navigation primitives separated from provider parsers, so the latter can be reused with Playwright or test fixtures. No remote API accepts arbitrary script text. The host invokes the CLI with an argument array (not interpolated shell commands), a timeout, fixed script paths, and bounded output. Parse and validate output before any database writes.
+### 7.3 Netflix official CSV variants & bounded upload parsing
 
-### 7.3 Provider feasibility matrix
+All file uploads (`POST /api/imports` and `POST /api/restore`) wrap the HTTP body in `http.MaxBytesReader` (`<= 10 MiB`), stream-parse directly without writing client-supplied filenames to disk, compute `source_sha256`, and bound individual field lengths.
+
+The Netflix importer natively supports **both** official Netflix export formats:
+
+| Variant | Columns & characteristics | Normalization, date, and deduplication rules |
+| --- | --- | --- |
+| **Basic `ViewingActivity.csv`** (Account -> Viewing Activity -> Download all) | 2 columns (`Title,Date`), single-profile export with no profile name, no timestamps, no duration, and locale-dependent short dates (`3/4/26`, `25/11/2026`) | 1. Requires explicit `target_profile_id`.<br>2. **Ambiguous date guard**: Pre-scans all rows; if no day component `> 12` disambiguates `MM/DD` vs `DD/MM`, holds `import_jobs.status = 'pending_confirmation'` until the user confirms `MDY` or `DMY`. Writes `watched_date` (`YYYY-MM-DD`) with `watched_at = NULL`.<br>3. **Colon title parsing**: Matches longest known series-title prefix in `media_title_aliases` plus localized season/part markers (`Season N`, `Limited Series`, `Part N`, `시즌 N`) rather than splitting naively on the first `:`.<br>4. **Multiset deduplication**: Assigns 0-based `occurrence_index` per `(profile_id, 'netflix_csv', watched_date, normalized_title)` within the file so legitimate same-day rewatches survive while re-importing overlapping CSVs creates zero duplicates. |
+| **GDPR / Privacy archive `CONTENT_INTERACTION/ViewingActivity.csv`** | Multi-column (`Profile Name`, `Start Time` UTC, `Duration`, `Attributes`, `Title`, `Supplemental Video Type`, `Device Type`, `Bookmark`, `Latest Bookmark`, `Country`) | 1. Skips trailers/hooks/promos where `Supplemental Video Type` is non-empty (unless explicitly included).<br>2. Maps `Profile Name` through configured profile mappings (holding unmapped shared profiles for review rather than guessing).<br>3. Stores exact UTC `watched_at`, projects `watched_date` in household timezone, populates `progress_seconds` from `Duration`, and deduplicates via `(profile_id, 'netflix', 'netflix_csv', sha256(ProfileName + StartTime + Title))`. |
+
+### 7.4 Provider feasibility matrix
 
 | Provider / method | History | Watchlist / progress | Billing | Initial action |
 | --- | --- | --- | --- | --- |
-| Netflix official CSV | Documented export | Not covered by basic CSV | No | Implement first |
-| Netflix via Aside | Candidate | Candidate | Candidate | Validate after CSV |
-| Prime Video via Aside | Unverified | Unverified | Unverified | Test if subscribed |
-| Disney+ via Aside | Unverified | Unverified | Unverified | Test if subscribed |
-| HBO Max via Aside | Unverified | Unverified | Unverified | Test if subscribed |
-| Apple TV / Hulu / other | Unverified | Unverified | Unverified | Prioritize actual subscriptions |
-| Manual tracking | Yes | Yes (local only) | Yes | Always available |
+| Netflix official CSV (2-col & GDPR) | Documented export | Not in 2-col; bookmark in GDPR | Separate in GDPR | Implement first (Phase 2) |
+| Netflix via Aside / Playwright | Candidate | Candidate | Candidate | Validate in Phase 0 spike |
+| Prime Video via Aside / Playwright | Unverified | Unverified | Unverified | Spike if subscribed |
+| Disney+ via Aside / Playwright | Unverified | Unverified | Unverified | Spike if subscribed |
+| HBO Max via Aside / Playwright | Unverified | Unverified | Unverified | Spike if subscribed |
+| Apple TV+ / Hulu / other | Unverified | Unverified | Unverified | Prioritize actual household plans |
+| Manual & batch episode tracking | Yes | Yes (canonical local) | Yes | Phase 1 baseline |
 
-Browser automation does not directly observe native Apple TV or iPhone playback. Cross-device viewing synchronization works only if the streaming service exposes those viewings in its account data. Historical activity, continue-watching lists and provider watchlists may have different completeness and semantics.
+Browser collectors do not intercept native Apple TV or iOS video playback; cross-device sync works strictly to the extent the streaming service reflects TV/mobile playback in its web-accessible account activity or continue-watching surfaces.
 
-### 7.4 Why deterministic collection before AI agents?
+### 7.5 Deterministic collection before AI agents & runtime alternatives
 
-Use scripts for repeatable reads and local parsers for normalization. If a website changes, stop the collector, record a diagnostic and repair it manually or with an opt-in AI-assisted workflow. Do not silently replace a failed parser with agent-generated results or run newly generated code unattended. Any AI output is untrusted, staged for review, and must meet the same schema and provenance rules.
+Collectors execute static reviewed parsers against expected DOM/JSON structures. When a provider alters its markup, the collector fails closed, logs a sanitized diagnostic, and surfaces a health alert for developer repair—never falling back to unattended LLM-generated code or unverified agent guesses. Playwright with a dedicated persistent profile under `./data/browser-profiles/` implements the identical `BrowserRuntime` JSON `stdin`/`stdout` protocol if Aside's pricing, privacy terms, or stability prove unsuitable.
 
-### 7.5 Alternatives
-
-- Playwright: open-source automation runtime using a separate persistent browser profile. Prefer if Aside's costs, privacy model or runtime reliability are unacceptable.
-- Browser extension: useful for live web playback scrobbling, but does not automatically capture native TV viewing.
-- Official exports: dependable fallback wherever available; no ongoing browser automation necessary.
-
-Aside is an acceleration tool rather than a reason to change the local application architecture.
-
-## 8. Synchronization and reconciliation
+## 8. Synchronization, fenced leases, and circuit breakers
 
 ```mermaid
 sequenceDiagram
-    participant J as Worker
-    participant C as Collector
-    participant B as Browser
-    participant D as SQLite
-    J->>D: Acquire per-connection lease / read checkpoint
-    J->>C: Collect capability and profile
-    C->>B: Read authorized account data
-    B-->>C: Source observations
-    C-->>J: Records + status + cursor
-    J->>J: Validate, normalize, resolve identities
-    J->>D: Stage observations and unresolved matches
-    J->>D: Transactionally merge accepted records
-    J->>D: Commit checkpoint and sync status
-    J->>D: Release lease
+    participant S as In-Process Runner
+    participant W as SQLite (dbWrite)
+    participant B as BrowserRuntime / Collector
+    participant K as SyncSink
+
+    S->>W: BEGIN IMMEDIATE — acquire lease (lease_owner, lease_token++, lease_expires_at)
+    W-->>S: LeaseFence granted + checkpoint cursor
+    S->>B: exec.CommandContext (JSON stdin -> bounded JSON stdout)
+    B-->>S: CollectionResult + PageAssertion
+    S->>S: Run Empty-DOM & >50% Mass-Drop Circuit Breakers
+    S->>S: Validate schema, normalize, resolve external_ids & aliases
+    S->>K: Commit(ctx, LeaseFence, ValidatedBatch)
+    K->>W: BEGIN IMMEDIATE — verify connections.lease_token == fence.LeaseToken
+    W-->>K: Fence valid (abort if expired/superseded across sleep/wake)
+    K->>W: Stage import_records, merge watch_events / snapshots / provider_watchlist_items
+    K->>W: Save checkpoint, health_state, release lease, COMMIT
 ```
 
-1. Select a connection and provider profile. Acquire a lease so repeated sync triggers cannot overlap.
-2. Fetch incremental history when possible; otherwise retrieve a bounded recent snapshot or official export.
-3. Validate types, dates, provider identity and completeness. Reject malformed or oversized payloads.
-4. Map provider identifiers to canonical titles; otherwise match normalized localized title, type, release year, episode numbering and episode name against TMDB.
-5. Auto-accept only high-confidence unambiguous matches; send the rest to a manual review queue. Cache approved mappings.
-6. Deduplicate using stable provider event IDs where available. For date-only or ID-less records, use a stable source key and conservative multiset reconciliation; retain uncertainty rather than claiming exact repeat counts.
-7. Commit staged observations, accepted changes and checkpoint transactionally. A partial response may add verified observations, but must never imply that missing entries were deleted.
-8. Record counts, health and errors. Retry transient failures with bounded exponential backoff; stop on authentication or policy errors and request manual intervention.
+### 8.1 Fenced leases across macOS sleep/wake and split-host option (`H2`)
 
-### 8.1 Conflict rules
+In-memory mutexes alone cannot protect long-running browser collections across macOS laptop sleep/wake cycles (where process monotonic clocks pause while wall-clock lease TTLs elapse, or where `mediahub sync --once` / a remote collector runs concurrently).
 
-| Data | Merge policy |
+- **Database-enforced fencing**: `connections` stores `lease_owner`, a monotonically incremented integer `lease_token`, and UTC `lease_expires_at`. Acquiring a lease runs inside `BEGIN IMMEDIATE`, increments `lease_token`, and records it on `sync_runs`.
+- **Commit-time token check**: Every `SyncSink.Commit` opens `BEGIN IMMEDIATE` and verifies `SELECT lease_token FROM connections WHERE id = ?` matches `fence.LeaseToken` before writing a single observation. If the laptop slept past `lease_expires_at` and a newer run acquired `lease_token + 1`, the awakened stale goroutine aborts cleanly with zero out-of-order writes.
+- **In-process single-flight + `SyncSink` transport**: An in-process single-flight coordinator additionally serializes browser invocations sharing the same browser profile. When running all-in-one on a Mac, `LocalDBSyncSink` commits directly to `dbWrite`; if the core server later moves to a headless Linux/Mac mini while Aside stays on a desktop Mac, the collector switches to `HTTPSyncSink`, posting identical fenced payloads to `POST /api/internal/sync-results` authenticated via `SYNC_INGEST_TOKEN`.
+
+### 8.2 Empty-DOM and mass-drop snapshot circuit breaker (`H3`)
+
+Streaming web apps routinely render `0` items—or a truncated DOM—during A/B markup rollouts, profile-selection interstitials, regional redirects, or stalled client hydration. Treating an unverified empty response as an authoritative snapshot would wipe `provider_watchlist_items`. Three circuit-breaker rules prevent this:
+
+1. **Mandatory empty-watchlist sentinel**: A collector result with `status == "complete"` and `len(records) == 0` is accepted as genuinely empty **only** if `assertion.AuthenticatedMarkerSeen == true` (verified signed-in account/profile DOM element) **and** `assertion.EmptyStateSentinelSeen == true` (verified provider-specific "Your watchlist is empty" DOM element). If either marker is absent, the runner overrides `status` to `"failed"`, sets `connections.health_state = 'circuit_open'`, and performs **zero** removals.
+2. **>50% drop downgrade**: When a `provider_profile` currently has `>= 5` active (`removed_at IS NULL`) `provider_watchlist_items` and a new `"complete"` snapshot would remove `> 50%` of them, the runner automatically downgrades the run to `status = "partial"` with warning `mass_drop_circuit_breaker`, inserts any newly observed items, suppresses all `removed_at` updates, and requires explicit user confirmation in Settings before applying mass removals.
+3. **Strict local isolation**: Even validated remote watchlist removals only stamp `provider_watchlist_items.removed_at` and never touch canonical `library_entries`.
+
+### 8.3 Conflict rules
+
+| Data domain | Reconciliation policy |
 | --- | --- |
-| Watch history | Append-only observations; user corrections can supersede mistaken entries; preserve source provenance |
-| Local watchlist | Canonical user-controlled list; provider watchlists are imported as separate source memberships |
-| Provider removals | Apply only to that provider's membership after a known-complete snapshot; never remove a local entry |
-| Playback progress | Latest reliable observation per source; explicit user overrides take precedence |
-| Subscription details | Manual source of truth in MVP; later billing observations are suggestions until approved |
-| Ambiguous identity | Stage for review; do not alter completion state |
+| Watch history (`watch_events`) | Append-only; user edits create `correction` rows + `superseded_by_id` or `voided_at` tombstones; re-imports stay idempotent |
+| Canonical watchlist (`library_entries`) | Strictly user-controlled local state; never modified or deleted by provider collectors |
+| Provider watchlists (`provider_watchlist_items`) | Per-provider membership; `removed_at` applied only on sentinel-verified `complete` snapshots passing the `<= 50%` drop guard |
+| Unmapped provider profiles | Stored with `profile_id = NULL` + `provider_profile_id`; held out of personal libraries until explicitly mapped |
+| Playback progress (`playback_snapshots`) | Latest verified observation per `(provider_profile_id, title_id, episode_id)`; manual completion overrides take precedence |
+| Subscriptions | Manual source of truth; optional Phase 3 billing observations stage as read-only suggestions until user-approved |
+| Ambiguous title/episode matches | Staged in `import_records` with `match_status = 'needs_review'`; never mutate completion state until confirmed |
 
-### 8.2 Schedule and reliability
+### 8.4 Schedule and `launchd` reliability
 
-Start with a manual `Sync now` action. Add daily history/progress collection, weekly billing collection if validated, and on-demand watchlist imports. Configure launchd as a user-level LaunchAgent if the worker requires an interactive macOS browser session. It cannot guarantee execution while the laptop is asleep, logged out, or the browser is unavailable. On next startup, run overdue eligible jobs using persisted checkpoints. Run browser collection serially initially; set timeouts and a bounded retry budget.
+`mediahub serve` runs as a single user-level macOS `launchd` LaunchAgent (`KeepAlive = true`) when browser collection requires an interactive GUI login session. Its in-process scheduler checks due jobs on startup and after macOS wake notifications (`LastSuccessAt` + configured interval: manual `Sync now` initially, then optional daily history/progress and weekly watchlist refreshes), running browser collectors serially with bounded exponential backoff on transient errors and immediate pause on `auth_required` or `circuit_open`. One-shot CLI runs (`mediahub sync --once`) call the running daemon's local API or, if stopped, acquire the same SQLite fenced lease directly.
 
 ## 9. Recommendation engine
 
-No AI API is needed. Generate candidates from TMDB discovery, similar titles and the cached catalog. Build a preference profile using positive ratings, viewing history, explicit preferred languages, genres and keywords. Do not treat every historical viewing as positive feedback.
+Recommendations require zero external AI APIs. Candidates come from cached catalog entries, TMDB discovery, and TMDB recommendations/similar endpoints for positively rated or completed library titles. Only positive signals (high ratings, favorites, completed/rewatched titles) contribute positive affinity; abandoned (`dropped`), retracted (`voided_at`), or `dismissed_at` titles act as negative signals or hard exclusions.
 
 ### 9.1 Candidate filtering
 
-- For the subscription-only feed, require a recent matching regional subscription-type offer from an active entitlement; label stale or unknown availability separately.
-- Exclude dropped, dismissed and already completed titles unless rewatching is selected.
-- Apply optional user filters: language, genre, runtime, release year, completed series, episode count.
-- Keep continue-watching separate from new-title recommendations.
+- **Subscription-only feed**: Require a non-expired regional `flatrate` or `ads` `availability` row mapped via `provider_tmdb_mappings` to an active `subscription_entitlements` provider; surface stale or unverified availability under a clearly labeled badge.
+- **Hard exclusions**: Exclude titles with `dismissed_at IS NOT NULL`, `status_override = 'dropped'`, or already `completed` status (unless a "Rewatch favorites" filter is active). Keep `continue_watching` strictly separate from new-title discovery.
+- **User & household filters**: Language, genre, runtime ceiling, release-year window, movie vs TV, completed-series-only (`series_status IN ('ended', 'canceled')`), and episode-count budget.
 
-### 9.2 Initial scoring (illustrative weights)
+### 9.2 Two-stage scoring and greedy MMR diversity reranking
+
+To keep per-title relevance well-defined while preventing monotonous top-N feeds (for example, ten consecutive dark crime thrillers from one franchise), scoring is explicitly split into two stages:
+
+**Stage 1 — Intrinsic candidate score (`base_score` in `[0, 1]`)**:
 
 ```text
-score = 0.35 * content_affinity
-      + 0.25 * explicit_preference_affinity
-      + 0.20 * quality_prior
-      + 0.10 * freshness
-      + 0.10 * diversity_bonus
+base_score(c) = 0.40 * content_affinity(c)
+              + 0.30 * explicit_preference_affinity(c)
+              + 0.20 * bayesian_quality_prior(c)
+              + 0.10 * freshness(c)
 ```
 
-Normalize features to 0–1. Use a rating prior adjusted for vote count, damp popularity bias, and diversify the final feed. Cold-start profiles use selected preferences and well-rated candidates. For joint recommendations, average individual affinity scores with a penalty for strongly disliked titles. Show rule-based reasons such as shared genre, preferred language or similarity to a liked show; do not display an uncalibrated score as a probability of enjoyment.
+- `bayesian_quality_prior` applies a vote-count-shrunk rating (`(v / (v + m)) * R + (m / (v + m)) * C`) with log-popularity damping so niche acclaimed titles compete fairly with blockbusters.
+- For `household` profiles, individual `base_score` values are computed across mapped `profile_members` and combined as `mean(member_scores) - veto_penalty` (penalizing titles any member rated `<= 4`, `dropped`, or `dismissed`).
 
-Optional later work: local embeddings using Transformers.js and sqlite-vec, or an Ollama/MLX model to translate natural-language requests into validated filters. Neither is needed for the MVP.
+**Stage 2 — Greedy Maximal Marginal Relevance (MMR) + category-cap reranking**:
+
+Over the top `K = 100` candidates by `base_score`, iteratively build the ordered recommendation list `S` of size `N`:
+
+```text
+next_pick = argmax_{c in TopK \ S} [ (1 - lambda) * base_score(c) - lambda * max_{s in S} similarity(c, s) ]
+```
+
+where `lambda = 0.15` and `similarity(c, s)` measures weighted Jaccard overlap across primary genres, TMDB keywords, franchise/collection ID, and primary streaming provider, paired with a sliding-window cap (at most 2 items from the same primary genre cluster or franchise within any 5-item window). Each card displays deterministic rule-based reason tags (e.g., *"Matches Korean mystery favorites"*, *"Included with Max"*, *"Joint pick for Household"*) rather than raw uncalibrated decimals.
+
+Optional Phase 2+ enhancements—such as local `sqlite-vec` embeddings or an Ollama/MLX natural-language-to-filter translator—remain strictly opt-in and non-essential.
 
 ## 10. Subscription intelligence
 
-Store actual plans with start/end dates, billing interval and currency. Normalize annual plans into monthly equivalents for reporting, but distinguish those estimates from actual payments. Avoid double-counting bundles. Renewals and cancellation status are user-entered unless a confirmed integration supplies them.
+Subscriptions unify single-service plans and multi-service bundles cleanly through three tables: `subscriptions` (billing contract, interval, renewal, `must_keep`, `commitment_until`), `subscription_price_periods` (`currency`, `amount_minor`, `reporting_fx_rate`, `effective_from`, `effective_to`), and `subscription_entitlements` (`subscription_id`, `provider_id`, `cost_weight`).
 
 | Metric | Definition |
 | --- | --- |
-| Monthly equivalent cost | Sum of active plan costs normalized to one month |
-| Upcoming renewals | User-recorded next billing dates, sorted by date |
-| Watchlist coverage | Distinct desired titles available through selected entitlements / eligible watchlist titles |
-| Cost per observed hour | Allocated plan cost / measured viewing hours, only if duration coverage is adequate |
-| Utilization proxy | Distinct observed titles or viewing events when duration is missing |
+| Monthly equivalent spend | Sum of active `subscriptions` normalized to 1 month (`amount_minor * reporting_fx_rate / interval_months`) using the price period active today in `settings.reporting_currency` |
+| Historical window cost | Day-by-day integral over `[start_date, end_date]` using whichever `subscription_price_periods` row was effective on each date—preserving historical accuracy across price hikes |
+| Cost per observed hour | Historical window cost allocated to a subscription or entitled provider (`cost_weight`) divided by verified viewing hours in `[start_date, end_date]` (shown only when duration coverage `>= 70%`) |
+| Utilization proxy | Distinct watched titles and active `watch_events` count when duration metadata (such as 2-column Netflix CSV) is unavailable |
+| Watchlist coverage | Distinct `want_to_watch` / `watching` titles with current `flatrate`/`ads` availability under candidate entitlements divided by total eligible desired titles |
 
-For rotation, enumerate combinations of candidate subscriptions (small household service count). Minimize monthly equivalent cost subject to a coverage target, must-keep plans, minimum commitment periods and bundle constraints. Compare against current coverage; disclose missing/stale availability, annual-plan sunk costs, and reactivation uncertainty. Suggestions are informational, not automated account changes.
+**Currency & bundle rules**: All cross-subscription rollups happen in `settings.reporting_currency` (default `USD`); a plan billed in another currency requires an explicit user-supplied `reporting_fx_rate` on its price period rather than silent external FX lookups. Bundles count once in total spend and allocate across entitled providers proportionally via `cost_weight`.
+
+**Constraint-aware rotation planner**: Evaluates candidate subsets of household subscriptions (`2^k` enumeration for typical `k <= 12` plans) to minimize monthly equivalent cost for a user-chosen watchlist coverage target while honoring:
+1. `must_keep = true` plans (never suggested for pause/cancel),
+2. `commitment_until > today` lock-ins (annual prepaid or promotional commitments treated as fixed through expiry), and
+3. Atomic bundle boundaries (comparing keeping a bundle vs replacing it with standalone plans).
+
+All rotation outputs disclose stale availability windows, sunk annual costs, and reactivation price risks, and never trigger automated account actions.
 
 ## 11. Local API surface
 
-REST endpoints are sufficient. All mutations require a validated authenticated household session (or a separate local worker identity). Use pagination for lists and explicit error codes. The worker can call domain services directly when running on the same host.
+All application endpoints live under `/api/*`, backed by an OpenAPI 3.1 specification (`huma`) from which `web/src/api/` TypeScript types are generated at build time.
+
+**Uniform security matrix**:
+- **Public endpoints**: Only `GET /api/health` (returns minimal `{"status":"ok"}` with zero counts or personal metadata) and `POST /api/auth/login` (rate-limited).
+- **Session-protected endpoints**: **Every other `GET` and mutation endpoint** requires a valid `HttpOnly` household session cookie (`401 Unauthorized` otherwise), plus server-side profile PIN verification when accessing a PIN-locked profile (`403 Forbidden`), plus `Origin`/`Sec-Fetch-Site` and `X-CSRF-Token` validation on all `POST`/`PUT`/`PATCH`/`DELETE` requests.
+- **Internal split-host ingest**: `POST /api/internal/sync-results` accepts a dedicated scoped `SYNC_INGEST_TOKEN` bearer HMAC header alongside a valid `LeaseFence`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/search?q=...` | Local and remote catalog lookup |
-| GET | `/api/discover` | Subscription-aware discovery |
-| GET | `/api/titles/:id` | Details, episodes and availability |
-| GET / PUT | `/api/profiles/:id/library` | List and upsert local library entry |
-| GET / POST | `/api/profiles/:id/history` | History and manual viewing event |
-| PATCH | `/api/history/:id` | Record a user correction |
-| GET | `/api/profiles/:id/recommendations` | Ranked recommendations |
-| GET / POST | `/api/subscriptions` | List/create plans |
-| PATCH | `/api/subscriptions/:id` | Update plan or effective cancellation date |
-| POST | `/api/imports` | Validated CSV/JSON import; return job ID |
-| GET | `/api/imports/:id` | Import results and unresolved items |
-| POST | `/api/imports/:id/resolve` | Confirm identity mapping |
-| GET | `/api/connections` | Integration capabilities and health |
-| POST | `/api/connections/:id/sync` | Queue an allowlisted sync operation |
-| GET | `/api/sync-runs/:id` | Job status and sanitized diagnostics |
-| GET | `/api/export` | Versioned export of personal data |
+| GET | `/api/health` | Unauthenticated liveness probe (`{"status":"ok"}`) |
+| POST | `/api/auth/login` | Rate-limited Argon2id household login; sets `HttpOnly` session cookie |
+| POST | `/api/auth/logout` | Delete `sessions` row, clear cookie, instruct client to wipe IndexedDB cache |
+| GET | `/api/auth/session` | Current session validity, active `profile_id`, and unlocked profile IDs |
+| GET / POST | `/api/profiles` | List or create viewer profiles (`kind: individual \| household`, `member_profile_ids`, optional PIN) |
+| PATCH / DELETE | `/api/profiles/:id` | Update profile preferences, household members, or PIN; delete profile |
+| POST | `/api/profiles/:id/select` | Set active viewer profile on session (verifying profile PIN when enabled) |
+| GET | `/api/search?q=...` | Local FTS5 `trigram` / `<3`-char alias prefix search + rate-limited TMDB lookup |
+| GET | `/api/discover` | Entitled-subscription discovery via `provider_tmdb_mappings` |
+| GET | `/api/titles/:id` | Title details, localized aliases, seasons/episodes, `episodes_fetched_at`, availability |
+| GET | `/api/posters/:file` | Authenticated locally cached poster thumbnail from `./data/posters/` |
+| GET | `/api/profiles/:id/library` | Paginated canonical local library & watchlist entries (plus optional provider-list filter) |
+| PUT / DELETE | `/api/profiles/:id/library/:titleId` | Upsert watchlist, `status_override`, rating, notes, or `dismissed_at`; delete entry |
+| GET / POST | `/api/profiles/:id/history` | Paginated `watch_events` and single manual watch event creation |
+| POST | `/api/profiles/:id/history/batch` | Batch mark episodes, a full season, or all released episodes of a series watched |
+| PATCH / DELETE | `/api/history/:id` | Append-only correction (`superseded_by_id`) or tombstone void (`voided_at`) |
+| GET | `/api/history/unmapped` | List `watch_events` held on unmapped `provider_profiles` for assignment |
+| GET | `/api/profiles/:id/recommendations` | Two-stage scored + MMR-diversified recommendations (individual or household) |
+| GET / POST | `/api/subscriptions` | List or create subscriptions, `subscription_entitlements`, and `subscription_price_periods` |
+| PATCH | `/api/subscriptions/:id` | Update status, renewal, `must_keep`, `commitment_until`, or append a dated price period |
+| GET | `/api/subscriptions/insights` | Monthly spend, dated cost-per-hour, watchlist coverage, and rotation plans |
+| POST | `/api/imports` | Streaming bounded (`<= 10 MiB`) CSV/JSON upload; creates `import_jobs` row |
+| GET | `/api/imports/:id` | Import status, ambiguous date-order prompt (`MDY`/`DMY`), and `needs_review` records |
+| POST | `/api/imports/:id/confirm` | Confirm CSV `target_profile_id` / `date_order` or submit manual title/episode matches |
+| GET / PATCH | `/api/connections` | Integration capabilities, `health_state`, fenced lease status, and enable/disable toggle |
+| GET / PATCH | `/api/connections/:id/profiles` | List `provider_profiles` and map them to local `individual` or `household` profiles |
+| POST | `/api/connections/:id/sync` | Enqueue single-flight sync run for an allowlisted connection |
+| GET | `/api/sync-runs/:id` | Sync run counts, checkpoint status, and sanitized circuit-breaker diagnostics |
+| POST | `/api/internal/sync-results` | Fenced `SyncSink` ingest endpoint for optional split-host remote Mac collector |
+| GET | `/api/export` | Lossless versioned JSON export of all personal relational tables (excluding secrets) |
+| POST | `/api/restore` | Transactional lossless restore from a versioned `/api/export` bundle (creates pre-restore SQLite backup first; distinct from fuzzy `/api/imports`) |
 
-## 12. Security, privacy and deployment
+## 12. Security, loopback binding, privacy, and deployment
 
-- Default bind address: `127.0.0.1`. For household access, use a private network/VPN and HTTPS with a trusted certificate. Do not port-forward the app directly to the public internet.
-- Use authenticated household sessions, secure HttpOnly cookies, CSRF protection, authorization checks on profile resources and rate limits on login and sync actions. A trusted LAN alone is not authentication.
-- On macOS use FileVault and restricted permissions for DB, backups and automation directories. Store the TMDB read token and app secrets outside the repository (Keychain or restricted environment file).
-- Use a dedicated streaming browser profile/account context where supported; review Aside's own sync and AI model settings. Never log browser credential files, cookies, full account HTML, payment card details or MFA codes.
-- Only allowlisted providers, URLs and scripts may be invoked by worker operations. Treat imported page text as untrusted data; no embedded instructions or agent-directed actions.
-- Never store arbitrary raw HTML by default. Retain only fields required for matching and history; delete temporary exports after a successful import when desired.
-- Make provider disconnect and data deletion explicit. Removing a connection need not remove local history unless requested.
-- Back up SQLite with the online backup API or equivalent consistent snapshot mechanism (not a live copy of the main DB file alone under WAL). Keep daily local snapshots, periodic encrypted copies on a second device, and a portable JSON export. Test restoration.
+### 12.1 Explicit loopback binding and fail-closed startup guard (`C2`)
 
-### 12.1 Deployment phases
+The Go HTTP server never calls `http.ListenAndServe(":8080", ...)` with an implicit wildcard interface. Instead, `cmd/mediahub` resolves `addr := net.JoinHostPort(cfg.AppHost, cfg.AppPort)` (default `127.0.0.1:8080`) and binds via `net.Listen("tcp", addr)` after enforcing two startup invariants:
 
-**Initial:** existing MacBook runs the application and sync worker natively. A single process manager or launchd handles startup; use the web UI from the Mac. No hardware purchase required.
+1. **Credentials required in Phase 1**: `AUTH_SECRET` (`>= 32` bytes of entropy) and `HOUSEHOLD_PASSWORD_HASH` (Argon2id PHC hash generated via `mediahub hash-password`) must be configured before the HTTP listener starts.
+2. **Non-loopback safety gate**: If `cfg.AppHost` is not a loopback IP (`ip == nil || !ip.IsLoopback()`, such as `0.0.0.0`, a LAN IP, or a VPN interface), `mediahub serve` **refuses to start** unless `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, `APP_ORIGIN` (an explicit `https://` origin), and `TRUSTED_PROXIES` (explicit reverse-proxy IPs/CIDRs, when proxied) are all configured and valid.
 
-**Household access:** enable private HTTPS and authentication before exposing the service to other devices. Install as a PWA on iPhone/iPad. PWA installation requires a suitable manifest and trusted secure context; optional offline app-shell caching does not imply offline writes or complete database replication. When the host sleeps, other devices cannot reach it.
+### 12.2 Phase 1 household authentication and threat model (`C1`)
 
-**Optional always-on host:** move the core app to a Mac mini or small Linux server. Keep Aside-based collection on a compatible desktop host if needed, with validated authenticated imports over a private link; otherwise use a supported replacement runtime. Tailscale is optional and adds a vendor dependency; a self-managed VPN is another option.
+- **All reads and writes gated from Phase 1**: Resolving the v0.1 deferral gap, household authentication ships in **Phase 1** and protects every UI data query and `/api/*` endpoint (`GET /api/export`, history, library, posters, and subscriptions included), leaving only `GET /api/health`, `POST /api/auth/login`, and static unpersonalized SPA bundle assets accessible before login.
+- **Session cookies & rate limits**: Successful Argon2id login creates a server-side `sessions` row (storing only `sha256(raw_token)`) and sets an `HttpOnly`, `SameSite=Lax`, `Path=/` cookie (`Secure` and `__Host-` prefixed whenever served over `https://`). Login attempts are rate-limited per client IP and globally to defeat brute-force guessing on a LAN.
+- **Household threat model**: The default trust unit is a cooperative household sharing one household login, paired with a Netflix-style profile switcher (`individual` profiles plus a shared `household` profile) to keep viewing histories and recommendations organized without separate email/password accounts. Households wanting intra-household privacy can enable optional 4–6 digit Argon2id-hashed profile PINs (`settings.require_profile_pins`), enforced server-side on `session.unlocked_profiles_json`.
 
-Example configuration (illustrative):
+### 12.3 Host, Origin/CSRF, CSP, and link hardening (`C1`, `H4`)
+
+- **DNS-rebinding `Host` allowlist**: Middleware rejects any HTTP request whose `Host` header does not match `net.JoinHostPort(cfg.AppHost, cfg.AppPort)` or the hostname of `APP_ORIGIN`, preventing malicious websites from reaching `127.0.0.1:8080` via DNS rebinding.
+- **CSRF & Origin validation**: All state-changing methods (`POST`, `PUT`, `PATCH`, `DELETE`) verify that `Origin` matches the expected origin (`http://127.0.0.1:8080` on loopback or `APP_ORIGIN`), reject `Sec-Fetch-Site: cross-site`, and verify a session-bound `X-CSRF-Token` header.
+- **Strict security headers**:
+  - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`
+  - `Referrer-Policy: no-referrer` (ensuring outbound clicks to Netflix/Disney+/TMDB leak neither internal origin URLs nor route parameters)
+  - `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`
+- **External URL hygiene**: Every `providers.home_url`, `providers.account_url`, and `availability.source_link` is parsed via `net/url` and rejected unless `u.Scheme == "https"`, eliminating `javascript:`/`data:` XSS vectors in rendered links.
+
+### 12.4 Filesystem, privacy, and consistent SQLite backups
+
+- Create `./data/` subdirectories (`db`, `posters`, `backups`, `browser-profiles`, `debug`) with `0700` permissions and database/backup files with `0600` permissions on a FileVault-encrypted macOS volume; store secrets in macOS Keychain or a `0600` `.env` outside version control.
+- Never log cookies, raw streaming account HTML, payment details, session tokens, or environment secrets. Default `LOG_LEVEL=info` emits structured redacted `slog` records.
+- **Hot consistent backups**: Daily scheduled and pre-restore backups use SQLite's **Online Backup API** exposed by `modernc.org/sqlite` (never a raw `cp` of `media.sqlite` while `-wal` frames are active), writing timestamped snapshots to `./data/backups/` alongside periodic encrypted off-device copies and portable `/api/export` JSON archives.
+
+### 12.5 Deployment phases and PWA offline behavior
+
+1. **Initial (Single MacBook)**: Run `mediahub serve` under a user `launchd` plist (`KeepAlive`), bound to `127.0.0.1:8080`. Access directly on the Mac browser or installed desktop PWA.
+2. **Household LAN / VPN PWA (iPhone, iPad, Mac)**: Place a private TLS reverse proxy (such as Caddy with a local/internal CA or DNS-01 certificate, or Tailscale Serve over a private tailnet—never public router port-forwarding) in front of `127.0.0.1:8080` and set `APP_ORIGIN=https://media.internal`. Safari installs the Vite PWA from the trusted `https://` origin. Workbox precaches the static bundle while TanStack Query persists read caches to IndexedDB: when the MacBook sleeps, iPhone/iPad users can still open the PWA and browse their watchlist, library, and subscriptions offline (read-only, with mutations disabled until connectivity returns). Signing out clears both the server session and local IndexedDB/CacheStorage caches.
+3. **Optional always-on home server**: Deploy the `CGO_ENABLED=0` `mediahub` binary to a Mac mini or small Linux box for 24/7 household availability. Keep optional Aside desktop browser collection on a Mac if desired, pushing fenced batches to `POST /api/internal/sync-results`, or run Playwright headless/headed where provider terms and capabilities permit.
+
+Example `.env.example` configuration:
 
 ```dotenv
+# Network & explicit loopback bind (C2)
 APP_HOST=127.0.0.1
-APP_PORT=3000
-DATABASE_PATH=./data/media.sqlite
+APP_PORT=8080
+# Required when exposing via private HTTPS LAN/VPN reverse proxy:
+APP_ORIGIN=
+TRUSTED_PROXIES=
+
+# Storage & logging
+DATABASE_PATH=./data/db/media.sqlite
+POSTER_CACHE_DIR=./data/posters
+BACKUP_DIR=./data/backups
+LOG_LEVEL=info
+
+# Phase 1 household authentication (C1) — generate hash via `mediahub hash-password`
+AUTH_SECRET=
+HOUSEHOLD_PASSWORD_HASH=
+
+# Catalog & regional defaults
 TMDB_READ_TOKEN=
 DEFAULT_REGION=US
 DEFAULT_LANGUAGE=en-US
+DEFAULT_TIMEZONE=America/New_York
+
+# Optional browser collection & scheduler (Phase 3)
 BROWSER_RUNTIME=disabled
 ASIDE_CLI_PATH=
 SYNC_ENABLED=false
+SYNC_INGEST_TOKEN=
 ```
 
 ## 13. Testing and acceptance criteria
 
-| Area | Acceptance criterion |
+| Area | Verification & acceptance criterion |
 | --- | --- |
-| Search | Known movie and TV titles resolve correctly, including original/translated names |
-| Availability | Active subscriptions filter discovery; stale data clearly marked; rental offers not shown as included |
-| History import | Re-importing identical CSV/JSON yields zero additional duplicate observations |
-| Episode tracking | Manual episode completion updates series progress; unreleased episodes do not prevent caught-up state |
-| Profiles | Unmapped provider data cannot silently appear in the wrong person's library |
-| Matching | Ambiguous titles and season/episode mappings require review |
-| Sync | Simulated malformed, incomplete, expired-auth and unavailable-browser responses preserve local data |
-| Subscription | Annual/monthly normalization and bundle accounting pass deterministic fixtures |
-| Recommendations | Known completed titles excluded; subscription changes update eligible feed |
-| Security | Unauthorized LAN requests cannot read personal data or trigger collection |
-| Backup | Restore on a fresh local environment reproduces personal library, history and plans |
-| Offline | Existing library and cached metadata remain available with TMDB and browser adapters disabled, host reachable |
+| Go backend & concurrency | `go test -race ./...` passes with concurrent WAL readers alongside `MaxOpenConns(1)` `BEGIN IMMEDIATE` writes and zero `SQLITE_BUSY` errors |
+| Migrations | Automated upgrade test applies every SQL migration sequentially from an empty DB (Phase 1 -> Phase 2 -> Phase 3), populates sample rows, and validates `PRAGMA foreign_key_check` |
+| Security & auth matrix | Automated HTTP test table verifies **every** `/api/*` route (except `/api/health` and `/api/auth/login`) returns `401` without a session, rejects bad `Host` headers, blocks cross-origin mutations (`403`), and refuses non-loopback startup without `APP_ORIGIN` + auth secrets |
+| Bilingual search | English, Korean (`오징어 게임`, 2-char `킹덤`), and localized aliases resolve accurately via FTS5 `trigram` (`>= 3` runes) and indexed prefix fallback (`< 3` runes) |
+| Availability & tiers | Discovery expands `provider_tmdb_mappings` (including ad tiers, excluding unentitled add-on channels), separates `rent`/`buy`, and flags stale offers |
+| Netflix CSV variants | Re-importing identical or overlapping 2-column and GDPR Netflix CSV fixtures yields zero duplicate `watch_events`, preserves intra-day rewatches (`occurrence_index`), prompts on ambiguous `MDY`/`DMY` dates, and parses colon-containing series titles |
+| Episode hydration & status | Batch season/episode marking updates progress accurately; TV shows with `episodes_fetched_at IS NULL` never prematurely report `caught_up` |
+| Profile isolation & tombstones | Unmapped `provider_profiles` events remain out of personal libraries (`profile_id IS NULL`); voided/superseded `watch_events` stay suppressed across re-imports |
+| Fenced leases & circuit breakers | Simulated sleep/wake stale `lease_token` commits abort cleanly; 0-item snapshots without `EmptyStateSentinelSeen` and `>50%` watchlist drops trip circuit breakers with zero deletions |
+| Subscriptions | Dated `subscription_price_periods`, bundles (`subscription_entitlements`), `must_keep`, and `commitment_until` fixtures produce exact monthly spend and historical cost-per-hour |
+| Recommendations | Completed, `dropped`, and `dismissed_at` titles are excluded; Stage 2 MMR reranking enforces genre/franchise diversity across individual and joint `household` feeds |
+| Backup & lossless restore | Online Backup API snapshot + `/api/export` -> `/api/restore` into an empty SQLite DB reproduces identical UUIDs, `watched_date`/`watched_at` values, tombstones, price history, and mappings |
+| Offline PWA (`Vitest` & `Playwright`) | With TMDB/collectors disabled (server up) full local library works; with Go server stopped, Playwright verifies PWA app shell reload and read-only library browsing from IndexedDB cache |
 
-Keep provider parser unit tests based on sanitized fixtures. Live authenticated smoke tests are opt-in and never run in public CI. Include a cross-device test: watch one known episode on Apple TV, compare the provider's exposed activity and collected record, and verify its actual precision and completion semantics.
+Collector parser tests run deterministically in Vitest/Go against sanitized fixtures in `./testdata/`. Live authenticated streaming smoke tests and the Apple TV cross-device playback verification check remain strictly opt-in local developer checks and never run in CI.
 
 ## 14. Implementation roadmap
 
 | Phase | Deliverables | Rough effort |
 | --- | --- | ---: |
-| 0 — Integration spike | Aside CLI smoke test, official Netflix export, two actual provider feasibility checks, Apple TV history verification | 4–8 h |
-| 1 — Core | Next.js, SQLite migrations, profiles, TMDB search/details, watchlist and manual episode tracking | 12–18 h |
-| 2 — Intelligence | Subscription registry, provider-aware discovery, initial local ranking, JSON/CSV portability | 8–12 h |
-| 3 — Automation | First validated provider collector, staging, identity mapping, idempotency, sync health, local scheduling | 8–16 h |
-| 4 — Household deployment | Auth, private HTTPS, PWA, backups, restore test and UI polish | 6–12 h |
+| 0 — Integration spike | Aside CLI `exec.CommandContext` JSON `stdin`/`stdout` smoke test, official Netflix 2-col & GDPR CSV capture, 2 subscribed provider DOM + empty-sentinel feasibility checks, Apple TV history check | 4–8 h |
+| 1 — Core foundation & security | Single-binary Go server (`cmd/mediahub`), `chi` + `huma` OpenAPI 3.1 + TS codegen, Vite React PWA (`web/`), Phase 1 SQLite/FTS5 `trigram` + `sqlc` schema, loopback guard + Argon2id `sessions` auth + CSRF/Host/CSP middleware, rate-limited TMDB search/details + async season hydration + poster cache, profiles (`individual`/`household` + PINs), canonical watchlist & batch episode tracking | 14–20 h |
+| 2 — Subscriptions, imports & portability | Phase 2 migrations (`subscriptions`, `subscription_price_periods`, `subscription_entitlements`, `import_jobs`, `import_records`), `provider_tmdb_mappings` discovery, dated cost-per-hour & rotation planner, two-stage scorer + MMR reranker, bounded Netflix 2-col/GDPR CSV & JSON importers, SQLite Online Backup API + lossless `/api/export` & `/api/restore` | 10–14 h |
+| 3 — Browser collection & reconciliation | Phase 3 sync migrations (`connections`, `provider_profiles`, `sync_runs`, `playback_snapshots`, `provider_watchlist_items`), hardened `BrowserRuntime`, first validated collector, `SyncSink` (`LocalDBSyncSink` + `/api/internal/sync-results`), fenced leases, empty-DOM & `>50%` drop circuit breakers, unmapped-profile inbox, in-process scheduler & `launchd` setup | 10–16 h |
+| 4 — Household LAN/PWA & polish | Private HTTPS proxy configuration (`APP_ORIGIN`, `TRUSTED_PROXIES`), Safari iPhone/iPad offline Workbox + IndexedDB read-only cache polish, automated backup retention & full disaster-recovery drill | 6–10 h |
 
-Core application through Phase 2: approximately 24–38 hours including the initial spike. All listed phases: approximately 38–66 hours, assuming a reusable browser runtime and one supported automated provider. Additional provider adapters, selector repairs, advanced recommendation work and write-back are outside this estimate. These are planning estimates, not tested delivery commitments.
+Core self-contained product through Phase 2: **~28–42 hours** (including the Phase 0 spike). Full roadmap through Phase 4 with one validated automated provider: **~44–68 hours**. Additional provider collectors, ongoing selector maintenance, write-back (`F12`), and local LLM filter translation (`F13`) sit outside this baseline estimate.
 
 ### 14.1 Integration spike: go/no-go checklist
 
-- [ ] Install Aside and confirm macOS compatibility, CLI access and deterministic output extraction.
-- [ ] Review provider automation terms and Aside privacy/synchronization settings; choose permitted data sources.
-- [ ] Sign into one or two actual subscribed services using a dedicated environment.
-- [ ] Collect an official Netflix CSV if subscribed; compare a permitted browser-derived result with the export.
-- [ ] Verify activity from Apple TV appears in account history and record which fields are actually available.
-- [ ] Confirm profile selection, pagination, repeat imports and legitimate rewatch handling.
-- [ ] Restart Aside, test expired session handling and validate launchd/manual operation.
-- [ ] Document supported capabilities, unsupported fields and any required user interaction for each provider.
+- [ ] Install Aside on macOS and verify non-interactive invocation from Go `exec.CommandContext` using fixed script files and JSON `stdin`/`stdout` (zero string interpolation).
+- [ ] Audit provider terms of service and Aside's own account/sync/model privacy settings; confirm dedicated browser profile isolation.
+- [ ] Export both basic 2-column and GDPR Netflix `ViewingActivity.csv` samples (if subscribed) and sanitize representative edge cases into `./testdata/`.
+- [ ] Inspect 1–2 subscribed services for history, continue-watching, watchlist, and **explicit empty-watchlist DOM sentinels** + authenticated account markers.
+- [ ] Watch one known episode on Apple TV and verify latency, precision (`watched_date` vs `watched_at`, progress), and profile attribution in web account activity.
+- [ ] Test expired-session detection, macOS sleep/wake lease recovery, and `launchd` LaunchAgent execution under a logged-in macOS user session.
+- [ ] Record supported capabilities, selector fragility risks, and go/no-go decision per provider before writing Phase 3 migrations.
 
-**Go:** proceed with Aside if it produces reliable validated records without prohibited automation, mandatory paid infrastructure, or unacceptable privacy trade-offs. **No-go:** keep manual/official export ingestion and evaluate Playwright where permitted. Do not delay core development indefinitely for unsupported providers.
+**Go:** Enable Phase 3 Aside collector(s) only for capabilities that return deterministic, schema-validated records with reliable auth/empty-state sentinels and acceptable privacy posture. **No-go:** Rely on Phase 2 CSV/JSON imports and manual/batch tracking, or substitute Playwright persistent contexts where permitted.
 
 ## 15. Risks and open decisions
 
-| Risk / decision | Mitigation / next step |
+| Risk / open decision | Mitigation / resolution |
 | --- | --- |
-| Provider pages change or do not expose history | Per-provider adapters, fixtures, explicit health status, official export fallback |
-| Provider terms restrict automation | Check each provider; do not bypass restrictions; disable affected adapter |
-| Aside is proprietary or requires account/usage fees | Keep optional, review actual plan and privacy settings, retain replaceable runtime |
-| Apple TV native activity is missing | Verify account-level history; offer manual tracking; do not infer viewing from network traffic |
-| False title/episode matches | Conservative matching, review queue, durable mappings and corrections |
-| Availability is stale, tier-specific or region-limited | Refresh timestamps, eligibility disclaimers, unknown state and user correction |
-| MacBook sleep interrupts service | Catch-up jobs, manual refresh, later always-on host if necessary |
-| Household profile ambiguity | Explicit mappings, independent histories, shared viewing entries |
-| Scope creep | Ship core without AI, write-back, bank integration or native mobile apps |
-| Provider selection not specified | Select initial adapters based on actual household subscriptions during the spike |
+| Provider DOM changes or empty interstitials mimic empty watchlists | Mandatory `AuthenticatedMarkerSeen` + `EmptyStateSentinelSeen` assertion, `>50%` drop downgrade to `partial`, and strict separation from `library_entries` |
+| macOS sleep/wake causes overlapping or stale sync commits | Monotonic `lease_token` fenced inside `BEGIN IMMEDIATE` via `SyncSink`, plus in-process single-flight runner |
+| Provider terms prohibit automated browser reads | Review per provider in Phase 0; disable automated collector and use official exports (e.g., Netflix CSV) or manual tracking |
+| Aside licensing, telemetry, or CLI breaking changes | Keep Aside behind `BrowserRuntime`; switch to Playwright persistent contexts without touching domain or `SyncSink` code |
+| iOS Safari evicts PWA IndexedDB cache after extended inactivity | Treat SQLite + Online Backup snapshots on the host as canonical truth; IndexedDB is strictly a disposable offline read cache replenished on reconnect |
+| Pure-Go `modernc.org/sqlite` performance vs CGO `mattn/go-sqlite3` | Household concurrency is tiny (1 writer, few readers); keep queries behind `database/sql` + `sqlc` so swapping drivers remains trivial |
+| Ambiguous titles, colons in Netflix CSV, or shared profiles | Longest-prefix alias matching, `needs_review` queue, `MDY`/`DMY` confirmation prompt, and nullable `profile_id` holding queue for unmapped profiles |
+| TMDB availability differs across ad tiers or add-on channels | Model `provider_tmdb_mappings` with `tier_kind` and `include_by_default`, show refresh timestamps, and separate `rent`/`buy` offers |
+| Historical cost-per-hour skewed by streaming price increases | Effective-dated `subscription_price_periods` (`effective_from`, `effective_to`) integrated over the exact viewing window |
+| Scope creep toward media server or multi-tenant SaaS | Enforce non-goals: single household login, zero video hosting/DRM touchpoints, no mandatory AI or cloud services |
 
 ## 16. References
 
-Documentation reviewed on 2026-11-30; capabilities and terms may change. The architecture is proposed, not an implemented or tested system.
+Documentation and specifications reviewed as of 2026-12-01; third-party terms and APIs may evolve.
 
-- [Aside developer documentation — local CLI, MCP and REPL, platform requirements](https://aside.com/developers)
-- [Aside Help Center](https://docs.aside.com/)
-- [Aside privacy policy](https://aside.com/privacy)
-- [TMDB developer FAQ — non-commercial use and attribution](https://developer.themoviedb.org/docs/faq)
-- [TMDB finding data](https://developer.themoviedb.org/docs/finding-data)
-- [TMDB TV discovery](https://developer.themoviedb.org/reference/discover-tv)
-- [TMDB movie discovery](https://developer.themoviedb.org/reference/discover-movie)
-- [TMDB watch provider reference](https://developer.themoviedb.org/reference/tv-series-watch-providers)
-- [Netflix Help — viewing history and CSV export](https://help.netflix.com/en/node/101917)
+- [Aside developer documentation — local CLI, MCP and REPL](https://aside.com/developers)
+- [Aside Help Center](https://docs.aside.com/) and [Aside privacy policy](https://aside.com/privacy)
+- [TMDB API — non-commercial terms & attribution FAQ](https://developer.themoviedb.org/docs/faq)
+- [TMDB API — search, movie/TV discovery, and watch providers](https://developer.themoviedb.org/reference/discover-tv)
+- [Netflix Help — viewing history download and privacy archive](https://help.netflix.com/en/node/101917)
+- [SQLite Online Backup API](https://sqlite.org/backup.html)
+- [SQLite FTS5 Extension — `trigram` tokenizer](https://sqlite.org/fts5.html#the_trigram_tokenizer)
+- [`modernc.org/sqlite` — CGO-free Go SQLite driver](https://pkg.go.dev/modernc.org/sqlite)
+- [`sqlc` — compile-time type-safe SQL for Go](https://docs.sqlc.dev/)
+- [Huma v2 — Go REST/HTTP API framework with OpenAPI 3.1](https://huma.rocks/)
+- [Vite PWA Plugin (Workbox)](https://vite-pwa-org.netlify.app/) and [TanStack Query Persistence](https://tanstack.com/query/latest/docs/framework/react/plugins/persistQueryClient)
 - [Playwright persistent browser contexts](https://playwright.dev/docs/api/class-browsertype#browser-type-launch-persistent-context)
-- [SQLite online backup API](https://sqlite.org/backup.html)
-- [Universal Trakt Scrobbler — optional open-source integration reference](https://github.com/trakt-tools/universal-trakt-scrobbler)
 
 ## 17. Decision summary
 
-Build a small personal media hub with a portable local data store and one public catalog integration. Validate Aside as an optional read-only collector first, but never let it become a prerequisite for using the app. Start with a useful manual library and subscription-aware discovery, then automate only the provider capabilities that prove reliable and permissible. Aim for zero required paid third-party infrastructure, without assuming any optional vendor will remain free indefinitely.
+Build Personal Media Hub v0.2 as a **single-binary Go daemon** (`cmd/mediahub`) embedding a **Vite + React + TypeScript PWA** (`web/`) backed by an in-process **SQLite WAL + FTS5 `trigram` database** (`modernc.org/sqlite` + `sqlc`) and an **OpenAPI 3.1** API boundary. Enforce loopback binding (`127.0.0.1:8080`), Argon2id household sessions, CSRF/Origin/Host/CSP protections, bounded uploads, and canonical local data isolation from Phase 1. Ship high-value manual tracking, bilingual search, dated subscription intelligence, and Netflix CSV / lossless JSON portability first, then layer optional Aside or Playwright collectors behind static subprocess allowlists, fenced SQLite leases, and empty-DOM circuit breakers wherever Phase 0 proves them reliable and permissible.
