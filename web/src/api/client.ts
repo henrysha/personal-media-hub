@@ -15,6 +15,8 @@ export type SeasonGroup = components['schemas']['SeasonGroup'];
 export type EpisodeItem = components['schemas']['EpisodeItem'];
 export type AvailabilityOffer = components['schemas']['AvailabilityOffer'];
 export type TitleAlias = components['schemas']['TitleAlias'];
+export type PosterStatusItem = components['schemas']['PosterStatusItem'];
+export type PosterStatusResponse = components['schemas']['PosterStatusResponse'];
 
 export class ApiError extends Error {
   readonly status: number;
@@ -222,6 +224,18 @@ export async function searchCatalog(
     qs.set('local_only', 'true');
   }
   return apiRequest<SearchResponse>(`/api/search?${qs.toString()}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export async function fetchPosterStatuses(
+  ids: string[],
+  signal?: AbortSignal,
+): Promise<PosterStatusResponse> {
+  const qs = new URLSearchParams();
+  qs.set('ids', ids.join(','));
+  return apiRequest<PosterStatusResponse>(`/api/posters/status?${qs.toString()}`, {
     method: 'GET',
     signal,
   });

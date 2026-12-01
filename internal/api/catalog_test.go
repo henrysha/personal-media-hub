@@ -478,6 +478,40 @@ func TestCatalogAPI_FailedEpisodeRefreshBackoffAndLocalOnlyPosterRefresh(t *test
 		t.Errorf("upstream /3/search/multi calls = %d, want 1 (local_only must not replay upstream)", searchCalls.Load())
 	}
 
+	// Verify ID-based GET /api/posters/status works for any title ID (even a remote-only
+	// match whose alias wouldn't match a text query), requires auth (401 unauthenticated),
+	// and makes zero upstream TMDB calls.
+	unauthStatusReq := newLocalRequest(http.MethodGet, "/api/posters/status?ids="+url.QueryEscape(titleID), "")
+	unauthStatusRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(unauthStatusRec, unauthStatusReq)
+	if unauthStatusRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/posters/status status = %d, want 401", unauthStatusRec.Code)
+	}
+
+	statusReq := newLocalRequest(http.MethodGet, "/api/posters/status?ids="+url.QueryEscape(titleID+",missing-id"), "")
+	statusReq.AddCookie(cookie)
+	statusRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/posters/status status = %d, want 200 (body=%s)", statusRec.Code, statusRec.Body.String())
+	}
+	var statusResp tmdb.PosterStatusResponse
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("decode poster status: %v", err)
+	}
+	if len(statusResp.Posters) != 2 {
+		t.Fatalf("got %d poster statuses, want 2", len(statusResp.Posters))
+	}
+	if statusResp.Posters[0].TitleID != titleID || statusResp.Posters[0].PosterURL == nil || !strings.HasPrefix(*statusResp.Posters[0].PosterURL, "/api/posters/") || statusResp.Posters[0].PosterPending {
+		t.Errorf("unexpected poster status for %s: %+v", titleID, statusResp.Posters[0])
+	}
+	if statusResp.Posters[1].TitleID != "missing-id" || statusResp.Posters[1].PosterURL != nil || statusResp.Posters[1].PosterPending {
+		t.Errorf("unexpected poster status for missing-id: %+v", statusResp.Posters[1])
+	}
+	if searchCalls.Load() != 1 {
+		t.Errorf("upstream /3/search/multi calls = %d, want 1", searchCalls.Load())
+	}
+
 	getTitle := func() tmdb.TitleDetail {
 		req := newLocalRequest(http.MethodGet, "/api/titles/"+titleID, "")
 		req.AddCookie(cookie)

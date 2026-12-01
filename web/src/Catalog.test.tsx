@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearCSRFToken } from './api/client';
 import { createAppRouter } from './router';
@@ -50,6 +50,7 @@ const sampleProfiles = [
 
 describe('Discover search and Title Details UI', () => {
   afterEach(() => {
+    vi.useRealTimers();
     clearCSRFToken();
     vi.restoreAllMocks();
   });
@@ -249,9 +250,9 @@ describe('Discover search and Title Details UI', () => {
     ).toBeInTheDocument();
   });
 
-  it('refreshes pending local posters on Discover without replaying upstream search', async () => {
+  it('refreshes pending local posters by displayed title ID after >3s without replaying upstream search', async () => {
     let upstreamSearchCalls = 0;
-    let localOnlyCalls = 0;
+    let statusPolls = 0;
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -265,40 +266,9 @@ describe('Discover search and Title Details UI', () => {
         return jsonResponse({ profiles: sampleProfiles });
       }
       if (url.startsWith('/api/search?')) {
-        const isLocalOnly = url.includes('local_only=true');
-        if (isLocalOnly) {
-          localOnlyCalls += 1;
-          return jsonResponse({
-            query: 'Squid Game',
-            region: 'US',
-            language: 'en-US',
-            source: 'cache',
-            offline: false,
-            stale: false,
-            results: [
-              {
-                id: 'title-squid',
-                type: 'tv',
-                tmdb_id: 93405,
-                title: 'Squid Game',
-                original_title: '오징어 게임',
-                original_language: 'ko',
-                release_year: 2021,
-                poster_url: '/api/posters/tmdb_tv_93405_abcdef0123456789.jpg',
-                poster_pending: false,
-                source: 'cache',
-              },
-            ],
-            attribution: {
-              tmdb_notice: 'TMDB notice',
-              justwatch_notice: 'JustWatch notice',
-            },
-          });
-        }
-
         upstreamSearchCalls += 1;
         return jsonResponse({
-          query: 'Squid Game',
+          query: 'remote only query',
           region: 'US',
           language: 'en-US',
           source: 'tmdb',
@@ -306,7 +276,7 @@ describe('Discover search and Title Details UI', () => {
           stale: false,
           results: [
             {
-              id: 'title-squid',
+              id: 'title-remote-only',
               type: 'tv',
               tmdb_id: 93405,
               title: 'Squid Game',
@@ -323,6 +293,30 @@ describe('Discover search and Title Details UI', () => {
           },
         });
       }
+      if (url.startsWith('/api/posters/status?')) {
+        statusPolls += 1;
+        expect(url).toContain('ids=title-remote-only');
+        // Resolve after 6 seconds (6th 1-second poll, past the old 3s window).
+        if (statusPolls < 6) {
+          return jsonResponse({
+            posters: [
+              {
+                title_id: 'title-remote-only',
+                poster_pending: true,
+              },
+            ],
+          });
+        }
+        return jsonResponse({
+          posters: [
+            {
+              title_id: 'title-remote-only',
+              poster_url: '/api/posters/tmdb_tv_93405_abcdef0123456789.jpg',
+              poster_pending: false,
+            },
+          ],
+        });
+      }
       return jsonResponse({ detail: 'not found' }, 404);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -330,24 +324,127 @@ describe('Discover search and Title Details UI', () => {
     renderApp('/discover');
 
     const input = await screen.findByLabelText('Search movies and TV series');
-    fireEvent.change(input, { target: { value: 'Squid Game' } });
+    vi.useFakeTimers();
+
+    fireEvent.change(input, { target: { value: 'remote only query' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
 
-    // Initially renders title without poster while prefetch is pending.
-    expect(await screen.findByText('Squid Game')).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
 
-    // Local-only refresh picks up the newly cached poster in place.
-    const img = await screen.findByRole(
-      'img',
-      { name: 'Squid Game poster' },
-      { timeout: 3000 },
-    );
+    expect(screen.getByText('Squid Game')).toBeInTheDocument();
+    expect(screen.getByText('Caching poster...')).toBeInTheDocument();
+
+    // Advance 6 seconds across 6 polls so the delayed poster resolves cleanly.
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+
+    const img = screen.getByRole('img', { name: 'Squid Game poster' });
     expect(img).toHaveAttribute(
       'src',
       '/api/posters/tmdb_tv_93405_abcdef0123456789.jpg',
     );
     expect(upstreamSearchCalls).toBe(1);
-    expect(localOnlyCalls).toBeGreaterThanOrEqual(1);
+    expect(statusPolls).toBe(6);
+
+    // Confirm polling stopped once resolved.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(statusPolls).toBe(6);
+  });
+
+  it('clears Caching poster label to No poster when bounded poll window expires', async () => {
+    let statusPolls = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/health') {
+        return jsonResponse({ status: 'ok' });
+      }
+      if (url === '/api/auth/session') {
+        return jsonResponse(activeSession);
+      }
+      if (url === '/api/profiles') {
+        return jsonResponse({ profiles: sampleProfiles });
+      }
+      if (url.startsWith('/api/search?')) {
+        return jsonResponse({
+          query: 'slow poster',
+          region: 'US',
+          language: 'en-US',
+          source: 'tmdb',
+          offline: false,
+          stale: false,
+          results: [
+            {
+              id: 'title-stuck',
+              type: 'movie',
+              tmdb_id: 14160,
+              title: 'Up',
+              original_title: 'Up',
+              original_language: 'en',
+              release_year: 2009,
+              poster_pending: true,
+              source: 'tmdb',
+            },
+          ],
+          attribution: {
+            tmdb_notice: 'TMDB notice',
+            justwatch_notice: 'JustWatch notice',
+          },
+        });
+      }
+      if (url.startsWith('/api/posters/status?')) {
+        statusPolls += 1;
+        return jsonResponse({
+          posters: [{ title_id: 'title-stuck', poster_pending: true }],
+        });
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderApp('/discover');
+
+    const input = await screen.findByLabelText('Search movies and TV series');
+    vi.useFakeTimers();
+
+    fireEvent.change(input, { target: { value: 'slow poster' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(screen.getByText('Caching poster...')).toBeInTheDocument();
+
+    // Advance through the full 18-second bounded poll window.
+    for (let i = 0; i < 18; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+
+    expect(statusPolls).toBe(18);
+    expect(screen.queryByText('Caching poster...')).not.toBeInTheDocument();
+    expect(screen.getByText('No poster')).toBeInTheDocument();
+
+    // No further polling after expiry.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(statusPolls).toBe(18);
   });
 
   it('shows failed episode refresh indicator while keeping cached episodes visible', async () => {

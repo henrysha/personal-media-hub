@@ -32,6 +32,7 @@ func TestSecurityMatrix_UnauthenticatedAPIBlocked(t *testing.T) {
 		{http.MethodGet, "/api/search?q=squid", ""},
 		{http.MethodGet, "/api/titles/fake-id", ""},
 		{http.MethodGet, "/api/titles/tmdb/tv/93405", ""},
+		{http.MethodGet, "/api/posters/status?ids=fake-id", ""},
 		{http.MethodGet, "/api/posters/test_poster.jpg", ""},
 		{http.MethodGet, "/api/openapi.json", ""},
 		{http.MethodGet, "/api/docs", ""},

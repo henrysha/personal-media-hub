@@ -3,13 +3,16 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   ApiError,
+  fetchPosterStatuses,
   searchCatalog,
+  type PosterStatusItem,
   type SearchHit,
   type SearchResponse,
 } from '../api/client';
 
-const MAX_POSTER_REFRESH_POLLS = 5;
-const POSTER_REFRESH_INTERVAL_MS = 600;
+// 18 polls x 1s = 18s bounded window to accommodate queued downloads + 10s image timeout.
+const MAX_POSTER_REFRESH_POLLS = 18;
+const POSTER_REFRESH_INTERVAL_MS = 1000;
 
 function PosterThumb({ hit }: { hit: SearchHit }) {
   if (hit.poster_url) {
@@ -52,8 +55,9 @@ export function DiscoverPage() {
     (hit) => Boolean(hit.poster_pending) && !hit.poster_url,
   );
 
-  // Bounded local-only refresh to pick up asynchronously prefetched local posters
-  // without ever replaying upstream TMDB searches.
+  // Bounded local-only poster status polling by displayed title ID.
+  // Never replays upstream TMDB searches and clears "Caching poster..." when the
+  // bounded window expires or when prefetch finishes without a poster.
   useEffect(() => {
     if (!trimmedQuery || !hasPendingPosters) {
       return;
@@ -64,28 +68,58 @@ export function DiscoverPage() {
     let timerId: ReturnType<typeof setTimeout> | undefined;
     let activeController: AbortController | null = null;
 
-    async function pollLocalPosters() {
-      if (cancelled || attempts >= MAX_POSTER_REFRESH_POLLS) {
+    function getPendingIds(): string[] {
+      const cached = queryClient.getQueryData<SearchResponse>([
+        'catalog-search',
+        trimmedQuery,
+      ]);
+      return (cached?.results ?? [])
+        .filter((hit) => Boolean(hit.poster_pending) && !hit.poster_url)
+        .map((hit) => hit.id);
+    }
+
+    function clearRemainingPending() {
+      queryClient.setQueryData<SearchResponse>(
+        ['catalog-search', trimmedQuery],
+        (prev) => {
+          if (!prev) {
+            return prev;
+          }
+          return {
+            ...prev,
+            results: (prev.results ?? []).map((hit) =>
+              hit.poster_pending ? { ...hit, poster_pending: false } : hit,
+            ),
+          };
+        },
+      );
+    }
+
+    async function pollPosterStatuses() {
+      const pendingIds = getPendingIds();
+      if (cancelled || pendingIds.length === 0) {
         return;
       }
       attempts += 1;
       activeController = new AbortController();
 
       try {
-        const localResp = await searchCatalog(
-          { q: trimmedQuery, localOnly: true },
+        const statusResp = await fetchPosterStatuses(
+          pendingIds,
           activeController.signal,
         );
         if (cancelled) {
           return;
         }
 
-        const localById = new Map<string, SearchHit>();
-        for (const item of localResp.results ?? []) {
-          localById.set(item.id, item);
+        const statusById = new Map<string, PosterStatusItem>();
+        for (const item of statusResp.posters ?? []) {
+          statusById.set(item.title_id, item);
         }
 
+        const expired = attempts >= MAX_POSTER_REFRESH_POLLS;
         let stillPending = false;
+
         queryClient.setQueryData<SearchResponse>(
           ['catalog-search', trimmedQuery],
           (prev) => {
@@ -93,13 +127,19 @@ export function DiscoverPage() {
               return prev;
             }
             const nextResults = (prev.results ?? []).map((hit) => {
-              const updated = localById.get(hit.id);
-              if (!updated) {
+              const st = statusById.get(hit.id);
+              if (!st) {
+                if (hit.poster_pending && !hit.poster_url) {
+                  if (expired) {
+                    return { ...hit, poster_pending: false };
+                  }
+                  stillPending = true;
+                }
                 return hit;
               }
-              const nextPosterURL = updated.poster_url ?? hit.poster_url;
+              const nextPosterURL = st.poster_url ?? hit.poster_url;
               const nextPending =
-                !nextPosterURL && Boolean(updated.poster_pending);
+                !expired && !nextPosterURL && Boolean(st.poster_pending);
               if (nextPending) {
                 stillPending = true;
               }
@@ -113,15 +153,23 @@ export function DiscoverPage() {
           },
         );
 
-        if (stillPending && attempts < MAX_POSTER_REFRESH_POLLS && !cancelled) {
-          timerId = setTimeout(() => void pollLocalPosters(), POSTER_REFRESH_INTERVAL_MS);
+        if (stillPending && !expired && !cancelled) {
+          timerId = setTimeout(
+            () => void pollPosterStatuses(),
+            POSTER_REFRESH_INTERVAL_MS,
+          );
         }
       } catch {
-        // Stop polling on abort or local error.
+        if (!cancelled) {
+          clearRemainingPending();
+        }
       }
     }
 
-    timerId = setTimeout(() => void pollLocalPosters(), POSTER_REFRESH_INTERVAL_MS);
+    timerId = setTimeout(
+      () => void pollPosterStatuses(),
+      POSTER_REFRESH_INTERVAL_MS,
+    );
 
     return () => {
       cancelled = true;

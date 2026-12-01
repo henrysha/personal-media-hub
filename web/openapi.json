@@ -275,6 +275,43 @@
         ],
         "type": "object"
       },
+      "PosterStatusItem": {
+        "additionalProperties": false,
+        "properties": {
+          "poster_pending": {
+            "type": "boolean"
+          },
+          "poster_url": {
+            "type": "string"
+          },
+          "title_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title_id",
+          "poster_pending"
+        ],
+        "type": "object"
+      },
+      "PosterStatusResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "posters": {
+            "items": {
+              "$ref": "#/components/schemas/PosterStatusItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "posters"
+        ],
+        "type": "object"
+      },
       "ProfileDTO": {
         "additionalProperties": false,
         "properties": {
@@ -904,6 +941,50 @@
         "summary": "Health check",
         "tags": [
           "System"
+        ]
+      }
+    },
+    "/api/posters/status": {
+      "get": {
+        "description": "Checks local SQLite poster cache and background prefetcher status for up to 50 displayed title IDs without making upstream TMDB calls.",
+        "operationId": "get-poster-statuses",
+        "parameters": [
+          {
+            "description": "Comma-separated local media_titles UUIDs (max 50)",
+            "explode": false,
+            "in": "query",
+            "name": "ids",
+            "schema": {
+              "description": "Comma-separated local media_titles UUIDs (max 50)",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PosterStatusResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get local poster cache status by title ID",
+        "tags": [
+          "Catalog"
         ]
       }
     },

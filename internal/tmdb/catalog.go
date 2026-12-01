@@ -181,6 +181,18 @@ type SearchResponse struct {
 	Attribution Attribution `json:"attribution"`
 }
 
+// PosterStatusItem reports local poster cache and background prefetch state for a title ID.
+type PosterStatusItem struct {
+	TitleID       string  `json:"title_id"`
+	PosterURL     *string `json:"poster_url,omitempty"`
+	PosterPending bool    `json:"poster_pending"`
+}
+
+// PosterStatusResponse is returned by GET /api/posters/status.
+type PosterStatusResponse struct {
+	Posters []PosterStatusItem `json:"posters"`
+}
+
 // TitleAlias is a localized or alternative title alias.
 type TitleAlias struct {
 	Alias       string `json:"alias"`
@@ -363,6 +375,62 @@ func (s *CatalogService) Search(ctx context.Context, query, region, language str
 	} else if len(tmdbResp.Results) == 0 && len(localHits) > 0 {
 		resp.Source = "cache"
 	}
+	return resp, nil
+}
+
+// MaxPosterStatusIDs bounds the number of title IDs queried in one GET /api/posters/status call.
+const MaxPosterStatusIDs = 50
+
+// GetPosterStatuses inspects local SQLite poster paths and in-flight PosterPrefetcher
+// state for the given title IDs without issuing any upstream TMDB calls.
+func (s *CatalogService) GetPosterStatuses(ctx context.Context, titleIDs []string) (*PosterStatusResponse, error) {
+	if s.db == nil {
+		return nil, errors.New("database is not initialized")
+	}
+	resp := &PosterStatusResponse{
+		Posters: make([]PosterStatusItem, 0, len(titleIDs)),
+	}
+	if len(titleIDs) == 0 {
+		return resp, nil
+	}
+
+	q := s.db.ReadQueries()
+	seen := make(map[string]struct{}, len(titleIDs))
+	for _, rawID := range titleIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if len(seen) > MaxPosterStatusIDs {
+			break
+		}
+
+		item := PosterStatusItem{TitleID: id}
+		row, err := q.GetMediaTitle(ctx, id)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				resp.Posters = append(resp.Posters, item)
+				continue
+			}
+			return nil, fmt.Errorf("lookup title %s poster status: %w", id, err)
+		}
+
+		if row.PosterLocalPath.Valid && row.PosterLocalPath.String != "" {
+			if apiURL := PosterAPIURL(row.PosterLocalPath.String); apiURL != "" {
+				item.PosterURL = &apiURL
+				item.PosterPending = false
+			}
+		} else if s.posterPrefetcher != nil && s.posterPrefetcher.IsPending(id) {
+			item.PosterPending = true
+		}
+
+		resp.Posters = append(resp.Posters, item)
+	}
+
 	return resp, nil
 }
 

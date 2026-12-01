@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/henrysha/personal-media-hub/internal/tmdb"
@@ -39,6 +40,14 @@ type TitleDetailOutput struct {
 	Body tmdb.TitleDetail
 }
 
+type PosterStatusInput struct {
+	IDs string `query:"ids" doc:"Comma-separated local media_titles UUIDs (max 50)"`
+}
+
+type PosterStatusOutput struct {
+	Body tmdb.PosterStatusResponse
+}
+
 func (s *Server) registerCatalogRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "search-catalog",
@@ -66,6 +75,15 @@ func (s *Server) registerCatalogRoutes() {
 		Description: "Returns title metadata, localized aliases, seasons and episodes, hydration status, regional availability with https-only links, and TMDB/JustWatch attribution.",
 		Tags:        []string{"Catalog"},
 	}, s.handleGetTitle)
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "get-poster-statuses",
+		Method:      http.MethodGet,
+		Path:        "/api/posters/status",
+		Summary:     "Get local poster cache status by title ID",
+		Description: "Checks local SQLite poster cache and background prefetcher status for up to 50 displayed title IDs without making upstream TMDB calls.",
+		Tags:        []string{"Catalog"},
+	}, s.handleGetPosterStatuses)
 }
 
 func (s *Server) handleSearchCatalog(ctx context.Context, input *SearchInput) (*SearchOutput, error) {
@@ -117,4 +135,28 @@ func (s *Server) handleGetTitleByTMDB(ctx context.Context, input *GetTitleByTMDB
 	}
 
 	return &TitleDetailOutput{Body: *detail}, nil
+}
+
+func (s *Server) handleGetPosterStatuses(ctx context.Context, input *PosterStatusInput) (*PosterStatusOutput, error) {
+	if s.catalog == nil {
+		return nil, huma.Error500InternalServerError("catalog service is not initialized")
+	}
+
+	rawParts := strings.Split(input.IDs, ",")
+	ids := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			ids = append(ids, trimmed)
+		}
+	}
+	if len(ids) > tmdb.MaxPosterStatusIDs {
+		return nil, huma.Error400BadRequest("at most 50 title IDs may be requested at once")
+	}
+
+	resp, err := s.catalog.GetPosterStatuses(ctx, ids)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to check poster statuses")
+	}
+
+	return &PosterStatusOutput{Body: *resp}, nil
 }

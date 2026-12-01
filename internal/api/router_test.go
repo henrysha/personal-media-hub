@@ -270,6 +270,7 @@ func TestOpenAPI31SpecEmission(t *testing.T) {
 		"/api/profiles/{id}",
 		"/api/profiles/{id}/select",
 		"/api/search",
+		"/api/posters/status",
 		"/api/titles/{id}",
 		"/api/titles/tmdb/{mediaType}/{tmdbId}",
 	} {

@@ -84,6 +84,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/posters/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get local poster cache status by title ID
+         * @description Checks local SQLite poster cache and background prefetcher status for up to 50 displayed title IDs without making upstream TMDB calls.
+         */
+        get: operations["get-poster-statuses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/profiles": {
         parameters: {
             query?: never;
@@ -320,6 +340,14 @@ export interface components {
             clear_client_cache: boolean;
             /** @description Confirms the server-side session was deleted */
             logged_out: boolean;
+        };
+        PosterStatusItem: {
+            poster_pending: boolean;
+            poster_url?: string;
+            title_id: string;
+        };
+        PosterStatusResponse: {
+            posters: components["schemas"]["PosterStatusItem"][] | null;
         };
         ProfileDTO: {
             /** @description Creation timestamp (UTC RFC3339) */
@@ -577,6 +605,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-poster-statuses": {
+        parameters: {
+            query?: {
+                /** @description Comma-separated local media_titles UUIDs (max 50) */
+                ids?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PosterStatusResponse"];
                 };
             };
             /** @description Error */
