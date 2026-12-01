@@ -132,8 +132,8 @@ type Episode struct {
 	Watched       bool
 }
 
-func (e Episode) released(today string) bool {
-	return e.AirDate != "" && e.AirDate <= today
+func (e Episode) releasedBy(date string) bool {
+	return e.AirDate != "" && e.AirDate <= date
 }
 
 // BatchRequest describes a batch marking request.
@@ -141,7 +141,7 @@ type BatchRequest struct {
 	Scope        string
 	EpisodeIDs   []string
 	SeasonNumber int64
-	Today        string
+	WatchedDate  string
 }
 
 // BatchPlan is the outcome of planning: episodes to insert events for, and
@@ -156,8 +156,8 @@ type BatchPlan struct {
 // that already have an active completed event are never marked again.
 //
 //   - selected: exactly the requested ids (any air date; the user asserts it).
-//   - season: released episodes of the season (season 0 only when asked).
-//   - all_released: released regular (season > 0) episodes.
+//   - season: episodes of the season released by WatchedDate (including season 0).
+//   - all_released: regular (season > 0) episodes released by WatchedDate.
 func PlanBatch(eps []Episode, req BatchRequest) (BatchPlan, error) {
 	var plan BatchPlan
 	sorted := append([]Episode(nil), eps...)
@@ -190,7 +190,7 @@ func PlanBatch(eps []Episode, req BatchRequest) (BatchPlan, error) {
 			if e.SeasonNumber != req.SeasonNumber {
 				continue
 			}
-			if !e.released(req.Today) {
+			if !e.releasedBy(req.WatchedDate) {
 				plan.SkippedUnreleased++
 				continue
 			}
@@ -198,7 +198,7 @@ func PlanBatch(eps []Episode, req BatchRequest) (BatchPlan, error) {
 			if e.SeasonNumber <= 0 {
 				continue
 			}
-			if !e.released(req.Today) {
+			if !e.releasedBy(req.WatchedDate) {
 				plan.SkippedUnreleased++
 				continue
 			}

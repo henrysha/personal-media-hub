@@ -171,6 +171,7 @@ SELECT
     we.profile_id,
     we.title_id,
     we.episode_id,
+    we.provider_id,
     we.source,
     we.watched_date,
     we.watched_at,
@@ -196,6 +197,7 @@ type GetHistoryRowRow struct {
 	ProfileID       sql.NullString `json:"profile_id"`
 	TitleID         string         `json:"title_id"`
 	EpisodeID       sql.NullString `json:"episode_id"`
+	ProviderID      sql.NullString `json:"provider_id"`
 	Source          string         `json:"source"`
 	WatchedDate     string         `json:"watched_date"`
 	WatchedAt       sql.NullString `json:"watched_at"`
@@ -220,6 +222,7 @@ func (q *Queries) GetHistoryRow(ctx context.Context, id string) (GetHistoryRowRo
 		&i.ProfileID,
 		&i.TitleID,
 		&i.EpisodeID,
+		&i.ProviderID,
 		&i.Source,
 		&i.WatchedDate,
 		&i.WatchedAt,
@@ -519,6 +522,7 @@ SELECT
     we.profile_id,
     we.title_id,
     we.episode_id,
+    we.provider_id,
     we.source,
     we.watched_date,
     we.watched_at,
@@ -555,6 +559,7 @@ type ListHistoryPageRow struct {
 	ProfileID       sql.NullString `json:"profile_id"`
 	TitleID         string         `json:"title_id"`
 	EpisodeID       sql.NullString `json:"episode_id"`
+	ProviderID      sql.NullString `json:"provider_id"`
 	Source          string         `json:"source"`
 	WatchedDate     string         `json:"watched_date"`
 	WatchedAt       sql.NullString `json:"watched_at"`
@@ -590,6 +595,7 @@ func (q *Queries) ListHistoryPage(ctx context.Context, arg ListHistoryPageParams
 			&i.ProfileID,
 			&i.TitleID,
 			&i.EpisodeID,
+			&i.ProviderID,
 			&i.Source,
 			&i.WatchedDate,
 			&i.WatchedAt,

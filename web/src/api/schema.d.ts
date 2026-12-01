@@ -395,7 +395,7 @@ export interface components {
             /** Format: int64 */
             season_number?: number;
             title_id: string;
-            /** @description Date-only viewing for all new events; defaults to today */
+            /** @description Date-only viewing for all new events; defaults to today. Season and all_released include only episodes aired by this date. */
             watched_date?: string;
         };
         BatchHistoryOutputBody: {
@@ -412,7 +412,7 @@ export interface components {
             marked_count: number;
             /**
              * Format: int64
-             * @description Unreleased episodes skipped by season/all_released scopes
+             * @description Episodes skipped by season/all_released because they had not aired by the viewing date
              */
             skipped_unreleased_count: number;
         };

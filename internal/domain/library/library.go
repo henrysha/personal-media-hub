@@ -224,9 +224,9 @@ func isEnded(seriesStatus string) bool {
 //   - watchlist membership is independent of completion status;
 //   - season 0 specials are excluded from completion unless IncludeSpecials;
 //   - caught_up/completed are never derived while episodes are unhydrated;
-//   - caught_up: every released regular episode is watched;
-//   - completed: ended/canceled series with every regular episode watched
-//     (unreleased/undated ones included), or a movie with a watch event;
+//   - caught_up: an ongoing series with every released regular episode watched;
+//   - completed: an ended/canceled series with every regular episode released
+//     and watched, or a movie with a completed watch event;
 //   - an explicit status_override wins over the derived status.
 func Derive(in Input) Result {
 	prog, next := ComputeProgress(in)
@@ -260,11 +260,13 @@ func deriveStatus(in Input, prog Progress) Status {
 		}
 	}
 
-	// TV. Hydration guard: with episodes_fetched_at NULL the episode catalog is
-	// unknown, so completion can never be proven.
+	// Design Doc v0.2 §3.2: once episodes are hydrated, a viewer can be caught
+	// up on an ongoing show while future episodes remain. Completion requires
+	// the series to have ended and every regular episode to have aired and been
+	// watched. WatchedEpisodes counts only released episodes.
 	if in.EpisodesHydrated {
 		if isEnded(in.SeriesStatus) {
-			if prog.TotalEpisodes > 0 && allCountedWatched(in) {
+			if prog.TotalEpisodes > 0 && prog.WatchedEpisodes == prog.TotalEpisodes {
 				return StatusCompleted
 			}
 		} else if prog.ReleasedEpisodes > 0 && prog.WatchedEpisodes == prog.ReleasedEpisodes {
@@ -278,15 +280,6 @@ func deriveStatus(in Input, prog Progress) Status {
 		return StatusWantToWatch
 	}
 	return StatusNone
-}
-
-func allCountedWatched(in Input) bool {
-	for _, e := range in.Episodes {
-		if counted(e, in.IncludeSpecials) && !e.Watched {
-			return false
-		}
-	}
-	return true
 }
 
 // MatchesTab reports whether a derived result belongs on a library tab.

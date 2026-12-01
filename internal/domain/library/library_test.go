@@ -104,12 +104,28 @@ func TestDerive(t *testing.T) {
 			want: StatusWatching, wantDerive: StatusWatching,
 		},
 		{
-			name: "ended series can complete when every regular episode is manually watched even without air dates",
+			name: "ended series with a watched undated episode is still watching",
 			in: Input{
 				Type: "tv", SeriesStatus: "ended", EpisodesHydrated: true, AnyActivity: true,
-				Episodes: eps(ep("a", 1, 1, "", true)), Today: today,
+				Episodes: eps(ep("a", 1, 1, "2026-06-01", true), ep("b", 1, 2, "", true)), Today: today,
 			},
-			want: StatusCompleted, wantDerive: StatusCompleted,
+			want: StatusWatching, wantDerive: StatusWatching,
+		},
+		{
+			name: "canceled series with a watched future episode is still watching",
+			in: Input{
+				Type: "tv", SeriesStatus: "canceled", EpisodesHydrated: true, AnyActivity: true,
+				Episodes: eps(ep("a", 1, 1, "2026-06-01", true), ep("b", 1, 2, "2026-06-16", true)), Today: today,
+			},
+			want: StatusWatching, wantDerive: StatusWatching,
+		},
+		{
+			name: "ongoing series with all known episodes released and watched remains caught up",
+			in: Input{
+				Type: "tv", SeriesStatus: "returning", EpisodesHydrated: true, AnyActivity: true,
+				Episodes: eps(ep("a", 1, 1, "2026-06-01", true)), Today: today,
+			},
+			want: StatusCaughtUp, wantDerive: StatusCaughtUp,
 		},
 		{
 			name: "ended series with all regular episodes watched is completed",

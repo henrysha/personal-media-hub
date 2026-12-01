@@ -85,10 +85,10 @@ func TestPlanBatch(t *testing.T) {
 		wantAlready int
 		wantSkipped int
 	}{
-		{"all released skips specials, unreleased and watched", BatchRequest{Scope: ScopeAllReleased, Today: today}, []string{"s1e2", "s2e1"}, 1, 2},
-		{"season marks released only", BatchRequest{Scope: ScopeSeason, SeasonNumber: 2, Today: today}, []string{"s2e1"}, 0, 2},
-		{"season 0 only when asked", BatchRequest{Scope: ScopeSeason, SeasonNumber: 0, Today: today}, []string{"sp"}, 0, 0},
-		{"selected honors ids, even unreleased, and skips watched", BatchRequest{Scope: ScopeSelected, EpisodeIDs: []string{"s1e1", "s2e2"}, Today: today}, []string{"s2e2"}, 1, 0},
+		{"all released skips specials, unreleased and watched", BatchRequest{Scope: ScopeAllReleased, WatchedDate: today}, []string{"s1e2", "s2e1"}, 1, 2},
+		{"season marks released only", BatchRequest{Scope: ScopeSeason, SeasonNumber: 2, WatchedDate: today}, []string{"s2e1"}, 0, 2},
+		{"season 0 only when asked", BatchRequest{Scope: ScopeSeason, SeasonNumber: 0, WatchedDate: today}, []string{"sp"}, 0, 0},
+		{"selected honors ids, even unreleased, and skips watched", BatchRequest{Scope: ScopeSelected, EpisodeIDs: []string{"s1e1", "s2e2"}, WatchedDate: today}, []string{"s2e2"}, 1, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

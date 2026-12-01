@@ -77,7 +77,7 @@ type BatchHistoryInput struct {
 		Scope        string   `json:"scope" enum:"selected,season,all_released" doc:"selected: episode_ids; season: released episodes of season_number; all_released: every released regular episode"`
 		EpisodeIDs   []string `json:"episode_ids,omitempty" maxItems:"2000"`
 		SeasonNumber *int     `json:"season_number,omitempty" minimum:"0"`
-		WatchedDate  string   `json:"watched_date,omitempty" pattern:"^\\d{4}-\\d{2}-\\d{2}$" doc:"Date-only viewing for all new events; defaults to today"`
+		WatchedDate  string   `json:"watched_date,omitempty" pattern:"^\\d{4}-\\d{2}-\\d{2}$" doc:"Date-only viewing for all new events; defaults to today. Season and all_released include only episodes aired by this date."`
 	}
 }
 
@@ -85,7 +85,7 @@ type BatchHistoryOutput struct {
 	Body struct {
 		MarkedCount       int            `json:"marked_count" doc:"New watch events created"`
 		AlreadyWatched    int            `json:"already_watched_count" doc:"Episodes skipped because an active completed event already exists"`
-		SkippedUnreleased int            `json:"skipped_unreleased_count" doc:"Unreleased episodes skipped by season/all_released scopes"`
+		SkippedUnreleased int            `json:"skipped_unreleased_count" doc:"Episodes skipped by season/all_released because they had not aired by the viewing date"`
 		Library           LibraryItemDTO `json:"library"`
 	}
 }
@@ -253,28 +253,16 @@ func (s *Server) handleListHistory(ctx context.Context, in *ListHistoryInput) (*
 }
 
 // insertEvent writes one watch event and makes sure a library entry exists.
-func (s *Server) insertEvent(ctx context.Context, q *sqlc.Queries, profileID, titleID, episodeID, source, completion string, progress sql.NullInt64, m history.Moment, now string) (sqlc.WatchEvent, error) {
+func (s *Server) insertEvent(ctx context.Context, q *sqlc.Queries, params sqlc.CreateWatchEventParams, m history.Moment, now string) (sqlc.WatchEvent, error) {
 	if err := q.EnsureLibraryEntry(ctx, sqlc.EnsureLibraryEntryParams{
-		ProfileID: profileID, TitleID: titleID, CreatedAt: now, UpdatedAt: now,
+		ProfileID: params.ProfileID.String, TitleID: params.TitleID, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		return sqlc.WatchEvent{}, huma.Error500InternalServerError("failed to ensure library entry")
 	}
-	params := sqlc.CreateWatchEventParams{
-		ID:              uuid.NewString(),
-		ProfileID:       sql.NullString{String: profileID, Valid: true},
-		TitleID:         titleID,
-		Source:          source,
-		WatchedDate:     m.Date,
-		ProgressSeconds: progress,
-		CompletionState: completion,
-		CreatedAt:       now,
-	}
-	if episodeID != "" {
-		params.EpisodeID = sql.NullString{String: episodeID, Valid: true}
-	}
-	if m.At != "" {
-		params.WatchedAt = sql.NullString{String: m.At, Valid: true}
-	}
+	params.ID = uuid.NewString()
+	params.WatchedDate = m.Date
+	params.WatchedAt = sql.NullString{String: m.At, Valid: m.At != ""}
+	params.CreatedAt = now
 	ev, err := q.CreateWatchEvent(ctx, params)
 	if err != nil {
 		return sqlc.WatchEvent{}, huma.Error500InternalServerError("failed to record watch event")
@@ -344,7 +332,13 @@ func (s *Server) handleCreateHistory(ctx context.Context, in *CreateHistoryInput
 			return historyError(err)
 		}
 		nowStr := now.UTC().Format(time.RFC3339)
-		ev, err := s.insertEvent(ctx, q, in.ProfileID, title.ID, in.Body.EpisodeID, history.SourceManual, "completed", sql.NullInt64{}, m, nowStr)
+		ev, err := s.insertEvent(ctx, q, sqlc.CreateWatchEventParams{
+			ProfileID:       sql.NullString{String: in.ProfileID, Valid: true},
+			TitleID:         title.ID,
+			EpisodeID:       sql.NullString{String: in.Body.EpisodeID, Valid: in.Body.EpisodeID != ""},
+			Source:          history.SourceManual,
+			CompletionState: "completed",
+		}, m, nowStr)
 		if err != nil {
 			return err
 		}
@@ -406,7 +400,7 @@ func (s *Server) handleBatchHistory(ctx context.Context, in *BatchHistoryInput) 
 			return huma.Error409Conflict("episodes are not hydrated yet; try again once season hydration completes")
 		}
 
-		today, loc := s.localToday(ctx, q)
+		loc := s.location(ctx, q)
 		now := s.clock()
 		m, err := history.Resolve(in.Body.WatchedDate, "", loc, now)
 		if err != nil {
@@ -450,7 +444,7 @@ func (s *Server) handleBatchHistory(ctx context.Context, in *BatchHistoryInput) 
 				}
 			}
 		}
-		req := history.BatchRequest{Scope: scope, EpisodeIDs: in.Body.EpisodeIDs, Today: today}
+		req := history.BatchRequest{Scope: scope, EpisodeIDs: in.Body.EpisodeIDs, WatchedDate: m.Date}
 		if in.Body.SeasonNumber != nil {
 			req.SeasonNumber = int64(*in.Body.SeasonNumber)
 			if !seasonSeen {
@@ -469,7 +463,13 @@ func (s *Server) handleBatchHistory(ctx context.Context, in *BatchHistoryInput) 
 			return huma.Error500InternalServerError("failed to ensure library entry")
 		}
 		for _, e := range plan.ToMark {
-			if _, err := s.insertEvent(ctx, q, in.ProfileID, title.ID, e.ID, history.SourceManual, "completed", sql.NullInt64{}, m, nowStr); err != nil {
+			if _, err := s.insertEvent(ctx, q, sqlc.CreateWatchEventParams{
+				ProfileID:       pid,
+				TitleID:         title.ID,
+				EpisodeID:       sql.NullString{String: e.ID, Valid: true},
+				Source:          history.SourceManual,
+				CompletionState: "completed",
+			}, m, nowStr); err != nil {
 				return err
 			}
 		}
@@ -537,7 +537,17 @@ func (s *Server) handlePatchHistory(ctx context.Context, in *PatchHistoryInput) 
 		nowStr := now.UTC().Format(time.RFC3339)
 		profileID := orig.ProfileID.String
 
-		corr, err := s.insertEvent(ctx, q, profileID, orig.TitleID, nullStr(orig.EpisodeID), history.SourceCorrection, orig.CompletionState, orig.ProgressSeconds, m, nowStr)
+		// The provider identifies where the viewing happened. The import key
+		// stays on the original row so future imports continue to deduplicate.
+		corr, err := s.insertEvent(ctx, q, sqlc.CreateWatchEventParams{
+			ProfileID:       orig.ProfileID,
+			TitleID:         orig.TitleID,
+			EpisodeID:       orig.EpisodeID,
+			ProviderID:      orig.ProviderID,
+			Source:          history.SourceCorrection,
+			ProgressSeconds: orig.ProgressSeconds,
+			CompletionState: orig.CompletionState,
+		}, m, nowStr)
 		if err != nil {
 			return err
 		}

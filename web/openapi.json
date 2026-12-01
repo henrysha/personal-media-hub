@@ -93,7 +93,7 @@
             "type": "string"
           },
           "watched_date": {
-            "description": "Date-only viewing for all new events; defaults to today",
+            "description": "Date-only viewing for all new events; defaults to today. Season and all_released include only episodes aired by this date.",
             "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
             "type": "string"
           }
@@ -121,7 +121,7 @@
             "type": "integer"
           },
           "skipped_unreleased_count": {
-            "description": "Unreleased episodes skipped by season/all_released scopes",
+            "description": "Episodes skipped by season/all_released because they had not aired by the viewing date",
             "format": "int64",
             "type": "integer"
           }

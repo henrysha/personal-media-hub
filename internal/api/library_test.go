@@ -345,6 +345,76 @@ func TestLibraryHistoryAPI_ChronologicalExactPrecision(t *testing.T) {
 	}
 }
 
+func TestLibraryHistoryAPI_HistoricalBatchUsesViewingDate(t *testing.T) {
+	for _, tc := range []struct {
+		name, scopeFields string
+	}{
+		{"season", `"scope":"season","season_number":1`},
+		{"all released", `"scope":"all_released"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newLibHarness(t)
+			profile := h.profile("Alex", "")
+			episodes := h.seedTitle("historical", "tv", "Historical", "ended", true,
+				seedEp{1, 1, "2026-06-05"}, seedEp{1, 2, "2026-06-12"})
+			path := "/api/profiles/" + profile.ID + "/history/batch"
+			prefix := `{"title_id":"historical",` + tc.scopeFields + `,"watched_date":`
+			h.must(http.MethodPost, path, prefix+`"2026-06-16"}`, http.StatusBadRequest, nil)
+			var batch BatchHistoryOutput
+			h.must(http.MethodPost, path, prefix+`"2026-06-08"}`, http.StatusOK, &batch.Body)
+			if batch.Body.MarkedCount != 1 || batch.Body.SkippedUnreleased != 1 {
+				t.Fatalf("historical batch = %+v, want one marked and one skipped", batch.Body)
+			}
+			if next := batch.Body.Library.NextEpisode; next == nil || next.EpisodeID != episodes["1x2"] {
+				t.Errorf("next episode = %+v, want the later episode", next)
+			}
+			items := h.history(profile.ID, "").Items
+			if len(items) != 1 || items[0].EpisodeID != episodes["1x1"] || items[0].WatchedDate != "2026-06-08" {
+				t.Fatalf("historical batch events = %+v, want only the first episode on June 8", items)
+			}
+		})
+	}
+}
+
+func TestLibraryHistoryAPI_CorrectionPreservesProviderAttribution(t *testing.T) {
+	h := newLibHarness(t)
+	profile := h.profile("Alex", "")
+	h.seedTitle("film", "movie", "A Film", "", false)
+	ctx := context.Background()
+	q := h.srv.db.WriteQueries()
+	provider, err := q.UpsertProvider(ctx, sqlc.UpsertProviderParams{
+		ID: "test-provider", DisplayName: "Test Provider", HomeUrl: "https://example.com", IsActive: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	providerID := sql.NullString{String: provider.ID, Valid: true}
+	key := sql.NullString{String: "provider-viewing-key", Valid: true}
+	original, err := q.CreateWatchEvent(ctx, sqlc.CreateWatchEventParams{
+		ID: "provider-event", ProfileID: sql.NullString{String: profile.ID, Valid: true},
+		TitleID: "film", ProviderID: providerID, Source: "import",
+		ExternalEventKey: key, WatchedDate: "2026-06-01", CompletionState: "completed",
+		CreatedAt: "2026-06-02T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var correction PatchHistoryOutput
+	h.must(http.MethodPatch, "/api/history/"+original.ID, `{"watched_date":"2026-06-02"}`, http.StatusOK, &correction.Body)
+
+	reader := h.srv.db.ReadQueries()
+	replacement, err := reader.GetWatchEvent(ctx, correction.Body.Event.ID)
+	if err != nil || replacement.ProviderID != providerID || replacement.ExternalEventKey.Valid ||
+		replacement.SupersededByID.Valid || replacement.VoidedAt.Valid || replacement.Source != "correction" {
+		t.Fatalf("replacement = %+v, err=%v, want active correction with provider and no import key", replacement, err)
+	}
+	preserved, err := reader.GetWatchEvent(ctx, original.ID)
+	original.SupersededByID = sql.NullString{String: replacement.ID, Valid: true}
+	if err != nil || preserved != original {
+		t.Fatalf("superseded original = %+v, err=%v, want %+v", preserved, err, original)
+	}
+}
+
 func TestLibraryHistoryAPI_HydrationGuardAndCompletion(t *testing.T) {
 	h := newLibHarness(t)
 	alex := h.profile("Alex", "")
@@ -372,13 +442,12 @@ func TestLibraryHistoryAPI_HydrationGuardAndCompletion(t *testing.T) {
 	}
 
 	// Ongoing series: caught_up, then explicit override.
-	og := h.seedTitle("ongoing", "tv", "Ongoing", "returning", true,
+	h.seedTitle("ongoing", "tv", "Ongoing", "returning", true,
 		seedEp{1, 1, "2026-01-01"}, seedEp{1, 2, "2026-12-01"})
 	h.must(http.MethodPost, base+"/history/batch", `{"title_id":"ongoing","scope":"season","season_number":1}`, http.StatusOK, &batch.Body)
 	if batch.Body.MarkedCount != 1 || batch.Body.SkippedUnreleased != 1 || batch.Body.Library.Status != "caught_up" {
 		t.Fatalf("season batch = %+v", batch.Body)
 	}
-	_ = og
 	h.must(http.MethodPost, base+"/history/batch", `{"title_id":"ongoing","scope":"season","season_number":9}`, http.StatusNotFound, nil)
 	h.must(http.MethodPut, base+"/library/ongoing", `{"status_override":"paused","in_watchlist":true,"favorite":true}`, http.StatusOK, &item)
 	if item.Status != "paused" || item.DerivedStatus != "caught_up" {
@@ -415,6 +484,29 @@ func TestLibraryHistoryAPI_HydrationGuardAndCompletion(t *testing.T) {
 	page := h.library(alex.ID, "?limit=1&offset=1")
 	if page.Total < 2 || len(page.Items) != 1 || page.Limit != 1 || page.Offset != 1 {
 		t.Fatalf("pagination = %+v", page)
+	}
+}
+
+func TestLibraryHistoryAPI_UnreleasedEpisodesBlockSeriesCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		status, airDate, want string
+	}{
+		{"ended", "2026-06-22", "watching"},
+		{"canceled", "", "watching"},
+		{"returning", "2026-06-08", "caught_up"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			h := newLibHarness(t)
+			profile := h.profile("Alex", "")
+			path := "/api/profiles/" + profile.ID + "/history/batch"
+			episodes := h.seedTitle(tc.status, "tv", tc.status, tc.status, true,
+				seedEp{1, 1, "2026-06-01"}, seedEp{1, 2, tc.airDate})
+			var batch BatchHistoryOutput
+			h.must(http.MethodPost, path, `{"title_id":"`+tc.status+`","scope":"selected","episode_ids":["`+episodes["1x1"]+`","`+episodes["1x2"]+`"]}`, http.StatusOK, &batch.Body)
+			if batch.Body.MarkedCount != 2 || batch.Body.Library.DerivedStatus != tc.want {
+				t.Fatalf("batch = %+v, want two recorded viewings and derived status %q", batch.Body, tc.want)
+			}
+		})
 	}
 }
 
