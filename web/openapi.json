@@ -222,6 +222,112 @@
         ],
         "type": "object"
       },
+      "CreateSubscriptionInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "billing_interval": {
+            "enum": [
+              "monthly",
+              "quarterly",
+              "annual",
+              "weekly",
+              "custom_months"
+            ],
+            "type": "string"
+          },
+          "commitment_until": {
+            "type": "string"
+          },
+          "ended_on": {
+            "type": "string"
+          },
+          "entitlements": {
+            "items": {
+              "$ref": "#/components/schemas/EntitlementInput"
+            },
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "interval_months": {
+            "description": "Required for custom_months; normalized automatically for monthly/quarterly/annual/weekly",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "must_keep": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "next_renewal_on": {
+            "type": "string"
+          },
+          "notes": {
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "price_periods": {
+            "items": {
+              "$ref": "#/components/schemas/PricePeriodInput"
+            },
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "started_on": {
+            "maxLength": 10,
+            "minLength": 10,
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "paused",
+              "canceled",
+              "expired"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "billing_interval",
+          "started_on",
+          "price_periods",
+          "entitlements"
+        ],
+        "type": "object"
+      },
+      "EntitlementInput": {
+        "additionalProperties": false,
+        "properties": {
+          "cost_weight": {
+            "description": "Positive allocation weight for bundle spend (default 1.0)",
+            "format": "double",
+            "type": "number"
+          },
+          "plan_tier": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "provider_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id"
+        ],
+        "type": "object"
+      },
       "EpisodeItem": {
         "additionalProperties": false,
         "properties": {
@@ -367,12 +473,22 @@
           "today": {
             "description": "Local calendar date used for release comparisons",
             "type": "string"
+          },
+          "upcoming_renewals": {
+            "items": {
+              "$ref": "#/components/schemas/UpcomingRenewalDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
           "today",
           "continue_watching",
-          "newly_aired"
+          "newly_aired",
+          "upcoming_renewals"
         ],
         "type": "object"
       },
@@ -623,6 +739,58 @@
         ],
         "type": "object"
       },
+      "ListProvidersOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "region": {
+            "type": "string"
+          },
+          "reporting_currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "region",
+          "reporting_currency",
+          "providers"
+        ],
+        "type": "object"
+      },
+      "ListSubscriptionsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "reporting_currency": {
+            "type": "string"
+          },
+          "subscriptions": {
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "today": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reporting_currency",
+          "today",
+          "subscriptions"
+        ],
+        "type": "object"
+      },
       "LoginInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -763,6 +931,78 @@
         ],
         "type": "object"
       },
+      "PatchSubscriptionInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "append_price_period": {
+            "$ref": "#/components/schemas/PricePeriodInput",
+            "description": "Optional new non-overlapping dated price period"
+          },
+          "billing_interval": {
+            "enum": [
+              "monthly",
+              "quarterly",
+              "annual",
+              "weekly",
+              "custom_months"
+            ],
+            "type": "string"
+          },
+          "close_previous_period": {
+            "description": "When true and appending a price period, closes any prior open-ended period to effective_from - 1 day",
+            "type": "boolean"
+          },
+          "commitment_until": {
+            "description": "Set empty string to clear",
+            "type": "string"
+          },
+          "ended_on": {
+            "description": "Set empty string to clear",
+            "type": "string"
+          },
+          "entitlements": {
+            "description": "Optional full replacement of provider entitlements",
+            "items": {
+              "$ref": "#/components/schemas/EntitlementInput"
+            },
+            "type": "array"
+          },
+          "interval_months": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "must_keep": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "next_renewal_on": {
+            "description": "Set empty string to clear",
+            "type": "string"
+          },
+          "notes": {
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "started_on": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "paused",
+              "canceled",
+              "expired"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PosterStatusItem": {
         "additionalProperties": false,
         "properties": {
@@ -797,6 +1037,44 @@
         },
         "required": [
           "posters"
+        ],
+        "type": "object"
+      },
+      "PricePeriodInput": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_minor": {
+            "description": "Amount in minor units (e.g. 1599 for $15.99)",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "currency": {
+            "description": "ISO 4217 3-letter currency code",
+            "maxLength": 3,
+            "minLength": 3,
+            "type": "string"
+          },
+          "effective_from": {
+            "description": "Inclusive start date (YYYY-MM-DD)",
+            "maxLength": 10,
+            "minLength": 10,
+            "type": "string"
+          },
+          "effective_to": {
+            "description": "Optional inclusive end date (YYYY-MM-DD); omit for open-ended",
+            "type": "string"
+          },
+          "reporting_fx_rate": {
+            "description": "Manual FX multiplier into settings.reporting_currency (defaults to 1.0 when currency matches)",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "currency",
+          "amount_minor",
+          "effective_from"
         ],
         "type": "object"
       },
@@ -862,6 +1140,145 @@
         ],
         "type": "object"
       },
+      "ProviderDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "account_url": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "home_url": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderTMDBMappingDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "home_url",
+          "is_active",
+          "mappings"
+        ],
+        "type": "object"
+      },
+      "ProviderInsightDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "cost_per_hour_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "distinct_titles_watched": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "duration_coverage_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "entitled": {
+            "type": "boolean"
+          },
+          "metric_mode": {
+            "enum": [
+              "cost_per_hour",
+              "utilization_proxy"
+            ],
+            "type": "string"
+          },
+          "monthly_equivalent_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "observed_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "watch_event_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "watchlist_coverage_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "watchlist_covered_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "window_cost_minor": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider_id",
+          "provider_name",
+          "entitled",
+          "monthly_equivalent_minor",
+          "window_cost_minor",
+          "watch_event_count",
+          "distinct_titles_watched",
+          "observed_seconds",
+          "duration_coverage_pct",
+          "metric_mode",
+          "watchlist_covered_count",
+          "watchlist_coverage_pct"
+        ],
+        "type": "object"
+      },
+      "ProviderTMDBMappingDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "include_by_default": {
+            "type": "boolean"
+          },
+          "region": {
+            "type": "string"
+          },
+          "tier_kind": {
+            "enum": [
+              "standard",
+              "ads",
+              "addon_channel"
+            ],
+            "type": "string"
+          },
+          "tmdb_provider_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "region",
+          "tmdb_provider_id",
+          "tier_kind",
+          "include_by_default"
+        ],
+        "type": "object"
+      },
       "PutLibraryEntryInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -900,6 +1317,122 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "RotationOptionDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "covered_desired_title_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "keep_subscription_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "meets_target": {
+            "type": "boolean"
+          },
+          "monthly_equivalent_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "monthly_savings_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pause_subscription_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "watchlist_coverage_pct": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "keep_subscription_ids",
+          "pause_subscription_ids",
+          "monthly_equivalent_minor",
+          "monthly_savings_minor",
+          "covered_desired_title_count",
+          "watchlist_coverage_pct",
+          "meets_target"
+        ],
+        "type": "object"
+      },
+      "RotationPlanDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "current_coverage_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "current_covered_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "current_monthly_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "disclaimers": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "evaluated_rotatable_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "exact_search_complete": {
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/RotationOptionDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "recommended": {
+            "$ref": "#/components/schemas/RotationOptionDTO"
+          },
+          "target_coverage_pct": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "target_coverage_pct",
+          "evaluated_rotatable_count",
+          "exact_search_complete",
+          "current_monthly_minor",
+          "current_covered_count",
+          "current_coverage_pct",
+          "options",
+          "disclaimers"
+        ],
         "type": "object"
       },
       "SearchHit": {
@@ -1113,6 +1646,423 @@
         ],
         "type": "object"
       },
+      "SubscriptionDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "active_price_period": {
+            "$ref": "#/components/schemas/SubscriptionPricePeriodDTO"
+          },
+          "billing_interval": {
+            "enum": [
+              "monthly",
+              "quarterly",
+              "annual",
+              "weekly",
+              "custom_months"
+            ],
+            "type": "string"
+          },
+          "commitment_until": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "ended_on": {
+            "type": "string"
+          },
+          "entitlements": {
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionEntitlementDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "interval_months": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "monthly_equivalent_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "must_keep": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_renewal_on": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "price_periods": {
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionPricePeriodDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "reporting_currency": {
+            "type": "string"
+          },
+          "started_on": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "paused",
+              "canceled",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "billing_interval",
+          "interval_months",
+          "started_on",
+          "status",
+          "must_keep",
+          "notes",
+          "reporting_currency",
+          "monthly_equivalent_minor",
+          "price_periods",
+          "entitlements",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SubscriptionEntitlementDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "cost_weight": {
+            "format": "double",
+            "type": "number"
+          },
+          "plan_tier": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "provider_name",
+          "cost_weight"
+        ],
+        "type": "object"
+      },
+      "SubscriptionInsightDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "active_price_period": {
+            "$ref": "#/components/schemas/SubscriptionPricePeriodDTO"
+          },
+          "billing_interval": {
+            "type": "string"
+          },
+          "commitment_until": {
+            "type": "string"
+          },
+          "cost_per_hour_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "distinct_titles_watched": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "duration_coverage_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "entitled_provider_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "interval_months": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "locked_reason": {
+            "type": "string"
+          },
+          "metric_mode": {
+            "enum": [
+              "cost_per_hour",
+              "utilization_proxy"
+            ],
+            "type": "string"
+          },
+          "monthly_equivalent_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "must_keep": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_renewal_on": {
+            "type": "string"
+          },
+          "observed_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subscription_id": {
+            "type": "string"
+          },
+          "watch_event_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "watchlist_coverage_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "watchlist_covered_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "window_cost_minor": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "subscription_id",
+          "name",
+          "status",
+          "billing_interval",
+          "interval_months",
+          "must_keep",
+          "monthly_equivalent_minor",
+          "window_cost_minor",
+          "entitled_provider_ids",
+          "watch_event_count",
+          "distinct_titles_watched",
+          "observed_seconds",
+          "duration_coverage_pct",
+          "metric_mode",
+          "watchlist_covered_count",
+          "watchlist_coverage_pct"
+        ],
+        "type": "object"
+      },
+      "SubscriptionInsightsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "active_subscription_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cost_per_hour_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "covered_desired_title_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "desired_title_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "duration_coverage_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "metric_mode": {
+            "enum": [
+              "cost_per_hour",
+              "utilization_proxy"
+            ],
+            "type": "string"
+          },
+          "monthly_equivalent_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderInsightDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "reporting_currency": {
+            "type": "string"
+          },
+          "rotation": {
+            "$ref": "#/components/schemas/RotationPlanDTO"
+          },
+          "scope": {
+            "description": "household or profile:\u003cid\u003e",
+            "type": "string"
+          },
+          "stale_availability_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "subscriptions": {
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionInsightDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "today": {
+            "type": "string"
+          },
+          "total_distinct_titles_watched": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_observed_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_watch_events": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "upcoming_renewals": {
+            "items": {
+              "$ref": "#/components/schemas/UpcomingRenewalDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "watchlist_coverage_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "window_cost_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "window_days": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "window_end": {
+            "type": "string"
+          },
+          "window_start": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "reporting_currency",
+          "today",
+          "window_start",
+          "window_end",
+          "window_days",
+          "active_subscription_count",
+          "monthly_equivalent_minor",
+          "window_cost_minor",
+          "total_watch_events",
+          "total_distinct_titles_watched",
+          "total_observed_seconds",
+          "duration_coverage_pct",
+          "metric_mode",
+          "desired_title_count",
+          "covered_desired_title_count",
+          "watchlist_coverage_pct",
+          "stale_availability_count",
+          "subscriptions",
+          "providers",
+          "upcoming_renewals",
+          "rotation"
+        ],
+        "type": "object"
+      },
+      "SubscriptionPricePeriodDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_minor": {
+            "examples": [
+              1599
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "currency": {
+            "examples": [
+              "USD"
+            ],
+            "type": "string"
+          },
+          "effective_from": {
+            "examples": [
+              "2026-01-01"
+            ],
+            "type": "string"
+          },
+          "effective_to": {
+            "examples": [
+              "2026-06-30"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reporting_fx_rate": {
+            "examples": [
+              1
+            ],
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "currency",
+          "amount_minor",
+          "reporting_fx_rate",
+          "effective_from"
+        ],
+        "type": "object"
+      },
       "TitleAlias": {
         "additionalProperties": false,
         "properties": {
@@ -1271,6 +2221,65 @@
           "offline",
           "stale",
           "attribution"
+        ],
+        "type": "object"
+      },
+      "UpcomingRenewalDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "billing_interval": {
+            "type": "string"
+          },
+          "commitment_until": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "days_until": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "monthly_equivalent_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "must_keep": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_renewal_on": {
+            "type": "string"
+          },
+          "reporting_amount_minor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reporting_currency": {
+            "type": "string"
+          },
+          "subscription_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subscription_id",
+          "name",
+          "next_renewal_on",
+          "days_until",
+          "billing_interval",
+          "currency",
+          "amount_minor",
+          "reporting_currency",
+          "reporting_amount_minor",
+          "monthly_equivalent_minor",
+          "must_keep"
         ],
         "type": "object"
       },
@@ -2451,6 +3460,51 @@
         ]
       }
     },
+    "/api/providers": {
+      "get": {
+        "description": "Returns canonical streaming providers and their regional TMDB watch-provider mappings (standard, ads, addon_channel).",
+        "operationId": "list-providers",
+        "parameters": [
+          {
+            "description": "Optional ISO 3166-1 alpha-2 region filter (defaults to configured region)",
+            "explode": false,
+            "in": "query",
+            "name": "region",
+            "schema": {
+              "description": "Optional ISO 3166-1 alpha-2 region filter (defaults to configured region)",
+              "maxLength": 8,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListProvidersOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List canonical streaming providers",
+        "tags": [
+          "Subscriptions"
+        ]
+      }
+    },
     "/api/search": {
       "get": {
         "description": "Searches local FTS5 trigram / short-query prefix cache and merges with rate-limited TMDB /3/search/multi results when configured and online.",
@@ -2538,6 +3592,222 @@
         "summary": "Search movies and TV series",
         "tags": [
           "Catalog"
+        ]
+      }
+    },
+    "/api/subscriptions": {
+      "get": {
+        "description": "Returns all active and historical single-service and bundled subscriptions with effective-dated price periods and provider entitlements.",
+        "operationId": "list-subscriptions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSubscriptionsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List subscriptions",
+        "tags": [
+          "Subscriptions"
+        ]
+      },
+      "post": {
+        "description": "Creates a single or bundled subscription along with initial dated price periods and provider entitlements atomically.",
+        "operationId": "create-subscription",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSubscriptionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionDTO"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a subscription",
+        "tags": [
+          "Subscriptions"
+        ]
+      }
+    },
+    "/api/subscriptions/insights": {
+      "get": {
+        "description": "Computes monthly equivalent spend, day-by-day historical window cost integral, bundle-allocated provider spend, duration-gated cost-per-hour vs utilization proxy, watchlist coverage, upcoming renewals, and 2^k constraint-aware rotation suggestions.",
+        "operationId": "get-subscription-insights",
+        "parameters": [
+          {
+            "description": "Optional profile ID scope (enforces server-side PIN check when PIN-protected); omit for household-wide scope",
+            "explode": false,
+            "in": "query",
+            "name": "profile_id",
+            "schema": {
+              "description": "Optional profile ID scope (enforces server-side PIN check when PIN-protected); omit for household-wide scope",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rolling lookback window in days when start_date/end_date are omitted",
+            "explode": false,
+            "in": "query",
+            "name": "window_days",
+            "schema": {
+              "default": 30,
+              "description": "Rolling lookback window in days when start_date/end_date are omitted",
+              "format": "int64",
+              "maximum": 366,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional explicit window start date (YYYY-MM-DD)",
+            "explode": false,
+            "in": "query",
+            "name": "start_date",
+            "schema": {
+              "description": "Optional explicit window start date (YYYY-MM-DD)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional explicit window end date (YYYY-MM-DD)",
+            "explode": false,
+            "in": "query",
+            "name": "end_date",
+            "schema": {
+              "description": "Optional explicit window end date (YYYY-MM-DD)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Watchlist coverage target in (0, 1] for the 2^k rotation planner",
+            "explode": false,
+            "in": "query",
+            "name": "coverage_target",
+            "schema": {
+              "default": 0.8,
+              "description": "Watchlist coverage target in (0, 1] for the 2^k rotation planner",
+              "format": "double",
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionInsightsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Subscription spend, value, and rotation insights",
+        "tags": [
+          "Subscriptions"
+        ]
+      }
+    },
+    "/api/subscriptions/{id}": {
+      "patch": {
+        "description": "Updates subscription metadata, lock-ins (must_keep, commitment_until), entitlements, or appends a non-overlapping dated price period.",
+        "operationId": "patch-subscription",
+        "parameters": [
+          {
+            "description": "Subscription ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Subscription ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchSubscriptionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a subscription",
+        "tags": [
+          "Subscriptions"
         ]
       }
     },

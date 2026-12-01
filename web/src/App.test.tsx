@@ -189,6 +189,47 @@ describe('Personal Media Hub PWA shell & auth flow', () => {
       if (url === '/api/profiles') {
         return jsonResponse({ profiles: sampleProfiles });
       }
+      if (url === '/api/providers') {
+        return jsonResponse({ region: 'US', reporting_currency: 'USD', providers: [] });
+      }
+      if (url === '/api/subscriptions') {
+        return jsonResponse({ reporting_currency: 'USD', today: '2026-12-01', subscriptions: [] });
+      }
+      if (url.startsWith('/api/subscriptions/insights')) {
+        return jsonResponse({
+          scope: 'household',
+          reporting_currency: 'USD',
+          today: '2026-12-01',
+          window_start: '2026-11-02',
+          window_end: '2026-12-01',
+          window_days: 30,
+          active_subscription_count: 0,
+          monthly_equivalent_minor: 0,
+          window_cost_minor: 0,
+          total_watch_events: 0,
+          total_distinct_titles_watched: 0,
+          total_observed_seconds: 0,
+          duration_coverage_pct: 0,
+          metric_mode: 'utilization_proxy',
+          desired_title_count: 0,
+          covered_desired_title_count: 0,
+          watchlist_coverage_pct: 0,
+          stale_availability_count: 0,
+          subscriptions: [],
+          providers: [],
+          upcoming_renewals: [],
+          rotation: {
+            target_coverage_pct: 80,
+            evaluated_rotatable_count: 0,
+            exact_search_complete: true,
+            current_monthly_minor: 0,
+            current_covered_count: 0,
+            current_coverage_pct: 0,
+            options: [],
+            disclaimers: [],
+          },
+        });
+      }
       if (url === '/api/auth/logout' && init?.method === 'POST') {
         const headers = init.headers as Record<string, string>;
         expect(headers['X-CSRF-Token']).toBe('csrf-signout-token');
@@ -227,6 +268,47 @@ describe('Personal Media Hub PWA shell & auth flow', () => {
       }
       if (url === '/api/profiles') {
         return jsonResponse({ profiles: sampleProfiles });
+      }
+      if (url === '/api/providers') {
+        return jsonResponse({ region: 'US', reporting_currency: 'USD', providers: [] });
+      }
+      if (url === '/api/subscriptions') {
+        return jsonResponse({ reporting_currency: 'USD', today: '2026-12-01', subscriptions: [] });
+      }
+      if (url.startsWith('/api/subscriptions/insights')) {
+        return jsonResponse({
+          scope: 'household',
+          reporting_currency: 'USD',
+          today: '2026-12-01',
+          window_start: '2026-11-02',
+          window_end: '2026-12-01',
+          window_days: 30,
+          active_subscription_count: 0,
+          monthly_equivalent_minor: 0,
+          window_cost_minor: 0,
+          total_watch_events: 0,
+          total_distinct_titles_watched: 0,
+          total_observed_seconds: 0,
+          duration_coverage_pct: 0,
+          metric_mode: 'utilization_proxy',
+          desired_title_count: 0,
+          covered_desired_title_count: 0,
+          watchlist_coverage_pct: 0,
+          stale_availability_count: 0,
+          subscriptions: [],
+          providers: [],
+          upcoming_renewals: [],
+          rotation: {
+            target_coverage_pct: 80,
+            evaluated_rotatable_count: 0,
+            exact_search_complete: true,
+            current_monthly_minor: 0,
+            current_covered_count: 0,
+            current_coverage_pct: 0,
+            options: [],
+            disclaimers: [],
+          },
+        });
       }
       if (url === '/api/auth/logout' && init?.method === 'POST') {
         const headers = init.headers as Record<string, string>;
@@ -278,6 +360,47 @@ describe('Personal Media Hub PWA shell & auth flow', () => {
       }
       if (url === '/api/profiles') {
         return jsonResponse({ profiles: sampleProfiles });
+      }
+      if (url === '/api/providers') {
+        return jsonResponse({ region: 'US', reporting_currency: 'USD', providers: [] });
+      }
+      if (url === '/api/subscriptions') {
+        return jsonResponse({ reporting_currency: 'USD', today: '2026-12-01', subscriptions: [] });
+      }
+      if (url.startsWith('/api/subscriptions/insights')) {
+        return jsonResponse({
+          scope: 'household',
+          reporting_currency: 'USD',
+          today: '2026-12-01',
+          window_start: '2026-11-02',
+          window_end: '2026-12-01',
+          window_days: 30,
+          active_subscription_count: 0,
+          monthly_equivalent_minor: 0,
+          window_cost_minor: 0,
+          total_watch_events: 0,
+          total_distinct_titles_watched: 0,
+          total_observed_seconds: 0,
+          duration_coverage_pct: 0,
+          metric_mode: 'utilization_proxy',
+          desired_title_count: 0,
+          covered_desired_title_count: 0,
+          watchlist_coverage_pct: 0,
+          stale_availability_count: 0,
+          subscriptions: [],
+          providers: [],
+          upcoming_renewals: [],
+          rotation: {
+            target_coverage_pct: 80,
+            evaluated_rotatable_count: 0,
+            exact_search_complete: true,
+            current_monthly_minor: 0,
+            current_covered_count: 0,
+            current_coverage_pct: 0,
+            options: [],
+            disclaimers: [],
+          },
+        });
       }
       if (url === '/api/auth/logout' && init?.method === 'POST') {
         return jsonResponse({ status: 401, detail: 'invalid or expired session' }, 401);

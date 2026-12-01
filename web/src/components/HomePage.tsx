@@ -5,7 +5,9 @@ import {
   getHome,
   type LibraryItem,
   type NewlyAiredEpisode,
+  type UpcomingRenewal,
 } from '../api/client';
+import { formatMoneyMinor } from './SubscriptionsPage';
 import { useActiveProfileId, useInvalidateTracking } from '../hooks/useLibrary';
 import {
   ErrorAlert,
@@ -131,6 +133,7 @@ export function HomePage() {
 
   const continueItems = homeQuery.data?.continue_watching ?? [];
   const newlyAired = homeQuery.data?.newly_aired ?? [];
+  const upcomingRenewals: UpcomingRenewal[] = homeQuery.data?.upcoming_renewals ?? [];
 
   return (
     <div className="space-y-8">
@@ -194,6 +197,69 @@ export function HomePage() {
                     pending={markMutation.isPending}
                     onMark={(body) => markMutation.mutate(body)}
                   />
+                ))}
+              </ul>
+            )}
+          </section>
+          <section aria-labelledby="renewals-heading" className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 id="renewals-heading" className="text-base font-semibold text-white">
+                Upcoming subscription renewals
+              </h3>
+              <Link
+                to="/subscriptions"
+                className="text-xs font-medium text-sky-300 hover:text-sky-200"
+              >
+                Manage subscriptions
+              </Link>
+            </div>
+            {upcomingRenewals.length === 0 ? (
+              <p
+                data-testid="renewals-empty"
+                className="rounded-xl border border-dashed border-slate-700 px-4 py-6 text-sm text-slate-400"
+              >
+                No upcoming subscription renewals in the next 60 days.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {upcomingRenewals.map((r) => (
+                  <li
+                    key={r.subscription_id}
+                    data-testid="upcoming-renewal-row"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-white">{r.name}</span>
+                        {r.must_keep && (
+                          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300">
+                            Must keep
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-400">
+                        Renews {r.next_renewal_on} (
+                        {r.days_until === 0
+                          ? 'today'
+                          : `in ${r.days_until} day${r.days_until === 1 ? '' : 's'}`}
+                        ) · {r.billing_interval}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-sm font-semibold text-white">
+                        {formatMoneyMinor(r.amount_minor, r.currency)}
+                      </p>
+                      {r.currency !== r.reporting_currency && (
+                        <p className="text-xs text-slate-400">
+                          ≈{' '}
+                          {formatMoneyMinor(
+                            r.reporting_amount_minor,
+                            r.reporting_currency,
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  </li>
                 ))}
               </ul>
             )}

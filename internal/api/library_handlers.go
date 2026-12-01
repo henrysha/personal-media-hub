@@ -78,9 +78,10 @@ type NewlyAiredDTO struct {
 
 type HomeOutput struct {
 	Body struct {
-		Today            string           `json:"today" doc:"Local calendar date used for release comparisons"`
-		ContinueWatching []LibraryItemDTO `json:"continue_watching"`
-		NewlyAired       []NewlyAiredDTO  `json:"newly_aired"`
+		Today            string               `json:"today" doc:"Local calendar date used for release comparisons"`
+		ContinueWatching []LibraryItemDTO     `json:"continue_watching"`
+		NewlyAired       []NewlyAiredDTO      `json:"newly_aired"`
+		UpcomingRenewals []UpcomingRenewalDTO `json:"upcoming_renewals"`
 	}
 }
 
@@ -354,6 +355,11 @@ func (s *Server) handleGetHome(ctx context.Context, in *HomeInput) (*HomeOutput,
 	out.Body.Today = today
 	out.Body.ContinueWatching = []LibraryItemDTO{}
 	out.Body.NewlyAired = []NewlyAiredDTO{}
+	renewals, err := s.loadUpcomingRenewalsForHome(ctx, q, today)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to load upcoming subscription renewals")
+	}
+	out.Body.UpcomingRenewals = renewals
 
 	for _, it := range items { // already ordered by last activity (updated_at DESC)
 		if it.res.Dismissed {
