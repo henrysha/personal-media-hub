@@ -304,10 +304,19 @@ func (s *Server) handleUpdateProfile(ctx context.Context, input *UpdateProfileIn
 			return huma.Error500InternalServerError("failed to fetch profile")
 		}
 
-		// Validate current PIN fingerprint inside the write transaction to
-		// prevent concurrent PIN-change races.
-		if err := s.RequireProfileUnlocked(ctx, existing); err != nil {
-			return err
+		// Re-read the fresh session row inside the write transaction so we
+		// validate against up-to-date grants and never overwrite a concurrent
+		// clearing of active_profile_id.
+		sessionRow, err := q.GetSessionByID(ctx, sess.ID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return huma.Error401Unauthorized("invalid or expired session")
+			}
+			return huma.Error500InternalServerError("failed to fetch session")
+		}
+		freshGrants := auth.ParseUnlockedGrants(sessionRow.UnlockedProfilesJson)
+		if existing.PinHash.Valid && existing.PinHash.String != "" && !auth.HasMatchingPINGrant(freshGrants, existing.ID, existing.PinHash.String) {
+			return huma.Error403Forbidden("profile is PIN-locked; unlock it before accessing or modifying")
 		}
 
 		name := existing.Name
@@ -380,13 +389,12 @@ func (s *Server) handleUpdateProfile(ctx context.Context, input *UpdateProfileIn
 			return huma.Error500InternalServerError("failed to update profile")
 		}
 
-		// When a PIN is set, changed, or cleared, update the caller's session
-		// grant and clear active_profile_id on other sessions when a PIN is
-		// set/changed so stale unlocks cannot access or mutate the profile.
+		// When a PIN is set, changed, or cleared, update the caller's fresh
+		// session grant (preserving fresh active_profile_id) and clear
+		// active_profile_id on other sessions when a PIN is set/changed.
 		if pinSpecified && pinHash != existing.PinHash {
-			nextGrants := sess.CloneUnlockedGrants()
 			if pinHash.Valid && pinHash.String != "" {
-				nextGrants[existing.ID] = auth.PINFingerprint(pinHash.String)
+				freshGrants[existing.ID] = auth.PINFingerprint(pinHash.String)
 				if err := q.ClearActiveProfileForOtherSessions(ctx, sqlc.ClearActiveProfileForOtherSessionsParams{
 					ActiveProfileID: sql.NullString{String: existing.ID, Valid: true},
 					ID:              sess.ID,
@@ -394,10 +402,15 @@ func (s *Server) handleUpdateProfile(ctx context.Context, input *UpdateProfileIn
 					return huma.Error500InternalServerError("failed to revoke other sessions for PIN-updated profile")
 				}
 			} else {
-				delete(nextGrants, existing.ID)
+				delete(freshGrants, existing.ID)
+			}
+			var freshActive *string
+			if sessionRow.ActiveProfileID.Valid && sessionRow.ActiveProfileID.String != "" {
+				v := sessionRow.ActiveProfileID.String
+				freshActive = &v
 			}
 			if s.sessions != nil {
-				if err := s.sessions.UpdateActiveProfileTx(ctx, q, sess.ID, sess.ActiveProfileID, nextGrants); err != nil {
+				if err := s.sessions.UpdateActiveProfileTx(ctx, q, sess.ID, freshActive, freshGrants); err != nil {
 					return huma.Error500InternalServerError("failed to update session unlock grants")
 				}
 			}
@@ -433,8 +446,16 @@ func (s *Server) handleDeleteProfile(ctx context.Context, input *DeleteProfileIn
 			return huma.Error500InternalServerError("failed to fetch profile")
 		}
 
-		if err := s.RequireProfileUnlocked(ctx, existing); err != nil {
-			return err
+		sessionRow, err := q.GetSessionByID(ctx, sess.ID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return huma.Error401Unauthorized("invalid or expired session")
+			}
+			return huma.Error500InternalServerError("failed to fetch session")
+		}
+		freshGrants := auth.ParseUnlockedGrants(sessionRow.UnlockedProfilesJson)
+		if existing.PinHash.Valid && existing.PinHash.String != "" && !auth.HasMatchingPINGrant(freshGrants, existing.ID, existing.PinHash.String) {
+			return huma.Error403Forbidden("profile is PIN-locked; unlock it before accessing or modifying")
 		}
 
 		if err := q.DeleteProfile(ctx, existing.ID); err != nil {
@@ -442,13 +463,13 @@ func (s *Server) handleDeleteProfile(ctx context.Context, input *DeleteProfileIn
 		}
 
 		if s.sessions != nil {
-			nextActive := sess.ActiveProfileID
-			if nextActive != nil && *nextActive == existing.ID {
-				nextActive = nil
+			var nextActive *string
+			if sessionRow.ActiveProfileID.Valid && sessionRow.ActiveProfileID.String != "" && sessionRow.ActiveProfileID.String != existing.ID {
+				v := sessionRow.ActiveProfileID.String
+				nextActive = &v
 			}
-			nextGrants := sess.CloneUnlockedGrants()
-			delete(nextGrants, existing.ID)
-			if err := s.sessions.UpdateActiveProfileTx(ctx, q, sess.ID, nextActive, nextGrants); err != nil {
+			delete(freshGrants, existing.ID)
+			if err := s.sessions.UpdateActiveProfileTx(ctx, q, sess.ID, nextActive, freshGrants); err != nil {
 				return huma.Error500InternalServerError("failed to update session after profile deletion")
 			}
 		}
@@ -484,11 +505,21 @@ func (s *Server) handleSelectProfile(ctx context.Context, input *SelectProfileIn
 		clientIP = s.trustedProxies.ClientIP(req)
 	}
 
-	grants := sess.CloneUnlockedGrants()
+	// Verify submitted PIN outside the SQLite BEGIN IMMEDIATE write lock so
+	// Argon2id CPU work never blocks concurrent writers. Atomically reserve
+	// rate-limit capacity before invoking Argon2id.
+	verifiedPinHash := ""
 	if profile.PinHash.Valid && profile.PinHash.String != "" {
 		if !sess.HasUnlockedProfile(profile.ID, profile.PinHash.String) {
+			if input.Body.PIN == nil || *input.Body.PIN == "" {
+				return nil, huma.Error403Forbidden("profile PIN required")
+			}
+
+			var reservation auth.PINReservation
 			if s.pinLimiter != nil {
-				allowed, retryAfter := s.pinLimiter.Check(profile.ID, sess.ID, clientIP)
+				var allowed bool
+				var retryAfter time.Duration
+				reservation, allowed, retryAfter = s.pinLimiter.Reserve(profile.ID, sess.ID, clientIP)
 				if !allowed {
 					secs := int(math.Ceil(retryAfter.Seconds()))
 					if secs < 1 {
@@ -501,45 +532,81 @@ func (s *Server) handleSelectProfile(ctx context.Context, input *SelectProfileIn
 				}
 			}
 
-			if input.Body.PIN == nil || *input.Body.PIN == "" {
-				return nil, huma.Error403Forbidden("profile PIN required")
-			}
 			valid, verifyErr := auth.VerifyPIN(*input.Body.PIN, profile.PinHash.String)
 			if verifyErr != nil || !valid {
-				if s.pinLimiter != nil {
-					s.pinLimiter.RecordFailure(profile.ID, sess.ID, clientIP)
-				}
 				return nil, huma.Error403Forbidden("invalid profile PIN")
 			}
 			if s.pinLimiter != nil {
-				s.pinLimiter.Reset(profile.ID, sess.ID, clientIP)
+				s.pinLimiter.ReleaseSuccess(reservation)
 			}
-			grants[profile.ID] = auth.PINFingerprint(profile.PinHash.String)
+			verifiedPinHash = profile.PinHash.String
 		}
 	}
 
-	activeID := profile.ID
-	if err := s.sessions.UpdateActiveProfile(ctx, sess.ID, &activeID, grants); err != nil {
-		return nil, huma.Error500InternalServerError("failed to update active profile")
-	}
+	// Re-read both the profile and session inside a BEGIN IMMEDIATE write
+	// transaction to guarantee a concurrent PIN change cannot be bypassed or
+	// overwritten by a stale grant or stale active_profile_id.
+	var finalProfile sqlc.Profile
+	var memberIDs []string
+	var unlockedIDs []string
 
-	members, err := s.db.ReadQueries().ListProfileMembers(ctx, profile.ID)
-	memberIDs := make([]string, 0, len(members))
-	if err == nil {
-		for _, m := range members {
-			memberIDs = append(memberIDs, m.ID)
+	err = s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		freshProfile, err := q.GetProfile(ctx, input.ID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return huma.Error404NotFound("profile not found")
+			}
+			return huma.Error500InternalServerError("failed to fetch profile")
 		}
-	}
 
-	unlockedIDs := make([]string, 0, len(grants))
-	for id := range grants {
-		unlockedIDs = append(unlockedIDs, id)
+		sessionRow, err := q.GetSessionByID(ctx, sess.ID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return huma.Error401Unauthorized("invalid or expired session")
+			}
+			return huma.Error500InternalServerError("failed to fetch session")
+		}
+
+		freshGrants := auth.ParseUnlockedGrants(sessionRow.UnlockedProfilesJson)
+		if freshProfile.PinHash.Valid && freshProfile.PinHash.String != "" {
+			verifiedForCurrent := verifiedPinHash != "" && verifiedPinHash == freshProfile.PinHash.String
+			alreadyUnlocked := auth.HasMatchingPINGrant(freshGrants, freshProfile.ID, freshProfile.PinHash.String)
+			if !verifiedForCurrent && !alreadyUnlocked {
+				return huma.Error403Forbidden("profile PIN required or changed; please re-enter PIN")
+			}
+			if verifiedForCurrent {
+				freshGrants[freshProfile.ID] = auth.PINFingerprint(freshProfile.PinHash.String)
+			}
+		}
+
+		activeID := freshProfile.ID
+		if err := s.sessions.UpdateActiveProfileTx(ctx, q, sess.ID, &activeID, freshGrants); err != nil {
+			return huma.Error500InternalServerError("failed to update active profile")
+		}
+
+		members, err := q.ListProfileMembers(ctx, freshProfile.ID)
+		if err == nil {
+			memberIDs = make([]string, 0, len(members))
+			for _, m := range members {
+				memberIDs = append(memberIDs, m.ID)
+			}
+		}
+
+		unlockedIDs = make([]string, 0, len(freshGrants))
+		for id := range freshGrants {
+			unlockedIDs = append(unlockedIDs, id)
+		}
+		sort.Strings(unlockedIDs)
+		finalProfile = freshProfile
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(unlockedIDs)
 
 	out := &SelectProfileOutput{}
-	out.Body.Profile = profileToDTO(profile, memberIDs, false)
-	out.Body.ActiveProfileID = profile.ID
+	out.Body.Profile = profileToDTO(finalProfile, memberIDs, false)
+	out.Body.ActiveProfileID = finalProfile.ID
 	out.Body.UnlockedProfileIDs = unlockedIDs
 	return out, nil
 }

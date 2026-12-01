@@ -45,13 +45,22 @@ type Session struct {
 // session matching the profile's current Argon2id pin_hash. When currentPinHash
 // is empty, the profile is not PIN-protected and this returns true.
 func (s *Session) HasUnlockedProfile(profileID, currentPinHash string) bool {
+	if s == nil {
+		return currentPinHash == ""
+	}
+	return HasMatchingPINGrant(s.UnlockedProfileGrant, profileID, currentPinHash)
+}
+
+// HasMatchingPINGrant checks whether grants contains a fingerprint matching
+// currentPinHash for profileID. Returns true when currentPinHash is empty.
+func HasMatchingPINGrant(grants map[string]string, profileID, currentPinHash string) bool {
 	if currentPinHash == "" {
 		return true
 	}
-	if s == nil || len(s.UnlockedProfileGrant) == 0 {
+	if len(grants) == 0 {
 		return false
 	}
-	granted, ok := s.UnlockedProfileGrant[profileID]
+	granted, ok := grants[profileID]
 	if !ok || granted == "" {
 		return false
 	}
@@ -206,7 +215,7 @@ func (m *SessionManager) GetSession(ctx context.Context, rawToken string) (*Sess
 	createdAt, _ := time.Parse(time.RFC3339, row.CreatedAt)
 	lastSeenAt, _ := time.Parse(time.RFC3339, row.LastSeenAt)
 
-	grants := parseUnlockedGrants(row.UnlockedProfilesJson)
+	grants := ParseUnlockedGrants(row.UnlockedProfilesJson)
 
 	var activeProfileID *string
 	if row.ActiveProfileID.Valid && row.ActiveProfileID.String != "" {
@@ -323,7 +332,10 @@ func (m *SessionManager) ClearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
-func parseUnlockedGrants(raw string) map[string]string {
+// ParseUnlockedGrants parses sessions.unlocked_profiles_json into a map of
+// profile_id -> pin_fingerprint. Legacy unversioned array values return an
+// empty map so they cannot satisfy PIN fingerprint checks.
+func ParseUnlockedGrants(raw string) map[string]string {
 	grants := map[string]string{}
 	if raw == "" {
 		return grants
@@ -331,7 +343,6 @@ func parseUnlockedGrants(raw string) map[string]string {
 	if err := json.Unmarshal([]byte(raw), &grants); err == nil && grants != nil {
 		return grants
 	}
-	// Legacy unversioned []string format cannot satisfy PIN fingerprint checks.
 	return map[string]string{}
 }
 

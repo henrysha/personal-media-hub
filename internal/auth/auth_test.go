@@ -1,9 +1,12 @@
 package auth
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -179,4 +182,65 @@ func TestLoginRateLimiter(t *testing.T) {
 	if ok, _ := limiter.Allow("10.0.0.1"); !ok {
 		t.Fatal("attempt after window expiry should succeed")
 	}
+}
+
+func TestPINRateLimiter_ConcurrentAdmissionCap(t *testing.T) {
+	t.Run("strict per-caller admission cap under concurrency", func(t *testing.T) {
+		limiter := NewPINRateLimiter(3, 10, 5*time.Minute)
+		var admitted atomic.Int32
+		var denied atomic.Int32
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < 20; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, ok, retry := limiter.Reserve("prof-1", "sess-1", "10.0.0.1")
+				if ok {
+					admitted.Add(1)
+				} else {
+					if retry <= 0 {
+						t.Errorf("expected positive retryAfter on denied reservation")
+					}
+					denied.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		if admitted.Load() != 3 || denied.Load() != 17 {
+			t.Fatalf("admitted=%d denied=%d, want admitted=3 denied=17", admitted.Load(), denied.Load())
+		}
+	})
+
+	t.Run("strict global admission cap across distinct callers under concurrency", func(t *testing.T) {
+		limiter := NewPINRateLimiter(5, 7, 5*time.Minute)
+		var admitted atomic.Int32
+		var denied atomic.Int32
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < 20; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				_, ok, _ := limiter.Reserve("prof-1", fmt.Sprintf("sess-%d", idx), fmt.Sprintf("10.0.0.%d", idx+1))
+				if ok {
+					admitted.Add(1)
+				} else {
+					denied.Add(1)
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		if admitted.Load() != 7 || denied.Load() != 13 {
+			t.Fatalf("admitted=%d denied=%d, want admitted=7 denied=13", admitted.Load(), denied.Load())
+		}
+	})
 }

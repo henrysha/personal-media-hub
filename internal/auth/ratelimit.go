@@ -82,8 +82,17 @@ func (l *LoginRateLimiter) Allow(ip string) (bool, time.Duration) {
 	return true, 0
 }
 
-// PINRateLimiter throttles failed profile PIN verification attempts per
-// (profile_id, session_id), per (profile_id, client_ip), and globally.
+// PINReservation identifies an atomically reserved PIN verification slot.
+type PINReservation struct {
+	profileID string
+	sessionID string
+	clientIP  string
+	ts        time.Time
+}
+
+// PINRateLimiter atomically reserves capacity for profile PIN verification
+// attempts across per-(profile_id, session_id), per-(profile_id, client_ip),
+// and a shared global ceiling BEFORE Argon2id runs.
 type PINRateLimiter struct {
 	mu             sync.Mutex
 	perCallerLimit int
@@ -125,9 +134,11 @@ func (p *PINRateLimiter) SetClock(fn func() time.Time) {
 	}
 }
 
-// Check reports whether a PIN verification attempt is permitted for the given
-// (profileID, sessionID, clientIP) tuple without recording a failure.
-func (p *PINRateLimiter) Check(profileID, sessionID, clientIP string) (bool, time.Duration) {
+// Reserve atomically checks and reserves a PIN verification slot across the
+// global ceiling and all caller scopes under a single mutex before Argon2id
+// runs. Returns (reservation, true, 0) when admitted, or (_, false, retryAfter)
+// when either the global or per-caller limit would be exceeded.
+func (p *PINRateLimiter) Reserve(profileID, sessionID, clientIP string) (PINReservation, bool, time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -136,50 +147,52 @@ func (p *PINRateLimiter) Check(profileID, sessionID, clientIP string) (bool, tim
 
 	p.global = pruneTimestamps(p.global, cutoff)
 	if len(p.global) >= p.globalLimit {
-		return false, retryAfterDuration(p.global[0], p.window, now)
+		return PINReservation{}, false, retryAfterDuration(p.global[0], p.window, now)
 	}
 
-	for _, key := range pinScopeKeys(profileID, sessionID, clientIP) {
+	keys := pinScopeKeys(profileID, sessionID, clientIP)
+	prunedByKey := make([][]time.Time, len(keys))
+	for i, key := range keys {
 		times := pruneTimestamps(p.byScope[key], cutoff)
-		if len(times) == 0 {
-			delete(p.byScope, key)
-			continue
-		}
-		p.byScope[key] = times
 		if len(times) >= p.perCallerLimit {
-			return false, retryAfterDuration(times[0], p.window, now)
+			p.byScope[key] = times
+			return PINReservation{}, false, retryAfterDuration(times[0], p.window, now)
 		}
+		prunedByKey[i] = times
 	}
 
-	return true, 0
-}
-
-// RecordFailure records a failed PIN verification attempt against the caller's
-// scopes and the global ceiling.
-func (p *PINRateLimiter) RecordFailure(profileID, sessionID, clientIP string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	now := p.now()
-	cutoff := now.Add(-p.window)
-
-	p.global = append(pruneTimestamps(p.global, cutoff), now)
-	for _, key := range pinScopeKeys(profileID, sessionID, clientIP) {
-		p.byScope[key] = append(pruneTimestamps(p.byScope[key], cutoff), now)
+	// Atomically commit reservation to both global and per-caller scopes.
+	p.global = append(p.global, now)
+	for i, key := range keys {
+		p.byScope[key] = append(prunedByKey[i], now)
 	}
 
 	if len(p.byScope) > 1024 {
 		pruneBucketMap(p.byScope, cutoff)
 	}
+
+	return PINReservation{
+		profileID: profileID,
+		sessionID: sessionID,
+		clientIP:  clientIP,
+		ts:        now,
+	}, true, 0
 }
 
-// Reset clears per-caller failed PIN counters after a successful unlock.
-func (p *PINRateLimiter) Reset(profileID, sessionID, clientIP string) {
+// ReleaseSuccess clears per-caller counters and refunds this reservation's
+// global slot after a successful PIN verification.
+func (p *PINRateLimiter) ReleaseSuccess(res PINReservation) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	for _, key := range pinScopeKeys(profileID, sessionID, clientIP) {
+	for _, key := range pinScopeKeys(res.profileID, res.sessionID, res.clientIP) {
 		delete(p.byScope, key)
+	}
+	for i, ts := range p.global {
+		if ts.Equal(res.ts) {
+			p.global = append(p.global[:i], p.global[i+1:]...)
+			break
+		}
 	}
 }
 

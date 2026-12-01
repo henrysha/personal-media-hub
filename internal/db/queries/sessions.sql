@@ -18,6 +18,11 @@ SELECT *
 FROM sessions
 WHERE token_hash = ?;
 
+-- name: GetSessionByID :one
+SELECT *
+FROM sessions
+WHERE id = ?;
+
 -- name: UpdateSessionActivity :exec
 UPDATE sessions
 SET last_seen_at = ?,

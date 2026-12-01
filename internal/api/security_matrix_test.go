@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -635,5 +638,178 @@ func TestSecurityMatrix_ViteDevProxyOriginFlow(t *testing.T) {
 	prodHandler.ServeHTTP(prodRec, prodReq)
 	if prodRec.Code != http.StatusForbidden {
 		t.Fatalf("production middleware with Vite origin status = %d, want 403", prodRec.Code)
+	}
+}
+
+func TestSecurityMatrix_ConcurrentPINVerificationBounded(t *testing.T) {
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.PINRateLimiter = auth.NewPINRateLimiter(3, 5, 5*time.Minute)
+	})
+	cookie, csrf := loginTestSession(t, srv, password)
+
+	createReq := newLocalRequest(http.MethodPost, "/api/profiles", `{"name":"ConcurrentLock","kind":"individual","pin":"9876"}`)
+	createReq.AddCookie(cookie)
+	createReq.Header.Set("Origin", "http://127.0.0.1:8080")
+	createReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	createReq.Header.Set("X-CSRF-Token", csrf)
+	createRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create profile status = %d, want 201", createRec.Code)
+	}
+	var prof ProfileDTO
+	_ = json.Unmarshal(createRec.Body.Bytes(), &prof)
+
+	var got403 atomic.Int32
+	var got429 atomic.Int32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			req := newLocalRequest(http.MethodPost, "/api/profiles/"+prof.ID+"/select", `{"pin":"0000"}`)
+			req.AddCookie(cookie)
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-CSRF-Token", csrf)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			switch rec.Code {
+			case http.StatusForbidden:
+				got403.Add(1)
+			case http.StatusTooManyRequests:
+				got429.Add(1)
+			default:
+				t.Errorf("unexpected status = %d (body=%s)", rec.Code, rec.Body.String())
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got403.Load() != 3 || got429.Load() != 7 {
+		t.Fatalf("got403=%d got429=%d, want got403=3 got429=7", got403.Load(), got429.Load())
+	}
+}
+
+func TestSecurityMatrix_ConcurrentSelectRacingWithPINChange(t *testing.T) {
+	srv, password := newTestServer(t, nil)
+	cookie1, csrf1 := loginTestSession(t, srv, password)
+	cookie2, csrf2 := loginTestSession(t, srv, password)
+
+	doAs := func(cookie *http.Cookie, csrf, method, path, body string) *httptest.ResponseRecorder {
+		req := newLocalRequest(method, path, body)
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Session 1 creates and unlocks a PIN-protected profile.
+	rec := doAs(cookie1, csrf1, http.MethodPost, "/api/profiles", `{"name":"Raced","kind":"individual","pin":"1111"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Raced status = %d, want 201", rec.Code)
+	}
+	var prof ProfileDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &prof)
+	if rec := doAs(cookie1, csrf1, http.MethodPost, "/api/profiles/"+prof.ID+"/select", `{"pin":"1111"}`); rec.Code != http.StatusOK {
+		t.Fatalf("session 1 unlock status = %d, want 200", rec.Code)
+	}
+
+	// Race Session 1 changing PIN -> "2222" against Session 2 selecting with old PIN "1111".
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		r := doAs(cookie1, csrf1, http.MethodPatch, "/api/profiles/"+prof.ID, `{"pin":"2222"}`)
+		if r.Code != http.StatusOK {
+			t.Errorf("session 1 PIN change status = %d, want 200 (body=%s)", r.Code, r.Body.String())
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		r := doAs(cookie2, csrf2, http.MethodPost, "/api/profiles/"+prof.ID+"/select", `{"pin":"1111"}`)
+		if r.Code != http.StatusOK && r.Code != http.StatusForbidden {
+			t.Errorf("session 2 racing select unexpected status = %d (body=%s)", r.Code, r.Body.String())
+		}
+	}()
+	close(start)
+	wg.Wait()
+
+	// Regardless of which goroutine won the race, after Session 1's PIN change
+	// completes, Session 2 must NOT hold an active_profile_id or valid unlock
+	// grant for the profile and must be rejected on mutations.
+	sess2Rec := doAs(cookie2, csrf2, http.MethodGet, "/api/auth/session", "")
+	if sess2Rec.Code != http.StatusOK {
+		t.Fatalf("session 2 GET /api/auth/session status = %d, want 200", sess2Rec.Code)
+	}
+	var sess2 SessionResponseBody
+	_ = json.Unmarshal(sess2Rec.Body.Bytes(), &sess2)
+	if sess2.ActiveProfileID != nil {
+		t.Errorf("session 2 active_profile_id = %q, want nil after concurrent PIN change", *sess2.ActiveProfileID)
+	}
+	if len(sess2.UnlockedProfileIDs) != 0 {
+		t.Errorf("session 2 unlocked_profile_ids = %v, want empty", sess2.UnlockedProfileIDs)
+	}
+	if rec := doAs(cookie2, csrf2, http.MethodPatch, "/api/profiles/"+prof.ID, `{"name":"Hijacked"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("session 2 PATCH after concurrent PIN change status = %d, want 403", rec.Code)
+	}
+}
+
+func TestSecurityMatrix_GetSessionClearsStaleActiveProfile(t *testing.T) {
+	srv, password := newTestServer(t, nil)
+	cookie, csrf := loginTestSession(t, srv, password)
+
+	doAuth := func(method, path, body string) *httptest.ResponseRecorder {
+		req := newLocalRequest(method, path, body)
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Create a PIN-locked profile, do NOT unlock it, and simulate a stale
+	// active_profile_id stored in SQLite (e.g. before a PIN was added).
+	rec := doAuth(http.MethodPost, "/api/profiles", `{"name":"StaleActive","kind":"individual","pin":"5555"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create profile status = %d, want 201", rec.Code)
+	}
+	var prof ProfileDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &prof)
+
+	if _, err := srv.db.Write().ExecContext(
+		context.Background(),
+		`UPDATE sessions SET active_profile_id = ?`,
+		prof.ID,
+	); err != nil {
+		t.Fatalf("seed stale active_profile_id: %v", err)
+	}
+
+	sessRec := doAuth(http.MethodGet, "/api/auth/session", "")
+	if sessRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/auth/session status = %d, want 200", sessRec.Code)
+	}
+	var sessResp SessionResponseBody
+	_ = json.Unmarshal(sessRec.Body.Bytes(), &sessResp)
+	if sessResp.ActiveProfileID != nil {
+		t.Errorf("GET /api/auth/session returned stale locked active_profile_id = %q, want nil", *sessResp.ActiveProfileID)
+	}
+	if len(sessResp.UnlockedProfileIDs) != 0 {
+		t.Errorf("GET /api/auth/session unlocked_profile_ids = %v, want empty", sessResp.UnlockedProfileIDs)
 	}
 }

@@ -178,12 +178,12 @@ func (s *Server) handleGetSession(ctx context.Context, _ *struct{}) (*SessionOut
 		return nil, huma.Error401Unauthorized("authentication required")
 	}
 
-	unlocked := s.validUnlockedProfileIDs(ctx, sess)
+	activeProfileID, unlocked := s.validateSessionProfiles(ctx, sess)
 
 	return &SessionOutput{
 		Body: SessionResponseBody{
 			Authenticated:      true,
-			ActiveProfileID:    sess.ActiveProfileID,
+			ActiveProfileID:    activeProfileID,
 			UnlockedProfileIDs: unlocked,
 			CSRFToken:          sess.CSRFToken,
 			ExpiresAt:          sess.ExpiresAt.Format(time.RFC3339),
@@ -191,19 +191,31 @@ func (s *Server) handleGetSession(ctx context.Context, _ *struct{}) (*SessionOut
 	}, nil
 }
 
-func (s *Server) validUnlockedProfileIDs(ctx context.Context, sess *auth.Session) []string {
-	if s.db == nil || sess == nil || len(sess.UnlockedProfileGrant) == 0 {
-		return []string{}
+// validateSessionProfiles checks the session's active_profile_id and unlock
+// grants against current profiles in SQLite. If active_profile_id refers to a
+// deleted profile or a PIN-locked profile without a matching grant, it is
+// returned as nil so the client cannot enter a locked profile.
+func (s *Server) validateSessionProfiles(ctx context.Context, sess *auth.Session) (*string, []string) {
+	if s.db == nil || sess == nil {
+		return nil, []string{}
 	}
 	profiles, err := s.db.ReadQueries().ListProfiles(ctx)
 	if err != nil {
-		return []string{}
+		return nil, []string{}
 	}
-	valid := make([]string, 0, len(sess.UnlockedProfileGrant))
+
+	var validActive *string
+	unlocked := make([]string, 0, len(sess.UnlockedProfileGrant))
 	for _, p := range profiles {
-		if p.PinHash.Valid && p.PinHash.String != "" && sess.HasUnlockedProfile(p.ID, p.PinHash.String) {
-			valid = append(valid, p.ID)
+		hasPIN := p.PinHash.Valid && p.PinHash.String != ""
+		isUnlocked := sess.HasUnlockedProfile(p.ID, p.PinHash.String)
+		if hasPIN && isUnlocked {
+			unlocked = append(unlocked, p.ID)
+		}
+		if sess.ActiveProfileID != nil && *sess.ActiveProfileID == p.ID && isUnlocked {
+			id := p.ID
+			validActive = &id
 		}
 	}
-	return valid
+	return validActive, unlocked
 }

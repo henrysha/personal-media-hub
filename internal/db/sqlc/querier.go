@@ -29,6 +29,7 @@ type Querier interface {
 	GetMediaTitleByTMDB(ctx context.Context, arg GetMediaTitleByTMDBParams) (MediaTitle, error)
 	GetProfile(ctx context.Context, id string) (Profile, error)
 	GetProfileByName(ctx context.Context, name string) (Profile, error)
+	GetSessionByID(ctx context.Context, id string) (Session, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (Session, error)
 	GetSetting(ctx context.Context, key string) (Setting, error)
 	GetWatchEvent(ctx context.Context, id string) (WatchEvent, error)
