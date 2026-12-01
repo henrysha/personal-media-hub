@@ -10,6 +10,11 @@ export type UpdateProfileBody = components['schemas']['UpdateProfileInputBody'];
 export type SelectProfileResponse = components['schemas']['SelectProfileOutputBody'];
 export type SearchResponse = components['schemas']['SearchResponse'];
 export type SearchHit = components['schemas']['SearchHit'];
+export type DiscoverResponse = components['schemas']['DiscoverCatalogResponse'];
+export type DiscoverItem = components['schemas']['DiscoverItem'];
+export type EntitledProviderSummary = components['schemas']['EntitledProviderSummary'];
+export type RecommendationsResponse = components['schemas']['RecommendationsOutputBody'];
+export type RecommendationItem = components['schemas']['RecommendationItemDTO'];
 export type TitleDetail = components['schemas']['TitleDetail'];
 export type SeasonGroup = components['schemas']['SeasonGroup'];
 export type EpisodeItem = components['schemas']['EpisodeItem'];
@@ -278,6 +283,133 @@ export async function fetchPosterStatuses(
     method: 'GET',
     signal,
   });
+}
+
+export interface DiscoverParams {
+  entitledOnly?: boolean;
+  mediaType?: 'movie' | 'tv' | '';
+  language?: string;
+  genre?: string;
+  maxRuntime?: number;
+  yearMin?: number;
+  yearMax?: number;
+  completedOnly?: boolean;
+  maxEpisodes?: number;
+  region?: string;
+  limit?: number;
+  localOnly?: boolean;
+}
+
+export async function discoverCatalog(
+  params: DiscoverParams = {},
+  signal?: AbortSignal,
+): Promise<DiscoverResponse> {
+  const qs = new URLSearchParams();
+  if (params.entitledOnly !== undefined) {
+    qs.set('entitled_only', params.entitledOnly ? 'true' : 'false');
+  }
+  if (params.mediaType) {
+    qs.set('media_type', params.mediaType);
+  }
+  if (params.language) {
+    qs.set('language', params.language);
+  }
+  if (params.genre) {
+    qs.set('genre', params.genre);
+  }
+  if (params.maxRuntime && params.maxRuntime > 0) {
+    qs.set('max_runtime', String(params.maxRuntime));
+  }
+  if (params.yearMin && params.yearMin > 0) {
+    qs.set('year_min', String(params.yearMin));
+  }
+  if (params.yearMax && params.yearMax > 0) {
+    qs.set('year_max', String(params.yearMax));
+  }
+  if (params.completedOnly) {
+    qs.set('completed_only', 'true');
+  }
+  if (params.maxEpisodes && params.maxEpisodes > 0) {
+    qs.set('max_episodes', String(params.maxEpisodes));
+  }
+  if (params.region) {
+    qs.set('region', params.region);
+  }
+  if (params.limit && params.limit > 0) {
+    qs.set('limit', String(params.limit));
+  }
+  if (params.localOnly) {
+    qs.set('local_only', 'true');
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<DiscoverResponse>(`/api/discover${suffix}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export interface RecommendationsParams {
+  entitledOnly?: boolean;
+  rewatch?: boolean;
+  mediaType?: 'movie' | 'tv' | '';
+  language?: string;
+  genre?: string;
+  maxRuntime?: number;
+  yearMin?: number;
+  yearMax?: number;
+  completedOnly?: boolean;
+  maxEpisodes?: number;
+  region?: string;
+  limit?: number;
+}
+
+export async function getRecommendations(
+  profileId: string,
+  params: RecommendationsParams = {},
+  signal?: AbortSignal,
+): Promise<RecommendationsResponse> {
+  const qs = new URLSearchParams();
+  if (params.entitledOnly !== undefined) {
+    qs.set('entitled_only', params.entitledOnly ? 'true' : 'false');
+  }
+  if (params.rewatch) {
+    qs.set('rewatch', 'true');
+  }
+  if (params.mediaType) {
+    qs.set('media_type', params.mediaType);
+  }
+  if (params.language) {
+    qs.set('language', params.language);
+  }
+  if (params.genre) {
+    qs.set('genre', params.genre);
+  }
+  if (params.maxRuntime && params.maxRuntime > 0) {
+    qs.set('max_runtime', String(params.maxRuntime));
+  }
+  if (params.yearMin && params.yearMin > 0) {
+    qs.set('year_min', String(params.yearMin));
+  }
+  if (params.yearMax && params.yearMax > 0) {
+    qs.set('year_max', String(params.yearMax));
+  }
+  if (params.completedOnly) {
+    qs.set('completed_only', 'true');
+  }
+  if (params.maxEpisodes && params.maxEpisodes > 0) {
+    qs.set('max_episodes', String(params.maxEpisodes));
+  }
+  if (params.region) {
+    qs.set('region', params.region);
+  }
+  if (params.limit && params.limit > 0) {
+    qs.set('limit', String(params.limit));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<RecommendationsResponse>(
+    `/api/profiles/${encodeURIComponent(profileId)}/recommendations${suffix}`,
+    { method: 'GET', signal },
+  );
 }
 
 export async function getTitleDetails(

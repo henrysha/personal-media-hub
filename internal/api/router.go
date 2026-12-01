@@ -46,10 +46,11 @@ type ServerOptions struct {
 	PosterCache      *tmdb.PosterCache
 	PosterPrefetcher *tmdb.PosterPrefetcher
 	SeasonHydrator   *tmdb.SeasonHydrator
-	CatalogService   *tmdb.CatalogService
-	DefaultRegion    string
-	DefaultLanguage  string
-	Now              func() time.Time
+	CatalogService          *tmdb.CatalogService
+	DefaultRegion           string
+	DefaultLanguage         string
+	ColdEpisodeEnrichBudget time.Duration
+	Now                     func() time.Time
 	// DefaultTimezone is the IANA zone used to project watched_date and decide
 	// whether an episode is released (settings.timezone overrides it).
 	DefaultTimezone string
@@ -165,14 +166,15 @@ func NewServer(opts ServerOptions) *Server {
 	catalogSvc := opts.CatalogService
 	if catalogSvc == nil && opts.DB != nil {
 		catalogSvc = tmdb.NewCatalogService(tmdb.CatalogServiceOptions{
-			DB:               opts.DB,
-			Client:           tmdbClient,
-			PosterCache:      posterCache,
-			PosterPrefetcher: posterPrefetcher,
-			Hydrator:         hydrator,
-			DefaultRegion:    opts.DefaultRegion,
-			DefaultLanguage:  opts.DefaultLanguage,
-			Now:              opts.Now,
+			DB:                      opts.DB,
+			Client:                  tmdbClient,
+			PosterCache:             posterCache,
+			PosterPrefetcher:        posterPrefetcher,
+			Hydrator:                hydrator,
+			DefaultRegion:           opts.DefaultRegion,
+			DefaultLanguage:         opts.DefaultLanguage,
+			ColdEpisodeEnrichBudget: opts.ColdEpisodeEnrichBudget,
+			Now:                     opts.Now,
 		})
 	}
 
@@ -278,8 +280,10 @@ func (s *Server) registerRoutes() {
 	s.registerAuthRoutes()
 	s.registerProfileRoutes()
 	s.registerCatalogRoutes()
+	s.registerDiscoverRoutes()
 	s.registerLibraryRoutes()
 	s.registerHistoryRoutes()
+	s.registerRecommendationRoutes()
 	s.registerSubscriptionRoutes()
 	s.registerPosterRoutes()
 }

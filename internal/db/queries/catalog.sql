@@ -196,3 +196,20 @@ RETURNING *;
 UPDATE media_titles
 SET poster_local_path = ?
 WHERE id = ?;
+
+-- name: ListMediaTitles :many
+SELECT *
+FROM media_titles
+ORDER BY fetched_at DESC, id ASC;
+
+-- name: ListAvailabilityByRegion :many
+SELECT *
+FROM availability
+WHERE region = ?
+ORDER BY title_id ASC, provider_id ASC, offer_type ASC;
+
+-- name: CountRegularEpisodesByTitle :many
+SELECT title_id, COUNT(*) AS regular_episode_count
+FROM episodes
+WHERE season_number > 0
+GROUP BY title_id;

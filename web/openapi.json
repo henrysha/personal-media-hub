@@ -306,6 +306,237 @@
         ],
         "type": "object"
       },
+      "DiscoverCatalogResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "active_entitled_providers": {
+            "items": {
+              "$ref": "#/components/schemas/EntitledProviderSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/Attribution"
+          },
+          "entitled_only": {
+            "type": "boolean"
+          },
+          "language": {
+            "type": "string"
+          },
+          "offline": {
+            "type": "boolean"
+          },
+          "region": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoverItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "unverified_or_stale_results": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoverItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "warning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "region",
+          "language",
+          "entitled_only",
+          "active_entitled_providers",
+          "results",
+          "unverified_or_stale_results",
+          "source",
+          "offline",
+          "stale",
+          "attribution"
+        ],
+        "type": "object"
+      },
+      "DiscoverItem": {
+        "additionalProperties": false,
+        "properties": {
+          "availability_stale": {
+            "type": "boolean"
+          },
+          "availability_status": {
+            "enum": [
+              "verified",
+              "stale",
+              "unverified"
+            ],
+            "type": "string"
+          },
+          "availability_unverified": {
+            "type": "boolean"
+          },
+          "entitled_offers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "episode_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "genres": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "original_language": {
+            "type": "string"
+          },
+          "original_title": {
+            "type": "string"
+          },
+          "overview": {
+            "type": "string"
+          },
+          "poster_pending": {
+            "type": "boolean"
+          },
+          "poster_url": {
+            "type": "string"
+          },
+          "release_year": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "runtime_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "series_status": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "stale_entitled_offers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "streaming_offers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "tmdb_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "transactional_offers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "type": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "type": "string"
+          },
+          "vote_average": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "title",
+          "original_title",
+          "original_language",
+          "genres",
+          "entitled_offers",
+          "stale_entitled_offers",
+          "streaming_offers",
+          "transactional_offers",
+          "availability_status",
+          "availability_stale",
+          "availability_unverified",
+          "source"
+        ],
+        "type": "object"
+      },
+      "EntitledProviderSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "tmdb_provider_ids": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "provider_id",
+          "provider_name",
+          "tmdb_provider_ids"
+        ],
+        "type": "object"
+      },
       "EntitlementInput": {
         "additionalProperties": false,
         "properties": {
@@ -1317,6 +1548,226 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "RecommendationItemDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "availability_stale": {
+            "type": "boolean"
+          },
+          "availability_status": {
+            "enum": [
+              "verified",
+              "stale",
+              "unverified"
+            ],
+            "type": "string"
+          },
+          "entitled_offers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "episode_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "genres": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "in_watchlist": {
+            "type": "boolean"
+          },
+          "original_language": {
+            "type": "string"
+          },
+          "original_title": {
+            "type": "string"
+          },
+          "overview": {
+            "type": "string"
+          },
+          "poster_pending": {
+            "type": "boolean"
+          },
+          "poster_url": {
+            "type": "string"
+          },
+          "reasons": {
+            "description": "Deterministic human-readable recommendation reasons",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "release_year": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "runtime_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "series_status": {
+            "type": "string"
+          },
+          "stale_entitled_offers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "streaming_offers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "title_id": {
+            "type": "string"
+          },
+          "transactional_offers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityOffer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "type": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "type": "string"
+          },
+          "vote_average": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "title_id",
+          "type",
+          "title",
+          "original_title",
+          "original_language",
+          "genres",
+          "in_watchlist",
+          "reasons",
+          "entitled_offers",
+          "stale_entitled_offers",
+          "streaming_offers",
+          "transactional_offers",
+          "availability_status",
+          "availability_stale"
+        ],
+        "type": "object"
+      },
+      "RecommendationsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "active_entitled_providers": {
+            "items": {
+              "$ref": "#/components/schemas/EntitledProviderSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/Attribution"
+          },
+          "entitled_only": {
+            "type": "boolean"
+          },
+          "included_member_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RecommendationItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "locked_member_count": {
+            "description": "Count of PIN-locked household member profiles excluded until unlocked",
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "profile_kind": {
+            "enum": [
+              "individual",
+              "household"
+            ],
+            "type": "string"
+          },
+          "profile_name": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "rewatch": {
+            "type": "boolean"
+          },
+          "stale_items": {
+            "description": "Stale-only entitled candidates separated from confirmed subscription-only recommendations",
+            "items": {
+              "$ref": "#/components/schemas/RecommendationItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "profile_id",
+          "profile_name",
+          "profile_kind",
+          "region",
+          "entitled_only",
+          "rewatch",
+          "included_member_count",
+          "locked_member_count",
+          "active_entitled_providers",
+          "items",
+          "stale_items",
+          "attribution"
+        ],
         "type": "object"
       },
       "RotationOptionDTO": {
@@ -2550,6 +3001,189 @@
         ]
       }
     },
+    "/api/discover": {
+      "get": {
+        "description": "Joins active subscription entitlements with provider_tmdb_mappings (including ad tiers and excluding unentitled add-on channels) to query TMDB discover and local SQLite cached availability, keeping rent/buy offers separate and flagging stale availability.",
+        "operationId": "discover-catalog",
+        "parameters": [
+          {
+            "description": "Filter to actively subscribed streaming services (defaults to true when active subscriptions exist)",
+            "explode": false,
+            "in": "query",
+            "name": "entitled_only",
+            "schema": {
+              "description": "Filter to actively subscribed streaming services (defaults to true when active subscriptions exist)",
+              "enum": [
+                "true",
+                "false",
+                ""
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional media type filter (movie or tv)",
+            "explode": false,
+            "in": "query",
+            "name": "media_type",
+            "schema": {
+              "description": "Optional media type filter (movie or tv)",
+              "enum": [
+                "movie",
+                "tv",
+                ""
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional original language filter (e.g. en, ko, ja)",
+            "explode": false,
+            "in": "query",
+            "name": "language",
+            "schema": {
+              "description": "Optional original language filter (e.g. en, ko, ja)",
+              "maxLength": 16,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional genre name or TMDB genre ID",
+            "explode": false,
+            "in": "query",
+            "name": "genre",
+            "schema": {
+              "description": "Optional genre name or TMDB genre ID",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional maximum runtime in minutes",
+            "explode": false,
+            "in": "query",
+            "name": "max_runtime",
+            "schema": {
+              "description": "Optional maximum runtime in minutes",
+              "format": "int64",
+              "maximum": 600,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional inclusive minimum release year",
+            "explode": false,
+            "in": "query",
+            "name": "year_min",
+            "schema": {
+              "description": "Optional inclusive minimum release year",
+              "format": "int64",
+              "maximum": 2200,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional inclusive maximum release year",
+            "explode": false,
+            "in": "query",
+            "name": "year_max",
+            "schema": {
+              "description": "Optional inclusive maximum release year",
+              "format": "int64",
+              "maximum": 2200,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "TV only: restrict to ended or canceled series",
+            "explode": false,
+            "in": "query",
+            "name": "completed_only",
+            "schema": {
+              "description": "TV only: restrict to ended or canceled series",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "TV only: maximum regular episode count",
+            "explode": false,
+            "in": "query",
+            "name": "max_episodes",
+            "schema": {
+              "description": "TV only: maximum regular episode count",
+              "format": "int64",
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional ISO 3166-1 region override (defaults to configured region)",
+            "explode": false,
+            "in": "query",
+            "name": "region",
+            "schema": {
+              "description": "Optional ISO 3166-1 region override (defaults to configured region)",
+              "maxLength": 8,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of results to return",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 24,
+              "description": "Maximum number of results to return",
+              "format": "int64",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "When true, reads only local SQLite cache without calling upstream TMDB",
+            "explode": false,
+            "in": "query",
+            "name": "local_only",
+            "schema": {
+              "description": "When true, reads only local SQLite cache without calling upstream TMDB",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverCatalogResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Discover titles on entitled streaming subscriptions",
+        "tags": [
+          "Catalog"
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "description": "Unauthenticated liveness probe returning minimal status with zero personal metadata.",
@@ -3403,6 +4037,199 @@
         "summary": "Create or replace a library entry",
         "tags": [
           "Library"
+        ]
+      }
+    },
+    "/api/profiles/{id}/recommendations": {
+      "get": {
+        "description": "Two-stage local recommendation engine with greedy MMR diversity reranking and 5-item sliding-window genre/franchise caps. Enforces profile PIN protection on both the target profile and household member profiles.",
+        "operationId": "get-profile-recommendations",
+        "parameters": [
+          {
+            "description": "Profile UUID (individual or household; must be unlocked when PIN-protected)",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile UUID (individual or household; must be unlocked when PIN-protected)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Restrict to actively subscribed streaming services (defaults to true when active subscriptions exist)",
+            "explode": false,
+            "in": "query",
+            "name": "entitled_only",
+            "schema": {
+              "description": "Restrict to actively subscribed streaming services (defaults to true when active subscriptions exist)",
+              "enum": [
+                "true",
+                "false",
+                ""
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true, includes already-completed titles as rewatch candidates",
+            "explode": false,
+            "in": "query",
+            "name": "rewatch",
+            "schema": {
+              "description": "When true, includes already-completed titles as rewatch candidates",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional media type filter",
+            "explode": false,
+            "in": "query",
+            "name": "media_type",
+            "schema": {
+              "description": "Optional media type filter",
+              "enum": [
+                "movie",
+                "tv",
+                ""
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional original language filter",
+            "explode": false,
+            "in": "query",
+            "name": "language",
+            "schema": {
+              "description": "Optional original language filter",
+              "maxLength": 16,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional genre filter",
+            "explode": false,
+            "in": "query",
+            "name": "genre",
+            "schema": {
+              "description": "Optional genre filter",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional maximum runtime in minutes",
+            "explode": false,
+            "in": "query",
+            "name": "max_runtime",
+            "schema": {
+              "description": "Optional maximum runtime in minutes",
+              "format": "int64",
+              "maximum": 600,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional inclusive minimum release year",
+            "explode": false,
+            "in": "query",
+            "name": "year_min",
+            "schema": {
+              "description": "Optional inclusive minimum release year",
+              "format": "int64",
+              "maximum": 2200,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional inclusive maximum release year",
+            "explode": false,
+            "in": "query",
+            "name": "year_max",
+            "schema": {
+              "description": "Optional inclusive maximum release year",
+              "format": "int64",
+              "maximum": 2200,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "TV only: restrict to ended or canceled series",
+            "explode": false,
+            "in": "query",
+            "name": "completed_only",
+            "schema": {
+              "description": "TV only: restrict to ended or canceled series",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "TV only: maximum regular episode count",
+            "explode": false,
+            "in": "query",
+            "name": "max_episodes",
+            "schema": {
+              "description": "TV only: maximum regular episode count",
+              "format": "int64",
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional ISO 3166-1 region override",
+            "explode": false,
+            "in": "query",
+            "name": "region",
+            "schema": {
+              "description": "Optional ISO 3166-1 region override",
+              "maxLength": 8,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of recommendations to return",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 12,
+              "description": "Maximum number of recommendations to return",
+              "format": "int64",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendationsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get personalized or household recommendations",
+        "tags": [
+          "Recommendations"
         ]
       }
     },
