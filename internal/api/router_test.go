@@ -61,6 +61,7 @@ func newTestServer(t *testing.T, modify func(*ServerOptions)) (*Server, string) 
 	opts := ServerOptions{
 		SPAFS:                 testSPAFS(),
 		DB:                    database,
+		BackupDir:             filepath.Join(dataDir, "backups"),
 		AppHost:               "127.0.0.1",
 		AppPort:               8080,
 		AuthSecret:            testAuthSecret,

@@ -27,6 +27,7 @@ const (
 type ServerOptions struct {
 	SPAFS                 fs.FS
 	DB                    *db.DB
+	BackupDir             string
 	AppHost               string
 	AppPort               int
 	AppOrigin             string
@@ -40,13 +41,13 @@ type ServerOptions struct {
 	Argon2Params          *auth.Argon2Params
 
 	// Catalog, TMDB, poster cache, and async season hydration options.
-	TMDBReadToken    string
-	TMDBAPIKey       string
-	TMDBClient       *tmdb.Client
-	PosterCacheDir   string
-	PosterCache      *tmdb.PosterCache
-	PosterPrefetcher *tmdb.PosterPrefetcher
-	SeasonHydrator   *tmdb.SeasonHydrator
+	TMDBReadToken           string
+	TMDBAPIKey              string
+	TMDBClient              *tmdb.Client
+	PosterCacheDir          string
+	PosterCache             *tmdb.PosterCache
+	PosterPrefetcher        *tmdb.PosterPrefetcher
+	SeasonHydrator          *tmdb.SeasonHydrator
 	CatalogService          *tmdb.CatalogService
 	DefaultRegion           string
 	DefaultLanguage         string
@@ -62,6 +63,7 @@ type Server struct {
 	router                chi.Router
 	api                   huma.API
 	db                    *db.DB
+	backupDir             string
 	sessions              *auth.SessionManager
 	trustedProxies        *auth.TrustedProxyList
 	loginLimiter          *auth.LoginRateLimiter
@@ -193,6 +195,7 @@ func NewServer(opts ServerOptions) *Server {
 
 	srv := &Server{
 		db:                    opts.DB,
+		backupDir:             opts.BackupDir,
 		sessions:              sessions,
 		trustedProxies:        trustedProxies,
 		loginLimiter:          loginLimiter,
@@ -300,5 +303,6 @@ func (s *Server) registerRoutes() {
 	s.registerRecommendationRoutes()
 	s.registerSubscriptionRoutes()
 	s.registerImportRoutes()
+	s.registerBackupRoutes()
 	s.registerPosterRoutes()
 }

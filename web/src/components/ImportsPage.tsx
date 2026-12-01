@@ -16,6 +16,7 @@ import {
 } from '../api/client';
 import { useActiveProfileId, useInvalidateTracking } from '../hooks/useLibrary';
 import { ErrorAlert, errorMessage } from './libraryUi';
+import { BackupsPanel } from './BackupsPanel';
 
 type UploadFormat = 'auto' | 'netflix_2col' | 'netflix_gdpr' | 'generic_json';
 
@@ -437,6 +438,7 @@ export function ImportsPage() {
 
   return (
     <div className="space-y-8">
+      <BackupsPanel />
       <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-sm">
         <div className="space-y-1">
           <h2 className="text-xl font-semibold text-white">

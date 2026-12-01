@@ -1,3 +1,3 @@
-// Package backup implements SQLite Online Backup API hot snapshots, retention
-// pruning, and versioned JSON exports.
+// Package backup implements SQLite Online Backup API snapshots and portable
+// versioned JSON export and restore.
 package backup

@@ -26,6 +26,18 @@ Self-hosted personal and household web/PWA application for discovering movies an
 - By default, `mediahub serve` binds strictly to loopback (`127.0.0.1:8080`), requires `AUTH_SECRET` and a valid Argon2id PHC `HOUSEHOLD_PASSWORD_HASH` before starting, and refuses non-loopback binding unless `APP_ORIGIN` (`https://...`) and `TRUSTED_PROXIES` are also explicitly configured and valid.
 - Mutable runtime state—SQLite database (`./data/db/media.sqlite`), cached poster thumbnails (`./data/posters/`), hot backups (`./data/backups/`), optional browser profiles (`./data/browser-profiles/`), and diagnostics (`./data/debug/`)—lives under `data/`, which is gitignored.
 
+## Backups & Restore
+
+Settings can create and list SQLite snapshots, download a versioned household JSON archive, and restore an archive up to 10 MiB. Unlock every PIN-protected profile in the current session before creating a snapshot, exporting, or restoring. JSON archives exclude profile PIN hashes, sessions, application secrets, and transient availability.
+
+```bash
+./bin/mediahub backup
+./bin/mediahub backup --out /path/to/snapshot.sqlite
+./bin/mediahub restore /path/to/archive.json
+```
+
+The CLI uses `DATA_DIR`, `DATABASE_PATH`, and `BACKUP_DIR` from the environment. Snapshots contain the full SQLite database and default to `<DataDir>/backups/`. Every restore writes a pre-restore snapshot before replacing household data. The CLI also accepts JSON archives larger than the Settings upload limit.
+
 ## Development & Build
 
 ```bash

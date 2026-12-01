@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/henrysha/personal-media-hub/internal/auth"
+	"github.com/henrysha/personal-media-hub/internal/backup"
+	"github.com/henrysha/personal-media-hub/internal/db"
 )
 
 const testValidHash = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -20,6 +22,74 @@ const testValidHash = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAA
 func testEnv(m map[string]string) func(string) string {
 	return func(k string) string {
 		return m[k]
+	}
+}
+
+func TestCLIBackupAndRestore(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	livePath := filepath.Join(dir, "db", "media.sqlite")
+	live, err := db.Open(ctx, db.Options{DataDir: dir, DatabasePath: livePath, AutoMigrate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	if _, err := live.Write().ExecContext(ctx, `INSERT INTO settings VALUES ('timezone', '"Asia/Seoul"', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := backup.Export(ctx, live.Read(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "archive.json")
+	if err := os.WriteFile(archivePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runCLI := func(dataDir string, wantCode int, args ...string) string {
+		t.Helper()
+		var out, errs bytes.Buffer
+		code := run(ctx, args, testEnv(map[string]string{"DATA_DIR": dataDir}), nil, nil, &out, &errs)
+		if code != wantCode {
+			t.Fatalf("%v: exit %d, want %d. stdout %q, stderr %q", args, code, wantCode, &out, &errs)
+		}
+		return out.String()
+	}
+	if output := runCLI(dir, 0, "backup"); !strings.Contains(output, "backups") || !strings.Contains(output, "bytes, SHA-256") {
+		t.Fatalf("unexpected backup CLI output: %s", output)
+	}
+	outPath := filepath.Join(t.TempDir(), "manual backup.sqlite")
+	if output := runCLI(dir, 0, "backup", "--out", outPath); !strings.Contains(output, outPath) {
+		t.Fatalf("explicit backup CLI output: %s", output)
+	}
+	stat, err := os.Stat(outPath)
+	if err != nil || stat.Mode().Perm() != 0o600 {
+		t.Fatalf("custom snapshot mode: %v, error %v", stat, err)
+	}
+	runCLI(dir, 1, "backup", "--out", outPath)
+	if _, err := live.Write().ExecContext(ctx, `UPDATE settings SET value_json = '"UTC"'`); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, target := range []string{dir, t.TempDir()} {
+		output := runCLI(target, 0, "restore", archivePath)
+		if !strings.Contains(output, "pre-restore-") || !strings.Contains(output, "bytes, SHA-256") {
+			t.Fatalf("unexpected restore CLI output: %s", output)
+		}
+		read, err := db.OpenReadOnly(ctx, filepath.Join(target, "db", "media.sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var zone string
+		err = read.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key = 'timezone'").Scan(&zone)
+		_ = read.Close()
+		if err != nil || zone != `"Asia/Seoul"` {
+			t.Fatalf("CLI restore zone = %q, error %v", zone, err)
+		}
 	}
 }
 
@@ -69,16 +139,16 @@ func TestCLISubcommandDispatch(t *testing.T) {
 			wantStderrPart: "at least 8 characters",
 		},
 		{
-			name:           "backup stub",
-			args:           []string{"backup"},
+			name:           "backup help",
+			args:           []string{"backup", "--help"},
 			wantCode:       0,
-			wantStdoutPart: "backup:",
+			wantStderrPart: "Output SQLite snapshot path",
 		},
 		{
-			name:           "restore stub",
+			name:           "restore requires an archive path",
 			args:           []string{"restore"},
-			wantCode:       0,
-			wantStdoutPart: "restore:",
+			wantCode:       2,
+			wantStderrPart: "Usage: mediahub restore",
 		},
 		{
 			name:           "sync --once stub",

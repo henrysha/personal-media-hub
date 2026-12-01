@@ -60,6 +60,111 @@ describe('ImportsPage (Settings & Imports)', () => {
     cleanup();
     clearCSRFToken();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('creates and lists a snapshot, downloads the JSON, and requires confirmation before restoring raw archive bytes', async () => {
+    const filename = 'mediahub-export-20260101T120000Z.json';
+    const manual = {
+      filename: 'snapshot-test.sqlite',
+      created_at: '2026-01-01T12:00:00Z',
+      size_bytes: 4096,
+      sha256: 'abc',
+    };
+    const beforeRestore = { ...manual, filename: 'pre-restore-test.sqlite' };
+    const archive = '{"schema_version":1,"tables":{"prices":[9007199254740993]}}';
+    const file = new File([archive], filename, { type: 'application/json' });
+    const createObjectURL = vi.fn(() => 'blob:household-export');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe(filename);
+      expect(this.href).toBe('blob:household-export');
+    });
+    let restoreCalls = 0;
+    let snapshots = [manual];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const headers = new Headers(init?.headers);
+      if (url === '/api/health') return jsonResponse({ status: 'ok' });
+      if (url === '/api/auth/session') return jsonResponse(baseSession);
+      if (url === '/api/profiles') return jsonResponse({ profiles: baseProfiles });
+      if (String(url).startsWith('/api/imports?')) return jsonResponse({ jobs: [] });
+      if (url === '/api/backups' && init?.method === 'POST') {
+        expect(headers.get('X-CSRF-Token')).toBe(baseSession.csrf_token);
+        return jsonResponse(manual, 201);
+      }
+      if (url === '/api/backups') return jsonResponse({ snapshots });
+      if (url === '/api/export') {
+        return new Response(archive, {
+          headers: { 'Content-Disposition': `attachment; filename="${filename}"` },
+        });
+      }
+      if (url === '/api/restore' && init?.method === 'POST') {
+        restoreCalls++;
+        expect(headers.get('X-CSRF-Token')).toBe(baseSession.csrf_token);
+        expect(headers.get('Content-Type')).toBe('application/json');
+        expect(init.body).toBe(file);
+        snapshots = [beforeRestore, manual];
+        return jsonResponse({ pre_restore_backup: beforeRestore });
+      }
+      return jsonResponse({ detail: 'Unexpected request' }, 404);
+    });
+
+    renderApp('/settings');
+    await screen.findByRole('list', { name: 'SQLite snapshots' });
+    expect(screen.getByText('snapshot-test.sqlite')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create backup snapshot' }));
+    await screen.findByText(/Snapshot created/);
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/backups')).toHaveLength(3);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download lossless JSON export' }));
+    await screen.findByText('JSON export download started.');
+    expect(createObjectURL).toHaveBeenCalledOnce();
+    expect(click).toHaveBeenCalledOnce();
+
+    const upload = screen.getByLabelText('Restore archive (max 10 MiB)');
+    const restoreButton = screen.getByRole('button', { name: 'Restore household data' });
+    expect(restoreButton).toBeDisabled();
+    fireEvent.change(upload, { target: { files: [file] } });
+    expect(restoreButton).toBeDisabled();
+    expect(restoreCalls).toBe(0);
+    fireEvent.click(screen.getByRole('checkbox', { name: /I confirm/ }));
+    expect(restoreButton).toBeEnabled();
+    fireEvent.click(restoreButton);
+    await screen.findByText(/Household data restored. Pre-restore snapshot/);
+    expect(screen.getByText('pre-restore-test.sqlite')).toBeInTheDocument();
+    expect(restoreCalls).toBe(1);
+    expect(restoreButton).toBeDisabled();
+  });
+
+  it('shows restore rejection and keeps the selected file available to retry', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/health') return jsonResponse({ status: 'ok' });
+      if (url === '/api/auth/session') return jsonResponse(baseSession);
+      if (url === '/api/profiles') return jsonResponse({ profiles: baseProfiles });
+      if (url === '/api/backups') return jsonResponse({ snapshots: [] });
+      if (String(url).startsWith('/api/imports?')) return jsonResponse({ jobs: [] });
+      if (url === '/api/restore') return jsonResponse({ detail: 'Unsupported schema version' }, 400);
+      return jsonResponse({ detail: 'Unexpected request' }, 404);
+    });
+    renderApp('/settings');
+    const upload = await screen.findByLabelText('Restore archive (max 10 MiB)');
+    const restore = screen.getByRole('button', { name: 'Restore household data' });
+    const tooLarge = new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'large.json');
+    fireEvent.change(upload, { target: { files: [tooLarge] } });
+    expect(screen.getByText('The restore archive exceeds 10 MiB.')).toBeInTheDocument();
+    expect(restore).toBeDisabled();
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/restore')).toBe(false);
+
+    const file = new File(['{}'], 'invalid.json');
+    fireEvent.change(upload, { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /I confirm/ }));
+    fireEvent.click(restore);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unsupported schema version');
+    expect(restore).toBeEnabled();
   });
 
   it('uploads Netflix 2-col CSV, prompts on ambiguous dates, and confirms DMY with CSRF token', async () => {
@@ -111,6 +216,7 @@ describe('ImportsPage (Settings & Imports)', () => {
       if (url === '/api/health') return jsonResponse({ status: 'ok' });
       if (url === '/api/auth/session') return jsonResponse(baseSession);
       if (url === '/api/profiles') return jsonResponse({ profiles: baseProfiles });
+      if (url === '/api/backups') return jsonResponse({ snapshots: [] });
       if (url.startsWith('/api/imports?')) return jsonResponse({ jobs: [] });
       if (url === '/api/imports' && method === 'POST') {
         uploadedWithCSRF = headers.get('X-CSRF-Token') === 'csrf-imports-token';
@@ -228,6 +334,7 @@ describe('ImportsPage (Settings & Imports)', () => {
       if (url === '/api/health') return jsonResponse({ status: 'ok' });
       if (url === '/api/auth/session') return jsonResponse(baseSession);
       if (url === '/api/profiles') return jsonResponse({ profiles: baseProfiles });
+      if (url === '/api/backups') return jsonResponse({ snapshots: [] });
       if (url.startsWith('/api/imports?')) {
         return jsonResponse({ jobs: [currentJob] });
       }

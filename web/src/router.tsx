@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Link,
   Outlet,
@@ -41,6 +41,10 @@ function RootLayout() {
   const [showProfileSwitcher, setShowProfileSwitcher] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const completedRestores = useMutationState({
+    filters: { mutationKey: ['restore-archive'], status: 'success' },
+    select: (mutation) => mutation.state.submittedAt,
+  });
 
   const healthQuery = useQuery({
     queryKey: ['health'],
@@ -131,23 +135,30 @@ function RootLayout() {
 
   if (showProfileSwitcher || !session.active_profile_id) {
     return (
-      <ProfileSwitcher
-        profiles={profiles}
-        activeProfileId={session.active_profile_id}
-        unlockedProfileIds={session.unlocked_profile_ids ?? []}
-        signOutError={signOutError}
-        onSelected={handleProfileSelected}
-        onProfilesChanged={() => {
-          void queryClient.invalidateQueries({ queryKey: ['profiles'] });
-          void queryClient.invalidateQueries({ queryKey: ['session'] });
-        }}
-        onSignOut={() => void handleSignOut()}
-        onCancel={
-          session.active_profile_id
-            ? () => setShowProfileSwitcher(false)
-            : undefined
-        }
-      />
+      <>
+        {!session.active_profile_id && completedRestores.length > 0 && (
+          <p role="status" className="bg-slate-950 px-4 py-3 text-center text-sm text-emerald-200">
+            Household data restored. Choose a profile to continue.
+          </p>
+        )}
+        <ProfileSwitcher
+          profiles={profiles}
+          activeProfileId={session.active_profile_id}
+          unlockedProfileIds={session.unlocked_profile_ids ?? []}
+          signOutError={signOutError}
+          onSelected={handleProfileSelected}
+          onProfilesChanged={() => {
+            void queryClient.invalidateQueries({ queryKey: ['profiles'] });
+            void queryClient.invalidateQueries({ queryKey: ['session'] });
+          }}
+          onSignOut={() => void handleSignOut()}
+          onCancel={
+            session.active_profile_id
+              ? () => setShowProfileSwitcher(false)
+              : undefined
+          }
+        />
+      </>
     );
   }
 

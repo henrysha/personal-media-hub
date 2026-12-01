@@ -64,6 +64,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List SQLite snapshots */
+        get: operations["list-backups"];
+        put?: never;
+        /** Create a hot SQLite snapshot */
+        post: operations["create-backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/discover": {
         parameters: {
             query?: never;
@@ -76,6 +94,26 @@ export interface paths {
          * @description Joins active subscription entitlements with provider_tmdb_mappings (including ad tiers and excluding unentitled add-on channels) to query TMDB discover and local SQLite cached availability, keeping rent/buy offers separate and flagging stale availability.
          */
         get: operations["discover-catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download a household JSON archive
+         * @description Requires every PIN-protected profile to be unlocked. Sessions, PIN hashes, application secrets and transient availability are excluded.
+         */
+        get: operations["export-archive"];
         put?: never;
         post?: never;
         delete?: never;
@@ -429,6 +467,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore a household JSON archive
+         * @description Replaces household data transactionally after validating the archive and creating a pre-restore SQLite snapshot. Requires all PIN-protected profiles to be unlocked.
+         */
+        post: operations["restore-archive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/search": {
         parameters: {
             query?: never;
@@ -557,6 +615,27 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ApiErrorResponse: {
+            detail: string;
+            /** Format: int64 */
+            status: number;
+            title: string;
+        };
+        Archive: {
+            /** Format: date-time */
+            exported_at: string;
+            /**
+             * Format: int64
+             * @enum {integer}
+             */
+            schema_version: 1;
+            /** @description All 16 version 1 tables, each with an array of rows keyed by column name */
+            tables: {
+                [key: string]: {
+                    [key: string]: unknown;
+                }[] | null;
+            };
+        };
         Attribution: {
             justwatch_notice: string;
             tmdb_notice: string;
@@ -964,6 +1043,9 @@ export interface components {
              */
             watched_episodes: number;
         };
+        ListBackupsOutputBody: {
+            snapshots: components["schemas"]["SnapshotInfo"][];
+        };
         ListHistoryOutputBody: {
             items: components["schemas"]["WatchEventDTO"][] | null;
             /** Format: int64 */
@@ -1238,6 +1320,9 @@ export interface components {
             /** @description Stale-only entitled candidates separated from confirmed subscription-only recommendations */
             stale_items: components["schemas"]["RecommendationItemDTO"][] | null;
         };
+        RestoreOutput: {
+            pre_restore_backup: components["schemas"]["SnapshotInfo"];
+        };
         RotationOptionDTO: {
             /** Format: int64 */
             covered_desired_title_count: number;
@@ -1324,6 +1409,14 @@ export interface components {
             expires_at: string;
             /** @description Profile IDs unlocked with a PIN in this session */
             unlocked_profile_ids: string[] | null;
+        };
+        SnapshotInfo: {
+            /** Format: date-time */
+            created_at: string;
+            filename: string;
+            sha256?: string;
+            /** Format: int64 */
+            size_bytes: number;
         };
         SubscriptionDTO: {
             active_price_period?: components["schemas"]["SubscriptionPricePeriodDTO"];
@@ -1661,6 +1754,103 @@ export interface operations {
             };
         };
     };
+    "list-backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListBackupsOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-backup": {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Session-bound CSRF token verified by middleware */
+                "X-CSRF-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnapshotInfo"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "discover-catalog": {
         parameters: {
             query?: {
@@ -1711,6 +1901,54 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "export-archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Versioned JSON archive */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Archive"];
+                };
+            };
+            /** @description Session required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description A profile is PIN-locked or the request is forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Export failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
@@ -2620,6 +2858,87 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "restore-archive": {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Versioned JSON archive (up to 10 MiB) */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Archive"];
+            };
+        };
+        responses: {
+            /** @description Restore complete */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreOutput"];
+                };
+            };
+            /** @description Invalid archive */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Session required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description A profile is PIN-locked or the request is forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Archive exceeds 10 MiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Expected application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Restore failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
