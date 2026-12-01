@@ -1,0 +1,27 @@
+{
+  "items": [
+    {
+      "title": "Parasite",
+      "tmdb_id": 496243,
+      "type": "movie",
+      "watched_date": "2025-04-01",
+      "progress_seconds": 7920,
+      "provider_id": "netflix",
+      "favorite": true,
+      "rating": 10,
+      "notes": "Masterpiece"
+    },
+    {
+      "title": "Squid Game",
+      "season_number": 1,
+      "episode_number": 1,
+      "watched_at": "2025-04-02T01:30:00Z",
+      "progress_seconds": 3600,
+      "provider_id": "netflix"
+    },
+    {
+      "title": "Unmatched Mystery Film",
+      "watched_date": "2025-04-03"
+    }
+  ]
+}

@@ -50,6 +50,14 @@ export type ProviderInsight = components['schemas']['ProviderInsightDTO'];
 export type UpcomingRenewal = components['schemas']['UpcomingRenewalDTO'];
 export type RotationPlan = components['schemas']['RotationPlanDTO'];
 export type RotationOption = components['schemas']['RotationOptionDTO'];
+export type ImportJobSummary = components['schemas']['ImportJobSummaryDTO'];
+export type ImportJobDetail = components['schemas']['ImportJobDetailDTO'];
+export type ImportRecord = components['schemas']['ImportRecordDTO'];
+export type ImportCounts = components['schemas']['ImportCountsDTO'];
+export type ImportCandidate = components['schemas']['ImportCandidateDTO'];
+export type ListImportsResponse = components['schemas']['ListImportsOutputBody'];
+export type ConfirmImportBody = components['schemas']['ConfirmImportInputBody'];
+export type ConfirmImportResolution = components['schemas']['ConfirmImportResolutionDTO'];
 
 export type LibraryTab =
   | 'all'
@@ -677,6 +685,106 @@ export async function getSubscriptionInsights(
     method: 'GET',
     signal,
   });
+}
+
+export async function listImports(
+  params?: { limit?: number; offset?: number },
+  signal?: AbortSignal,
+): Promise<ImportJobSummary[]> {
+  const qs = new URLSearchParams();
+  if (params?.limit) {
+    qs.set('limit', String(params.limit));
+  }
+  if (params?.offset) {
+    qs.set('offset', String(params.offset));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const resp = await apiRequest<ListImportsResponse>(`/api/imports${suffix}`, {
+    method: 'GET',
+    signal,
+  });
+  return resp.jobs ?? [];
+}
+
+export async function getImport(
+  id: string,
+  matchStatus?: 'pending' | 'matched' | 'needs_review' | 'skipped' | 'failed',
+  signal?: AbortSignal,
+): Promise<ImportJobDetail> {
+  const qs = matchStatus ? `?match_status=${encodeURIComponent(matchStatus)}` : '';
+  return apiRequest<ImportJobDetail>(`/api/imports/${encodeURIComponent(id)}${qs}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export interface UploadImportParams {
+  file: File;
+  format?: 'auto' | 'netflix_2col' | 'netflix_gdpr' | 'generic_json';
+  targetProfileId?: string;
+  dateOrder?: 'MDY' | 'DMY' | 'YMD' | '';
+  includeSupplemental?: boolean;
+  profileMappings?: Record<string, string>;
+}
+
+export async function uploadImport(
+  params: UploadImportParams,
+): Promise<ImportJobDetail> {
+  const form = new FormData();
+  if (params.format && params.format !== 'auto') {
+    form.append('format', params.format);
+  }
+  if (params.targetProfileId) {
+    form.append('target_profile_id', params.targetProfileId);
+  }
+  if (params.dateOrder) {
+    form.append('date_order', params.dateOrder);
+  }
+  if (params.includeSupplemental) {
+    form.append('include_supplemental', 'true');
+  }
+  if (params.profileMappings && Object.keys(params.profileMappings).length > 0) {
+    form.append('profile_mappings', JSON.stringify(params.profileMappings));
+  }
+  form.append('file', params.file);
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (currentCSRFToken) {
+    headers['X-CSRF-Token'] = currentCSRFToken;
+  }
+
+  const response = await fetch('/api/imports', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: form,
+  });
+
+  if (!response.ok) {
+    const detail = await parseErrorDetail(response);
+    throw new ApiError(
+      response.status,
+      detail,
+      response.headers.get('Retry-After') ?? undefined,
+    );
+  }
+
+  return (await response.json()) as ImportJobDetail;
+}
+
+export async function confirmImport(
+  id: string,
+  body: ConfirmImportBody,
+): Promise<ImportJobDetail> {
+  return apiRequest<ImportJobDetail>(
+    `/api/imports/${encodeURIComponent(id)}/confirm`,
+    {
+      method: 'POST',
+      body,
+    },
+  );
 }
 
 /**

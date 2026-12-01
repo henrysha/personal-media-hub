@@ -14,6 +14,7 @@ import (
 	"github.com/henrysha/personal-media-hub/internal/auth"
 	"github.com/henrysha/personal-media-hub/internal/config"
 	"github.com/henrysha/personal-media-hub/internal/db"
+	"github.com/henrysha/personal-media-hub/internal/importers"
 	"github.com/henrysha/personal-media-hub/internal/tmdb"
 )
 
@@ -73,6 +74,7 @@ type Server struct {
 	hydrator              *tmdb.SeasonHydrator
 	ownsHydrator          bool
 	catalog               *tmdb.CatalogService
+	importers             *importers.Service
 	now                   func() time.Time
 	defaultRegion         string
 	defaultTimezone       string
@@ -178,6 +180,17 @@ func NewServer(opts ServerOptions) *Server {
 		})
 	}
 
+	var importSvc *importers.Service
+	if opts.DB != nil {
+		importSvc = importers.NewService(importers.ServiceOptions{
+			DB:              opts.DB,
+			Hydrator:        hydrator,
+			DefaultTimezone: opts.DefaultTimezone,
+			DefaultLanguage: opts.DefaultLanguage,
+			Now:             opts.Now,
+		})
+	}
+
 	srv := &Server{
 		db:                    opts.DB,
 		sessions:              sessions,
@@ -192,6 +205,7 @@ func NewServer(opts ServerOptions) *Server {
 		hydrator:              hydrator,
 		ownsHydrator:          ownsHydrator,
 		catalog:               catalogSvc,
+		importers:             importSvc,
 		now:                   opts.Now,
 		defaultRegion:         opts.DefaultRegion,
 		defaultTimezone:       opts.DefaultTimezone,
@@ -285,5 +299,6 @@ func (s *Server) registerRoutes() {
 	s.registerHistoryRoutes()
 	s.registerRecommendationRoutes()
 	s.registerSubscriptionRoutes()
+	s.registerImportRoutes()
 	s.registerPosterRoutes()
 }

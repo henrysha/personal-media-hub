@@ -20,6 +20,7 @@ import {
 import { DiscoverPage } from './components/DiscoverPage';
 import { HistoryPage } from './components/HistoryPage';
 import { HomePage } from './components/HomePage';
+import { ImportsPage } from './components/ImportsPage';
 import { LibraryPage } from './components/LibraryPage';
 import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { SignInScreen } from './components/SignInScreen';
@@ -251,23 +252,6 @@ function RootLayout() {
   );
 }
 
-function SectionCard({
-  title,
-  description,
-}: {
-  title: string;
-  description: string;
-}) {
-  return (
-    <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-sm">
-      <h2 className="text-xl font-semibold text-white">{title}</h2>
-      <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-300">
-        {description}
-      </p>
-    </section>
-  );
-}
-
 const rootRoute = createRootRoute({
   component: RootLayout,
 });
@@ -314,12 +298,7 @@ const subscriptionsRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings',
-  component: () => (
-    <SectionCard
-      title="Settings"
-      description="Household profiles, CSV/JSON imports, consistent SQLite backups, and optional collector integrations will appear here."
-    />
-  ),
+  component: ImportsPage,
 });
 
 const routeTree = rootRoute.addChildren([
