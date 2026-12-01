@@ -26,13 +26,13 @@ const verifiedRevocations = new WeakMap<QueryClient, string>();
 
 export function offlineRevocation() {
   try {
-    return localStorage.getItem(OFFLINE_REVOCATION_KEY) ?? '';
+    return window.localStorage.getItem(OFFLINE_REVOCATION_KEY) ?? '';
   } catch {
     return '';
   }
 }
 
-function validSession(session: SessionShell | null | undefined): session is SessionShell {
+export function validOfflineSession(session: SessionShell | null | undefined): session is SessionShell {
   return Boolean(session?.authenticated && Date.parse(session.expires_at) > Date.now());
 }
 
@@ -88,7 +88,7 @@ export async function restoreOfflineCache(client: QueryClient) {
 
   const revocation = offlineRevocation();
   verifiedRevocations.set(client, revocation);
-  if (snapshot?.version === 1 && snapshot.revocation === revocation && validSession(snapshot.session)) {
+  if (snapshot?.version === 1 && snapshot.revocation === revocation && validOfflineSession(snapshot.session)) {
     const { session, profiles, data } = snapshot;
     if (profiles.some((profile) => profile.id === session.active_profile_id && canReadProfile(session, profile))) {
       lastAccessKey = accessKey(session, profiles);
@@ -113,7 +113,7 @@ export async function restoreOfflineCache(client: QueryClient) {
 
     const session = client.getQueryData<SessionShell>(['session']);
     const profiles = client.getQueryData<Profile[]>(['profiles']);
-    if (!validSession(session) || !profiles) return;
+    if (!validOfflineSession(session) || !profiles) return;
 
     const readableProfiles = profiles.filter((profile) => canReadProfile(session, profile));
     const nextAccessKey = accessKey(session, readableProfiles);
@@ -171,7 +171,7 @@ export async function wipeOfflineCache(client: QueryClient, notifyOtherTabs: boo
   suspendOfflineCache(client);
   if (notifyOtherTabs) {
     try {
-      localStorage.setItem(OFFLINE_REVOCATION_KEY, crypto.randomUUID());
+      window.localStorage.setItem(OFFLINE_REVOCATION_KEY, crypto.randomUUID());
     } catch {
       // Storage restrictions must not prevent the initiating tab's cleanup.
     }

@@ -4,7 +4,7 @@ import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { clear, createStore, get, keys, set } from 'idb-keyval';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCSRFToken, getCSRFToken, type Profile } from '../api/client';
+import { clearCSRFToken, getCSRFToken, listSubscriptions, login, type Profile } from '../api/client';
 import { createAppRouter } from '../router';
 import { OFFLINE_REVOCATION_KEY, restoreOfflineCache } from './cache';
 import { setHostUnavailable } from './connection';
@@ -72,10 +72,10 @@ async function makeClient() {
   return client;
 }
 
-async function seedCache() {
+async function seedCache(cachedSession = session) {
   const client = await makeClient();
   client.setQueryData(['profiles'], [profile, lockedProfile]);
-  client.setQueryData(['session'], session);
+  client.setQueryData(['session'], cachedSession);
   client.setQueryData(viewKey, subscriptions);
   await waitFor(async () => expect(JSON.stringify(await get(snapshotKey, disk))).toContain('Cached subscription'));
   return client;
@@ -91,7 +91,9 @@ function mount(client: QueryClient) {
 }
 
 beforeEach(async () => {
-  localStorage.removeItem(OFFLINE_REVOCATION_KEY);
+  if (typeof window.localStorage?.removeItem === 'function') {
+    window.localStorage.removeItem(OFFLINE_REVOCATION_KEY);
+  }
   clearCSRFToken();
   setHostUnavailable(false);
   await clear(disk);
@@ -198,6 +200,92 @@ describe('offline read cache', () => {
     expect(await screen.findByText('Refreshed subscription')).toBeVisible();
     expect(screen.queryByText('Offline / Read-only mode.')).toBeNull();
     expect(screen.getByTestId('add-subscription-button')).toBeEnabled();
+  });
+
+  it.each(['timer', 'pageshow'])('clears an open offline session at expiry on %s', async (trigger) => {
+    const expiresAt = Date.now() + 30_000;
+    const expiringSession = { ...session, expires_at: new Date(expiresAt).toISOString() };
+    const client = await seedCache(expiringSession);
+    let connected = true;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (!connected) throw new TypeError('Failed to fetch');
+      switch (String(input).split('?')[0]) {
+        case '/api/auth/session': return json(expiringSession);
+        case '/api/profiles': return json({ profiles: [profile] });
+        case '/api/subscriptions': return json(subscriptions);
+        case '/api/subscriptions/insights': return json({}, 503);
+        default: return json({});
+      }
+    }));
+    mount(client);
+    expect(await screen.findByText('Cached subscription')).toBeVisible();
+
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      connected = false;
+      await act(async () => window.dispatchEvent(new Event('offline')));
+      expect(screen.getByText('Offline / Read-only mode.')).toBeVisible();
+      expect(screen.getByText('Cached subscription')).toBeVisible();
+
+      if (trigger === 'timer') {
+        await act(async () => vi.advanceTimersByTimeAsync(expiresAt - Date.now()));
+      } else {
+        // A suspended page can resume after the deadline before timers run.
+        vi.setSystemTime(expiresAt);
+        await act(async () => window.dispatchEvent(new Event('pageshow')));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeVisible();
+    expect(screen.queryByText('Cached subscription')).toBeNull();
+    expect(client.getQueryData(['session'])).toBeNull();
+    expect(client.getQueryData(viewKey)).toBeUndefined();
+    expect(getCSRFToken()).toBeNull();
+    await waitFor(async () => expect(await keys(disk)).toEqual([]));
+    expect(cachesMock.delete.mock.calls).toEqual(cacheNames.map((name) => [name]));
+  });
+
+  it('purges on a protected read 401 even if the next session probe cannot reach the host', async () => {
+    const client = await seedCache();
+    let revoked = false;
+    let failedSessionProbes = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      switch (String(input).split('?')[0]) {
+        case '/api/auth/session':
+          if (!revoked) return json(session);
+          failedSessionProbes++;
+          throw new TypeError('Failed to fetch');
+        case '/api/auth/login': return json({}, 401);
+        case '/api/profiles': return json({ profiles: [profile] });
+        case '/api/subscriptions': return revoked ? json({}, 401) : json(subscriptions);
+        case '/api/subscriptions/insights': return json({}, 503);
+        default: return json({});
+      }
+    }));
+    mount(client);
+    expect(await screen.findByText('Cached subscription')).toBeVisible();
+
+    await expect(login('wrong-password')).rejects.toMatchObject({ status: 401 });
+    expect(cachesMock.delete).not.toHaveBeenCalled();
+    expect(screen.getByText('Cached subscription')).toBeVisible();
+
+    revoked = true;
+    await act(async () => {
+      await expect(listSubscriptions()).rejects.toMatchObject({ status: 401 });
+    });
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeVisible();
+    expect(failedSessionProbes).toBe(0);
+    expect(client.getQueryData(['session'])).toBeNull();
+    expect(client.getQueryData(viewKey)).toBeUndefined();
+    await waitFor(async () => expect(await keys(disk)).toEqual([]));
+    expect(cachesMock.delete.mock.calls).toEqual(cacheNames.map((name) => [name]));
+
+    await act(async () => window.dispatchEvent(new Event('online')));
+    expect(failedSessionProbes).toBe(1);
+    expect(await screen.findByText('Offline / Read-only mode.')).toBeVisible();
+    expect(screen.queryByText('Cached subscription')).toBeNull();
+    expect(getCSRFToken()).toBeNull();
   });
 
   it.each([204, 401, 'session revoked'])('wipes IndexedDB, CacheStorage and memory on %s', async (result) => {

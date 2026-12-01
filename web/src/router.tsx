@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Link,
@@ -15,6 +15,7 @@ import {
   fetchSession,
   listProfiles,
   logout,
+  onSessionRevoked,
   type SessionResponse,
 } from './api/client';
 import {
@@ -22,6 +23,7 @@ import {
   offlineRevocation,
   OFFLINE_REVOCATION_KEY,
   suspendOfflineCache,
+  validOfflineSession,
   wipeOfflineCache,
 } from './offline/cache';
 import { isOffline, OFFLINE_MESSAGE, setHostUnavailable, useOffline } from './offline/connection';
@@ -45,6 +47,8 @@ const navItems = [
   { to: '/settings', label: 'Settings' },
 ] as const;
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 function RootLayout() {
   const queryClient = useQueryClient();
   const offline = useOffline();
@@ -55,6 +59,18 @@ function RootLayout() {
     filters: { mutationKey: ['restore-archive'], status: 'success' },
     select: (mutation) => mutation.state.submittedAt,
   });
+
+  const endSession = useCallback((source: 'local' | 'other-tab') => {
+    const hadSession = Boolean(queryClient.getQueryData(['session']));
+    suspendOfflineCache(queryClient);
+    void queryClient.cancelQueries();
+    clearCSRFToken();
+    queryClient.setQueryData(['session'], null);
+    setShowProfileSwitcher(false);
+    if (source === 'local') return wipeOfflineCache(queryClient, hadSession);
+  }, [queryClient]);
+
+  useLayoutEffect(() => onSessionRevoked(() => void endSession('local')), [endSession]);
 
   const healthQuery = useQuery({
     queryKey: ['health'],
@@ -72,25 +88,21 @@ function RootLayout() {
         clearCSRFToken();
         return null;
       }
+      if (!next) return null;
       const previous = queryClient.getQueryData<SessionResponse>(['session']);
       const reconnecting = isOffline();
-      if (next) {
-        enableOfflineCache(queryClient);
-        const lostAccess = previous?.unlocked_profile_ids?.some(
-          (id) => !next.unlocked_profile_ids?.includes(id),
-        );
-        if (lostAccess) {
-          void queryClient.invalidateQueries({
-            predicate: (query) => ['home', 'recommendations', 'subscription-insights', 'profiles']
-              .includes(String(query.queryKey[0])),
-          });
-        }
-      } else {
-        queryClient.setQueryData(['session'], null);
-        await wipeOfflineCache(queryClient, Boolean(previous));
+      enableOfflineCache(queryClient);
+      const lostAccess = previous?.unlocked_profile_ids?.some(
+        (id) => !next.unlocked_profile_ids?.includes(id),
+      );
+      if (lostAccess) {
+        void queryClient.invalidateQueries({
+          predicate: (query) => ['home', 'recommendations', 'subscription-insights', 'profiles']
+            .includes(String(query.queryKey[0])),
+        });
       }
       setHostUnavailable(false);
-      if (next && reconnecting) {
+      if (reconnecting) {
         void queryClient.invalidateQueries({
           predicate: (query) => query.queryKey[0] !== 'session',
         });
@@ -106,8 +118,38 @@ function RootLayout() {
   });
 
   const cachedSession = sessionQuery.data;
-  const session = (offline || cachedSession?.csrf_token) ? cachedSession : null;
+  const canUseSession = offline ? validOfflineSession(cachedSession) : Boolean(cachedSession?.csrf_token);
+  const session = canUseSession ? cachedSession : null;
   const sessionReady = offline || sessionQuery.isFetchedAfterMount;
+
+  useEffect(() => {
+    if (!offline || !cachedSession) return;
+    let timer: number | undefined;
+
+    function checkExpiry() {
+      window.clearTimeout(timer);
+      if (queryClient.getQueryData(['session']) !== cachedSession) return;
+      if (!validOfflineSession(cachedSession)) {
+        void endSession('local');
+        return;
+      }
+      const remaining = Date.parse(cachedSession.expires_at) - Date.now();
+      timer = window.setTimeout(checkExpiry, Math.min(remaining, MAX_TIMEOUT_MS));
+    }
+
+    checkExpiry();
+    document.addEventListener('visibilitychange', checkExpiry);
+    window.addEventListener('focus', checkExpiry);
+    window.addEventListener('pageshow', checkExpiry);
+    window.addEventListener('offline', checkExpiry);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', checkExpiry);
+      window.removeEventListener('focus', checkExpiry);
+      window.removeEventListener('pageshow', checkExpiry);
+      window.removeEventListener('offline', checkExpiry);
+    };
+  }, [cachedSession, endSession, offline, queryClient]);
 
   useEffect(() => {
     if (cachedSession !== null) return;
@@ -127,10 +169,7 @@ function RootLayout() {
     }
     function signOutOtherTab(event: StorageEvent) {
       if (event.key !== OFFLINE_REVOCATION_KEY) return;
-      suspendOfflineCache(queryClient);
-      void queryClient.cancelQueries({ queryKey: ['session'], exact: true });
-      clearCSRFToken();
-      queryClient.setQueryData(['session'], null);
+      void endSession('other-tab');
     }
     window.addEventListener('offline', disconnected);
     window.addEventListener('online', recheck);
@@ -142,7 +181,7 @@ function RootLayout() {
       window.removeEventListener('storage', signOutOtherTab);
       document.removeEventListener('visibilitychange', recheck);
     };
-  }, [queryClient, refetchSession]);
+  }, [endSession, refetchSession]);
 
   const authenticatedOnline = Boolean(session?.csrf_token && !offline);
   useEffect(() => {
@@ -168,10 +207,10 @@ function RootLayout() {
     setSignOutError(null);
     try {
       await logout();
+      await endSession('local');
     } catch (err) {
-      // Only treat confirmed revocation (2xx) or an already-invalid session (401)
-      // as signed out. On retryable failures (network, 5xx, 403), keep the user
-      // signed in and surface the error so they can retry.
+      // The API client handles 401 as a revoked session. Other failures leave
+      // the session intact so the user can retry.
       if (!(err instanceof ApiError && err.status === 401)) {
         const detail =
           err instanceof ApiError
@@ -180,20 +219,14 @@ function RootLayout() {
         setSignOutError(
           `Sign out failed: ${detail} Your session may still be active; please try again.`,
         );
-        setSigningOut(false);
-        return;
       }
+    } finally {
+      setSigningOut(false);
     }
-
-    await queryClient.cancelQueries({ queryKey: ['session'], exact: true });
-    clearCSRFToken();
-    queryClient.setQueryData<SessionResponse | null>(['session'], null);
-    await wipeOfflineCache(queryClient, true);
-    setShowProfileSwitcher(false);
-    setSigningOut(false);
   }
 
   function handleSignedIn(nextSession: SessionResponse) {
+    void queryClient.cancelQueries({ queryKey: ['session'], exact: true });
     enableOfflineCache(queryClient);
     queryClient.setQueryData<SessionResponse | null>(['session'], nextSession);
     void queryClient.invalidateQueries({ queryKey: ['profiles'] });

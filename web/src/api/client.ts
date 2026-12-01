@@ -86,6 +86,15 @@ export class ApiError extends Error {
 }
 
 let currentCSRFToken: string | null = null;
+let sessionGeneration = 0;
+const sessionRevocationListeners = new Set<() => void>();
+
+export function onSessionRevoked(listener: () => void) {
+  sessionRevocationListeners.add(listener);
+  return () => {
+    sessionRevocationListeners.delete(listener);
+  };
+}
 
 export function setCSRFToken(token: string | null): void {
   currentCSRFToken = token;
@@ -97,6 +106,7 @@ export function getCSRFToken(): string | null {
 
 export function clearCSRFToken(): void {
   currentCSRFToken = null;
+  sessionGeneration++;
 }
 
 async function parseErrorDetail(response: Response): Promise<string> {
@@ -124,6 +134,7 @@ type ApiRequestOptions = {
 };
 
 async function apiResponse(path: string, options: ApiRequestOptions): Promise<Response> {
+  const requestGeneration = sessionGeneration;
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
@@ -168,6 +179,12 @@ async function apiResponse(path: string, options: ApiRequestOptions): Promise<Re
   if (sessionProbe && response.status >= 500) setHostUnavailable(true);
 
   if (!response.ok) {
+    const loginRequest = path === '/api/auth/login' && options.method === 'POST';
+    if (response.status === 401 && !loginRequest && requestGeneration === sessionGeneration) {
+      clearCSRFToken();
+      sessionRevocationListeners.forEach((listener) => listener());
+      if (sessionProbe) setHostUnavailable(false);
+    }
     const detail = await parseErrorDetail(response);
     throw new ApiError(
       response.status,
@@ -203,7 +220,6 @@ export async function fetchSession(
     return session;
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      if (!signal?.aborted) clearCSRFToken();
       return null;
     }
     throw err;
@@ -216,24 +232,14 @@ export async function login(password: string): Promise<SessionResponse> {
     body: { password },
     includeCSRF: false,
   });
+  sessionGeneration++;
   setCSRFToken(session.csrf_token);
   setHostUnavailable(false);
   return session;
 }
 
-export async function logout(): Promise<LogoutResponse> {
-  try {
-    const resp = await apiRequest<LogoutResponse>('/api/auth/logout', {
-      method: 'POST',
-    });
-    clearCSRFToken();
-    return resp;
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 401) {
-      clearCSRFToken();
-    }
-    throw err;
-  }
+export function logout(): Promise<LogoutResponse> {
+  return apiRequest<LogoutResponse>('/api/auth/logout', { method: 'POST' });
 }
 
 export async function listProfiles(signal?: AbortSignal): Promise<Profile[]> {
