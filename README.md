@@ -19,3 +19,24 @@ Self-hosted personal and household web/PWA application for discovering movies an
 - Copy `.env.example` to `.env` (with `0600` file permissions) and configure `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, and `TMDB_READ_TOKEN`.
 - By default, `mediahub` binds strictly to loopback (`127.0.0.1:8080`) and refuses non-loopback binding unless `AUTH_SECRET`, `HOUSEHOLD_PASSWORD_HASH`, `APP_ORIGIN`, and `TRUSTED_PROXIES` are explicitly configured.
 - Mutable runtime state—SQLite database (`./data/db/media.sqlite`), cached poster thumbnails (`./data/posters/`), hot backups (`./data/backups/`), optional browser profiles (`./data/browser-profiles/`), and diagnostics (`./data/debug/`)—lives under `data/`, which is gitignored.
+
+## Development & Build
+
+```bash
+# 1. Install frontend dependencies
+cd web && npm ci && cd ..
+
+# 2. Emit OpenAPI 3.1 spec and generate TypeScript types into web/src/api/
+make openapi
+
+# 3. Run dev workflow (two terminals; Vite proxies /api to http://127.0.0.1:8080)
+make go-dev
+make web-dev
+
+# 4. Build reproducible single binary (web/dist embedded via go:embed, CGO_ENABLED=0)
+make build
+./bin/mediahub serve
+
+# 5. Run full test suite (web production build, Vitest, and go test -race ./...)
+make test
+```
