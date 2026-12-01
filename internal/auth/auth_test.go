@@ -244,3 +244,56 @@ func TestPINRateLimiter_ConcurrentAdmissionCap(t *testing.T) {
 		}
 	})
 }
+
+func TestPINRateLimiter_ReleasePreservesOtherReservationsAndEqualTimestamps(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	limiter := NewPINRateLimiter(2, 3, 5*time.Minute)
+	limiter.SetClock(func() time.Time { return fixedNow })
+
+	// Reserve two in-flight slots for caller A and one for caller B with identical timestamps.
+	r1, ok, _ := limiter.Reserve("prof-1", "sess-A", "10.0.0.1")
+	if !ok {
+		t.Fatal("r1 should be admitted")
+	}
+	r2, ok, _ := limiter.Reserve("prof-1", "sess-A", "10.0.0.1")
+	if !ok {
+		t.Fatal("r2 should be admitted")
+	}
+	r3, ok, _ := limiter.Reserve("prof-1", "sess-B", "10.0.0.2")
+	if !ok {
+		t.Fatal("r3 should be admitted")
+	}
+	if r1.id == r2.id || r2.id == r3.id || r1.id == r3.id {
+		t.Fatalf("expected unique reservation IDs, got %d, %d, %d", r1.id, r2.id, r3.id)
+	}
+
+	// Both caller A (2/2) and global (3/3) are now saturated.
+	if _, ok, _ := limiter.Reserve("prof-1", "sess-A", "10.0.0.1"); ok {
+		t.Fatal("caller A should be blocked at per-caller cap")
+	}
+	if _, ok, _ := limiter.Reserve("prof-1", "sess-C", "10.0.0.3"); ok {
+		t.Fatal("caller C should be blocked at global cap")
+	}
+
+	// r2 succeeds while r1 (same caller, same timestamp) and r3 (other caller, same timestamp) fail.
+	limiter.ReleaseSuccess(r2)
+	// Releasing r2 a second time must be a no-op and must not remove r1 or r3.
+	limiter.ReleaseSuccess(r2)
+
+	// Caller A must still have r1 counted (1/2 used), so exactly 1 more attempt is allowed.
+	r4, ok, _ := limiter.Reserve("prof-1", "sess-A", "10.0.0.1")
+	if !ok {
+		t.Fatal("caller A should have exactly 1 slot freed by releasing r2")
+	}
+	if r4.id == r1.id || r4.id == r2.id || r4.id == r3.id {
+		t.Fatalf("expected fresh reservation ID for r4, got %d", r4.id)
+	}
+
+	// Now caller A is back at 2/2 (r1 + r4) and global is back at 3/3 (r1 + r3 + r4).
+	if _, ok, _ := limiter.Reserve("prof-1", "sess-A", "10.0.0.1"); ok {
+		t.Fatal("caller A should be blocked again (r1 must still be counted)")
+	}
+	if _, ok, _ := limiter.Reserve("prof-1", "sess-C", "10.0.0.3"); ok {
+		t.Fatal("global should be blocked again (r1, r3, r4 must all be counted)")
+	}
+}

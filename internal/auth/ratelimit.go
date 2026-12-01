@@ -82,12 +82,17 @@ func (l *LoginRateLimiter) Allow(ip string) (bool, time.Duration) {
 	return true, 0
 }
 
+type pinSlot struct {
+	id uint64
+	at time.Time
+}
+
 // PINReservation identifies an atomically reserved PIN verification slot.
 type PINReservation struct {
+	id        uint64
 	profileID string
 	sessionID string
 	clientIP  string
-	ts        time.Time
 }
 
 // PINRateLimiter atomically reserves capacity for profile PIN verification
@@ -100,8 +105,9 @@ type PINRateLimiter struct {
 	window         time.Duration
 	now            func() time.Time
 
-	global  []time.Time
-	byScope map[string][]time.Time
+	nextID  uint64
+	global  []pinSlot
+	byScope map[string][]pinSlot
 }
 
 // NewPINRateLimiter constructs a PINRateLimiter with the given limits.
@@ -121,7 +127,7 @@ func NewPINRateLimiter(perCallerLimit, globalLimit int, window time.Duration) *P
 		globalLimit:    globalLimit,
 		window:         window,
 		now:            time.Now,
-		byScope:        make(map[string][]time.Time),
+		byScope:        make(map[string][]pinSlot),
 	}
 }
 
@@ -145,53 +151,61 @@ func (p *PINRateLimiter) Reserve(profileID, sessionID, clientIP string) (PINRese
 	now := p.now()
 	cutoff := now.Add(-p.window)
 
-	p.global = pruneTimestamps(p.global, cutoff)
+	p.global = prunePINSlots(p.global, cutoff)
 	if len(p.global) >= p.globalLimit {
-		return PINReservation{}, false, retryAfterDuration(p.global[0], p.window, now)
+		return PINReservation{}, false, retryAfterDuration(p.global[0].at, p.window, now)
 	}
 
 	keys := pinScopeKeys(profileID, sessionID, clientIP)
-	prunedByKey := make([][]time.Time, len(keys))
+	prunedByKey := make([][]pinSlot, len(keys))
 	for i, key := range keys {
-		times := pruneTimestamps(p.byScope[key], cutoff)
-		if len(times) >= p.perCallerLimit {
-			p.byScope[key] = times
-			return PINReservation{}, false, retryAfterDuration(times[0], p.window, now)
+		slots := prunePINSlots(p.byScope[key], cutoff)
+		if len(slots) >= p.perCallerLimit {
+			p.byScope[key] = slots
+			return PINReservation{}, false, retryAfterDuration(slots[0].at, p.window, now)
 		}
-		prunedByKey[i] = times
+		prunedByKey[i] = slots
 	}
 
+	p.nextID++
+	slot := pinSlot{id: p.nextID, at: now}
+
 	// Atomically commit reservation to both global and per-caller scopes.
-	p.global = append(p.global, now)
+	p.global = append(p.global, slot)
 	for i, key := range keys {
-		p.byScope[key] = append(prunedByKey[i], now)
+		p.byScope[key] = append(prunedByKey[i], slot)
 	}
 
 	if len(p.byScope) > 1024 {
-		pruneBucketMap(p.byScope, cutoff)
+		prunePINBucketMap(p.byScope, cutoff)
 	}
 
 	return PINReservation{
+		id:        slot.id,
 		profileID: profileID,
 		sessionID: sessionID,
 		clientIP:  clientIP,
-		ts:        now,
 	}, true, 0
 }
 
-// ReleaseSuccess clears per-caller counters and refunds this reservation's
-// global slot after a successful PIN verification.
+// ReleaseSuccess removes only the specific reservation entry identified by
+// res.id from the per-session, per-IP, and global slices, leaving all other
+// in-flight and previously failed reservations intact.
 func (p *PINRateLimiter) ReleaseSuccess(res PINReservation) {
+	if res.id == 0 {
+		return
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	p.global = removePINSlotByID(p.global, res.id)
 	for _, key := range pinScopeKeys(res.profileID, res.sessionID, res.clientIP) {
-		delete(p.byScope, key)
-	}
-	for i, ts := range p.global {
-		if ts.Equal(res.ts) {
-			p.global = append(p.global[:i], p.global[i+1:]...)
-			break
+		remaining := removePINSlotByID(p.byScope[key], res.id)
+		if len(remaining) == 0 {
+			delete(p.byScope, key)
+		} else {
+			p.byScope[key] = remaining
 		}
 	}
 }
@@ -238,4 +252,35 @@ func pruneTimestamps(times []time.Time, cutoff time.Time) []time.Time {
 		return times
 	}
 	return append([]time.Time(nil), times[idx:]...)
+}
+
+func prunePINBucketMap(buckets map[string][]pinSlot, cutoff time.Time) {
+	for k, slots := range buckets {
+		pruned := prunePINSlots(slots, cutoff)
+		if len(pruned) == 0 {
+			delete(buckets, k)
+		} else {
+			buckets[k] = pruned
+		}
+	}
+}
+
+func prunePINSlots(slots []pinSlot, cutoff time.Time) []pinSlot {
+	idx := 0
+	for idx < len(slots) && !slots[idx].at.After(cutoff) {
+		idx++
+	}
+	if idx == 0 {
+		return slots
+	}
+	return append([]pinSlot(nil), slots[idx:]...)
+}
+
+func removePINSlotByID(slots []pinSlot, id uint64) []pinSlot {
+	for i, s := range slots {
+		if s.id == id {
+			return append(slots[:i], slots[i+1:]...)
+		}
+	}
+	return slots
 }
