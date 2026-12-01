@@ -120,16 +120,17 @@ SELECT
     CAST(MIN(CASE WHEN mta.normalized_alias = ?1 THEN 0 ELSE 1 END) AS INTEGER) AS exact_rank
 FROM media_title_aliases mta
 INNER JOIN media_titles mt ON mt.id = mta.title_id
-WHERE mta.normalized_alias LIKE ?2 ESCAPE '\'
+WHERE mta.normalized_alias >= ?1
+  AND mta.normalized_alias < ?2
 GROUP BY mt.id
 ORDER BY exact_rank ASC, LENGTH(MIN(mta.normalized_alias)) ASC, mt.title ASC
 LIMIT ?3
 `
 
 type SearchMediaTitlesPrefixParams struct {
-	ExactQuery    string `json:"exact_query"`
-	PrefixPattern string `json:"prefix_pattern"`
-	LimitCount    int64  `json:"limit_count"`
+	PrefixStart string `json:"prefix_start"`
+	PrefixEnd   string `json:"prefix_end"`
+	LimitCount  int64  `json:"limit_count"`
 }
 
 type SearchMediaTitlesPrefixRow struct {
@@ -152,7 +153,7 @@ type SearchMediaTitlesPrefixRow struct {
 }
 
 func (q *Queries) SearchMediaTitlesPrefix(ctx context.Context, arg SearchMediaTitlesPrefixParams) ([]SearchMediaTitlesPrefixRow, error) {
-	rows, err := q.db.QueryContext(ctx, searchMediaTitlesPrefix, arg.ExactQuery, arg.PrefixPattern, arg.LimitCount)
+	rows, err := q.db.QueryContext(ctx, searchMediaTitlesPrefix, arg.PrefixStart, arg.PrefixEnd, arg.LimitCount)
 	if err != nil {
 		return nil, err
 	}

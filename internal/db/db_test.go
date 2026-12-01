@@ -599,3 +599,202 @@ func TestPhase1MigrationsAll13TablesAndForeignKeyCheck(t *testing.T) {
 		t.Error("expected non-https provider home_url to fail CHECK constraint")
 	}
 }
+
+func TestExistingParentDirModePreservedAndRelativeDBPath(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("existing custom parent dir keeps its permissions", func(t *testing.T) {
+		sharedDir := filepath.Join(t.TempDir(), "shared")
+		if err := os.Mkdir(sharedDir, 0o755); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+		if err := os.Chmod(sharedDir, 0o755); err != nil {
+			t.Fatalf("Chmod: %v", err)
+		}
+
+		dbPath := filepath.Join(sharedDir, "custom.sqlite")
+		d, err := Open(ctx, Options{
+			DatabasePath: dbPath,
+			AutoMigrate:  true,
+		})
+		if err != nil {
+			t.Fatalf("Open() error: %v", err)
+		}
+		defer func() { _ = d.Close() }()
+
+		dirInfo, err := os.Stat(sharedDir)
+		if err != nil {
+			t.Fatalf("Stat(%s): %v", sharedDir, err)
+		}
+		if perm := dirInfo.Mode().Perm(); perm != 0o755 {
+			t.Errorf("existing parent dir perm = %04o, want 0755 (unchanged)", perm)
+		}
+
+		fileInfo, err := os.Stat(dbPath)
+		if err != nil {
+			t.Fatalf("Stat(%s): %v", dbPath, err)
+		}
+		if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+			t.Errorf("db file perm = %04o, want 0600", perm)
+		}
+	})
+
+	t.Run("plain relative DB filename preserves cwd permissions", func(t *testing.T) {
+		workDir := filepath.Join(t.TempDir(), "cwd")
+		if err := os.Mkdir(workDir, 0o755); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+		if err := os.Chmod(workDir, 0o755); err != nil {
+			t.Fatalf("Chmod: %v", err)
+		}
+		t.Chdir(workDir)
+
+		d, err := Open(ctx, Options{
+			DatabasePath: "local.sqlite",
+			AutoMigrate:  true,
+		})
+		if err != nil {
+			t.Fatalf("Open(local.sqlite) error: %v", err)
+		}
+		defer func() { _ = d.Close() }()
+
+		cwdInfo, err := os.Stat(workDir)
+		if err != nil {
+			t.Fatalf("Stat(%s): %v", workDir, err)
+		}
+		if perm := cwdInfo.Mode().Perm(); perm != 0o755 {
+			t.Errorf("cwd perm = %04o, want 0755 (unchanged)", perm)
+		}
+
+		fileInfo, err := os.Stat(filepath.Join(workDir, "local.sqlite"))
+		if err != nil {
+			t.Fatalf("Stat(local.sqlite): %v", err)
+		}
+		if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+			t.Errorf("relative db file perm = %04o, want 0600", perm)
+		}
+	})
+
+	t.Run("unsuitable parent path returns clear error", func(t *testing.T) {
+		filePath := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(filePath, []byte("x"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		_, err := Open(ctx, Options{
+			DatabasePath: filepath.Join(filePath, "media.sqlite"),
+		})
+		if err == nil {
+			t.Fatal("expected error when database parent path is a regular file")
+		}
+		if !strings.Contains(err.Error(), "not a directory") {
+			t.Errorf("error = %q, want substring %q", err.Error(), "not a directory")
+		}
+	})
+}
+
+func TestReadPoolEnforcesReadOnlyAcrossConnections(t *testing.T) {
+	d, _ := openTestDB(t)
+	ctx := context.Background()
+
+	// Seed a row through dbWrite so dbRead has data to read.
+	if err := d.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		return q.UpsertSetting(ctx, sqlc.UpsertSettingParams{
+			Key:       "readonly_check",
+			ValueJson: `"ok"`,
+			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+	}); err != nil {
+		t.Fatalf("seed setting via dbWrite: %v", err)
+	}
+
+	const numConns = 4
+	conns := make([]*sql.Conn, 0, numConns)
+	for i := range numConns {
+		c, err := d.Read().Conn(ctx)
+		if err != nil {
+			t.Fatalf("dbRead.Conn[%d]: %v", i, err)
+		}
+		conns = append(conns, c)
+
+		var queryOnly int
+		if err := c.QueryRowContext(ctx, "PRAGMA query_only").Scan(&queryOnly); err != nil {
+			t.Fatalf("dbRead[%d] PRAGMA query_only: %v", i, err)
+		}
+		if queryOnly != 1 {
+			t.Errorf("dbRead[%d] query_only = %d, want 1", i, queryOnly)
+		}
+
+		var val string
+		if err := c.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = 'readonly_check'`).Scan(&val); err != nil {
+			t.Fatalf("dbRead[%d] SELECT failed: %v", i, err)
+		}
+		if val != `"ok"` {
+			t.Errorf("dbRead[%d] SELECT = %q, want %q", i, val, `"ok"`)
+		}
+
+		if _, err := c.ExecContext(
+			ctx,
+			`INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)`,
+			fmt.Sprintf("illegal_write_%d", i),
+			`"nope"`,
+			time.Now().UTC().Format(time.RFC3339),
+		); err == nil {
+			t.Errorf("dbRead[%d] INSERT unexpectedly succeeded; expected read-only error", i)
+		}
+
+		if _, err := c.ExecContext(ctx, `CREATE TABLE illegal_ddl (id TEXT PRIMARY KEY)`); err == nil {
+			t.Errorf("dbRead[%d] CREATE TABLE unexpectedly succeeded; expected read-only error", i)
+		}
+	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func TestConcurrentMigrateIsSafe(t *testing.T) {
+	ctx := context.Background()
+	dataDir := filepath.Join(t.TempDir(), "data")
+	dbPath := filepath.Join(dataDir, "db", "media.sqlite")
+
+	d, err := Open(ctx, Options{
+		DataDir:      dataDir,
+		DatabasePath: dbPath,
+		AutoMigrate:  false,
+	})
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := d.Migrate(ctx); err != nil {
+				errCh <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Errorf("concurrent Migrate() failed: %v", err)
+	}
+
+	applied, err := d.AppliedMigrations(ctx)
+	if err != nil {
+		t.Fatalf("AppliedMigrations(): %v", err)
+	}
+	embedded, err := EmbeddedMigrations()
+	if err != nil {
+		t.Fatalf("EmbeddedMigrations(): %v", err)
+	}
+	if len(applied) != len(embedded) {
+		t.Errorf("applied migrations = %d, want %d", len(applied), len(embedded))
+	}
+}

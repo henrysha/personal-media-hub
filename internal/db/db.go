@@ -16,7 +16,10 @@ import (
 	"modernc.org/sqlite"
 )
 
-const driverName = "mediahub_sqlite"
+const (
+	writeDriverName = "mediahub_sqlite_rw"
+	readDriverName  = "mediahub_sqlite_ro"
+)
 
 // DataSubdirs lists the mutable runtime directories initialized under DATA_DIR
 // with 0700 permissions (Design Doc Section 12.4).
@@ -30,29 +33,49 @@ var DataSubdirs = []string{
 
 var (
 	registerDriverOnce sync.Once
-	pragmaStatements   = []string{
+
+	writePragmaStatements = []string{
 		"PRAGMA busy_timeout = 5000",
 		"PRAGMA journal_mode = WAL",
 		"PRAGMA synchronous = NORMAL",
 		"PRAGMA foreign_keys = ON",
 		"PRAGMA temp_store = MEMORY",
 	}
+
+	// Read pool connections open with mode=ro and enforce query_only = ON
+	// so mutations/DDL can never bypass dbWrite. journal_mode = WAL is
+	// database-persistent and initialized by dbWrite before dbRead opens.
+	readPragmaStatements = []string{
+		"PRAGMA busy_timeout = 5000",
+		"PRAGMA synchronous = NORMAL",
+		"PRAGMA foreign_keys = ON",
+		"PRAGMA temp_store = MEMORY",
+		"PRAGMA query_only = ON",
+	}
 )
 
-func registerDriver() {
+func registerDrivers() {
 	registerDriverOnce.Do(func() {
-		drv := &sqlite.Driver{}
-		drv.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, _ string) error {
-			ctx := context.Background()
-			for _, stmt := range pragmaStatements {
-				if _, err := conn.ExecContext(ctx, stmt, nil); err != nil {
-					return fmt.Errorf("apply connection pragma %q: %w", stmt, err)
-				}
-			}
-			return nil
-		})
-		sql.Register(driverName, drv)
+		writeDrv := &sqlite.Driver{}
+		writeDrv.RegisterConnectionHook(makePragmaHook(writePragmaStatements))
+		sql.Register(writeDriverName, writeDrv)
+
+		readDrv := &sqlite.Driver{}
+		readDrv.RegisterConnectionHook(makePragmaHook(readPragmaStatements))
+		sql.Register(readDriverName, readDrv)
 	})
+}
+
+func makePragmaHook(stmts []string) sqlite.ConnectionHookFn {
+	return func(conn sqlite.ExecQuerierContext, _ string) error {
+		ctx := context.Background()
+		for _, stmt := range stmts {
+			if _, err := conn.ExecContext(ctx, stmt, nil); err != nil {
+				return fmt.Errorf("apply connection pragma %q: %w", stmt, err)
+			}
+		}
+		return nil
+	}
 }
 
 // Options configures opening the process-owned dual-pool SQLite database.
@@ -67,7 +90,7 @@ type Options struct {
 	AutoMigrate bool
 }
 
-// DB owns the single-writer and concurrent WAL reader SQLite connection pools.
+// DB owns the single-writer and concurrent read-only WAL reader SQLite connection pools.
 type DB struct {
 	path  string
 	write *sql.DB
@@ -103,6 +126,58 @@ func ensureDir0700(dir string) error {
 	return nil
 }
 
+// ensureParentDirExists ensures dir exists as a directory.
+// If dir does not exist, it creates any missing directories with 0700 permissions
+// without altering the permissions of already-existing ancestor directories.
+// If dir already exists, its permissions are left untouched; an error is returned
+// if it is not a directory.
+func ensureParentDirExists(dir string) error {
+	info, err := os.Stat(dir)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("database parent path %s is not a directory", dir)
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat database parent directory %s: %w", dir, err)
+	}
+
+	// Collect missing directories from leaf upward so we chmod 0700 only on
+	// directories we actually create (avoiding umask loosening while preserving
+	// unrelated pre-existing ancestor directories).
+	var missing []string
+	cur := filepath.Clean(dir)
+	for {
+		st, statErr := os.Stat(cur)
+		if statErr == nil {
+			if !st.IsDir() {
+				return fmt.Errorf("database parent ancestor %s is not a directory", cur)
+			}
+			break
+		}
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return fmt.Errorf("stat database parent directory %s: %w", cur, statErr)
+		}
+		missing = append(missing, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+
+	for i := len(missing) - 1; i >= 0; i-- {
+		if err := os.Mkdir(missing[i], 0o700); err != nil {
+			return fmt.Errorf("create directory %s: %w", missing[i], err)
+		}
+		if err := os.Chmod(missing[i], 0o700); err != nil {
+			return fmt.Errorf("chmod 0700 %s: %w", missing[i], err)
+		}
+	}
+	return nil
+}
+
 func ensureFile0600(path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -124,11 +199,11 @@ func chmodIfExists(path string, mode os.FileMode) error {
 	return nil
 }
 
-// Open initializes data directories and DB file permissions, opens the
-// single-writer (dbWrite) and concurrent WAL reader (dbRead) pools with
-// per-connection PRAGMA hooks, and optionally applies embedded migrations.
+// Open initializes app-owned data directories (when DataDir is set) and DB file
+// permissions, opens the single-writer (dbWrite) pool, optionally runs embedded
+// migrations, and opens the concurrent read-only WAL reader (dbRead) pool.
 func Open(ctx context.Context, opts Options) (*DB, error) {
-	registerDriver()
+	registerDrivers()
 
 	dbPath := strings.TrimSpace(opts.DatabasePath)
 	if dbPath == "" {
@@ -142,7 +217,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	}
 
 	dbDir := filepath.Dir(dbPath)
-	if err := ensureDir0700(dbDir); err != nil {
+	if err := ensureParentDirExists(dbDir); err != nil {
 		return nil, err
 	}
 	if err := ensureFile0600(dbPath); err != nil {
@@ -154,10 +229,8 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 		return nil, fmt.Errorf("resolve database path %s: %w", dbPath, err)
 	}
 
-	writeDSN := buildDSN(absPath, true)
-	readDSN := buildDSN(absPath, false)
-
-	writeDB, err := sql.Open(driverName, writeDSN)
+	writeDSN := buildWriteDSN(absPath)
+	writeDB, err := sql.Open(writeDriverName, writeDSN)
 	if err != nil {
 		return nil, fmt.Errorf("open write pool: %w", err)
 	}
@@ -170,9 +243,24 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 		return nil, fmt.Errorf("ping write pool: %w", err)
 	}
 
-	readDB, err := sql.Open(driverName, readDSN)
+	d := &DB{
+		path:  absPath,
+		write: writeDB,
+	}
+
+	if opts.AutoMigrate {
+		if err := d.Migrate(ctx); err != nil {
+			_ = d.Close()
+			return nil, fmt.Errorf("apply migrations: %w", err)
+		}
+	}
+
+	// Open dbRead after dbWrite has initialized WAL mode (and any migrations)
+	// so mode=ro connections always see an initialized WAL database.
+	readDSN := buildReadDSN(absPath)
+	readDB, err := sql.Open(readDriverName, readDSN)
 	if err != nil {
-		_ = writeDB.Close()
+		_ = d.Close()
 		return nil, fmt.Errorf("open read pool: %w", err)
 	}
 	readMaxConns := ReadPoolSize()
@@ -182,32 +270,15 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 
 	if err := readDB.PingContext(ctx); err != nil {
 		_ = readDB.Close()
-		_ = writeDB.Close()
+		_ = d.Close()
 		return nil, fmt.Errorf("ping read pool: %w", err)
 	}
+	d.read = readDB
 
-	// Enforce 0600 permissions on SQLite WAL/SHM sidecar files if created.
+	// Enforce 0600 permissions on the DB file and any WAL/SHM sidecar files.
 	if err := enforceDBFilePermissions(absPath); err != nil {
-		_ = readDB.Close()
-		_ = writeDB.Close()
+		_ = d.Close()
 		return nil, err
-	}
-
-	d := &DB{
-		path:  absPath,
-		write: writeDB,
-		read:  readDB,
-	}
-
-	if opts.AutoMigrate {
-		if err := d.Migrate(ctx); err != nil {
-			_ = d.Close()
-			return nil, fmt.Errorf("apply migrations: %w", err)
-		}
-		if err := enforceDBFilePermissions(absPath); err != nil {
-			_ = d.Close()
-			return nil, err
-		}
 	}
 
 	return d, nil
@@ -221,15 +292,24 @@ func ReadPoolSize() int {
 	return 4
 }
 
-func buildDSN(absPath string, immediateTxLock bool) string {
+func buildWriteDSN(absPath string) string {
 	u := url.URL{
 		Scheme: "file",
 		Path:   filepath.ToSlash(absPath),
 	}
 	q := u.Query()
-	if immediateTxLock {
-		q.Set("_txlock", "immediate")
+	q.Set("_txlock", "immediate")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func buildReadDSN(absPath string) string {
+	u := url.URL{
+		Scheme: "file",
+		Path:   filepath.ToSlash(absPath),
 	}
+	q := u.Query()
+	q.Set("mode", "ro")
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -257,12 +337,12 @@ func (d *DB) Write() *sql.DB {
 	return d.write
 }
 
-// Read returns the concurrent WAL reader pool (MaxOpenConns=max(4, NumCPU)).
+// Read returns the concurrent read-only WAL reader pool (MaxOpenConns=max(4, NumCPU), mode=ro, query_only=ON).
 func (d *DB) Read() *sql.DB {
 	return d.read
 }
 
-// ReadQueries returns a sqlc Queries handle bound to the concurrent WAL reader pool.
+// ReadQueries returns a sqlc Queries handle bound to the concurrent read-only WAL reader pool.
 func (d *DB) ReadQueries() *sqlc.Queries {
 	return sqlc.New(d.read)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"sort"
@@ -51,8 +52,9 @@ func EmbeddedMigrations() ([]Migration, error) {
 }
 
 // Migrate applies all unapplied embedded SQL migrations sequentially on dbWrite.
-// Each migration runs atomically inside a BEGIN IMMEDIATE transaction.
-// Calling Migrate repeatedly on an up-to-date database is a safe no-op.
+// Each migration checks whether its version is already recorded, executes its DDL,
+// and records its version atomically inside the same BEGIN IMMEDIATE transaction.
+// Calling Migrate repeatedly or concurrently on an up-to-date database is a safe no-op.
 func (d *DB) Migrate(ctx context.Context) error {
 	migrations, err := EmbeddedMigrations()
 	if err != nil {
@@ -72,20 +74,22 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		return fmt.Errorf("ensure schema_migrations table: %w", err)
 	}
 
-	applied, err := d.AppliedMigrations(ctx)
-	if err != nil {
-		return err
-	}
-	appliedSet := make(map[string]struct{}, len(applied))
-	for _, v := range applied {
-		appliedSet[v] = struct{}{}
-	}
-
 	for _, m := range migrations {
-		if _, ok := appliedSet[m.Version]; ok {
-			continue
-		}
 		err := d.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var existing int
+			err := tx.QueryRowContext(
+				ctx,
+				`SELECT 1 FROM schema_migrations WHERE version = ?`,
+				m.Version,
+			).Scan(&existing)
+			if err == nil {
+				// Already applied by an earlier run or concurrent startup.
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("check migration %s: %w", m.Version, err)
+			}
+
 			if _, err := tx.ExecContext(ctx, m.SQL); err != nil {
 				return fmt.Errorf("exec migration %s: %w", m.Version, err)
 			}

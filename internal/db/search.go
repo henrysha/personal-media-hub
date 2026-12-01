@@ -30,8 +30,9 @@ func NormalizeAlias(raw string) string {
 // SearchMediaTitles searches local media_titles via media_title_aliases:
 //   - Queries with >= 3 Unicode runes use the external-content FTS5 trigram index
 //     (media_search_fts) for case-insensitive Latin and Hangul substring/phrase matching.
-//   - Queries with < 3 Unicode runes fall back to an indexed prefix/exact lookup over
-//     media_title_aliases(normalized_alias) so short titles like "킹덤" or "Up" match.
+//   - Queries with < 3 Unicode runes fall back to an index-backed UTF-8 range prefix/exact
+//     lookup over media_title_aliases(normalized_alias) so short titles like "킹덤" or "Up"
+//     match without scanning the table.
 func (d *DB) SearchMediaTitles(ctx context.Context, query string, limit int) ([]SearchResult, error) {
 	normalized := NormalizeAlias(query)
 	if normalized == "" {
@@ -89,10 +90,11 @@ func (d *DB) SearchMediaTitles(ctx context.Context, query string, limit int) ([]
 		return results, nil
 	}
 
+	prefixEnd := prefixUpperBound(normalized)
 	rows, err := q.SearchMediaTitlesPrefix(ctx, sqlc.SearchMediaTitlesPrefixParams{
-		ExactQuery:    normalized,
-		PrefixPattern: escapeLikePrefix(normalized) + "%",
-		LimitCount:    int64(limit),
+		PrefixStart: normalized,
+		PrefixEnd:   prefixEnd,
+		LimitCount:  int64(limit),
 	})
 	if err != nil {
 		return nil, err
@@ -126,7 +128,18 @@ func quoteFTS5Query(q string) string {
 	return `"` + strings.ReplaceAll(q, `"`, `""`) + `"`
 }
 
-func escapeLikePrefix(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
+// prefixUpperBound returns the smallest string strictly greater than every
+// string sharing prefix under SQLite's BINARY (UTF-8 byte-order) collation.
+func prefixUpperBound(prefix string) string {
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xFF {
+			out := make([]byte, i+1)
+			copy(out, b[:i+1])
+			out[i]++
+			return string(out)
+		}
+	}
+	// Valid UTF-8 never contains 0xFF; append 0xFF as a safe fallback upper bound.
+	return prefix + "\xff"
 }

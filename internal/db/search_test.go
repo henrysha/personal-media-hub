@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,5 +282,51 @@ func TestFTS5TriggerSynchronizationOnInsertUpdateDelete(t *testing.T) {
 	}
 	if len(hitsAfterDelete) != 0 {
 		t.Errorf("deleted alias still matched after DELETE trigger: %+v", hitsAfterDelete)
+	}
+}
+
+func TestShortRunePrefixSearchUsesNormalizedAliasIndex(t *testing.T) {
+	d, _ := openTestDB(t)
+	seedSearchCatalog(t, d)
+	ctx := context.Background()
+
+	const explainQuery = `
+EXPLAIN QUERY PLAN
+SELECT
+    mt.id,
+    CAST(MIN(mta.alias) AS TEXT) AS matched_alias,
+    CAST(MIN(CASE WHEN mta.normalized_alias = ?1 THEN 0 ELSE 1 END) AS INTEGER) AS exact_rank
+FROM media_title_aliases mta
+INNER JOIN media_titles mt ON mt.id = mta.title_id
+WHERE mta.normalized_alias >= ?1
+  AND mta.normalized_alias < ?2
+GROUP BY mt.id
+ORDER BY exact_rank ASC, LENGTH(MIN(mta.normalized_alias)) ASC, mt.title ASC
+LIMIT ?3`
+
+	for _, q := range []string{"up", "킹덤"} {
+		rows, err := d.Read().QueryContext(ctx, explainQuery, q, prefixUpperBound(q), 10)
+		if err != nil {
+			t.Fatalf("EXPLAIN QUERY PLAN(%q): %v", q, err)
+		}
+		var details []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				_ = rows.Close()
+				t.Fatalf("scan EXPLAIN QUERY PLAN: %v", err)
+			}
+			details = append(details, detail)
+		}
+		_ = rows.Close()
+
+		plan := strings.Join(details, " | ")
+		if !strings.Contains(plan, "idx_media_title_aliases_normalized_alias") {
+			t.Errorf("short-rune query %q plan did not use idx_media_title_aliases_normalized_alias: %s", q, plan)
+		}
+		if strings.Contains(plan, "SCAN mta") {
+			t.Errorf("short-rune query %q plan performed full table scan on mta: %s", q, plan)
+		}
 	}
 }

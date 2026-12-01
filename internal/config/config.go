@@ -80,26 +80,20 @@ func Load(getenv func(string) string, args []string) (Config, error) {
 	}
 
 	rawDataDir := strings.TrimSpace(getenv("DATA_DIR"))
-	dataDir := DefaultDataDir
-	defaultDBPath := DefaultDatabasePath
-	defaultPosterDir := DefaultPosterCacheDir
-	defaultBackupDir := DefaultBackupDir
-	if rawDataDir != "" {
-		dataDir = rawDataDir
-		defaultDBPath = filepath.Join(dataDir, "db", "media.sqlite")
-		defaultPosterDir = filepath.Join(dataDir, "posters")
-		defaultBackupDir = filepath.Join(dataDir, "backups")
-	}
+	dataDirExplicit := rawDataDir != ""
+	dbPathExplicit := strings.TrimSpace(getenv("DATABASE_PATH")) != ""
+	posterDirExplicit := strings.TrimSpace(getenv("POSTER_CACHE_DIR")) != ""
+	backupDirExplicit := strings.TrimSpace(getenv("BACKUP_DIR")) != ""
 
 	cfg := Config{
 		AppHost:               envOrDefault(getenv, "APP_HOST", DefaultAppHost),
 		AppPort:               DefaultAppPort,
 		AppOrigin:             strings.TrimSpace(getenv("APP_ORIGIN")),
 		TrustedProxies:        parseCSV(getenv("TRUSTED_PROXIES")),
-		DataDir:               dataDir,
-		DatabasePath:          envOrDefault(getenv, "DATABASE_PATH", defaultDBPath),
-		PosterCacheDir:        envOrDefault(getenv, "POSTER_CACHE_DIR", defaultPosterDir),
-		BackupDir:             envOrDefault(getenv, "BACKUP_DIR", defaultBackupDir),
+		DataDir:               envOrDefault(getenv, "DATA_DIR", DefaultDataDir),
+		DatabasePath:          envOrDefault(getenv, "DATABASE_PATH", DefaultDatabasePath),
+		PosterCacheDir:        envOrDefault(getenv, "POSTER_CACHE_DIR", DefaultPosterCacheDir),
+		BackupDir:             envOrDefault(getenv, "BACKUP_DIR", DefaultBackupDir),
 		LogLevel:              strings.ToLower(envOrDefault(getenv, "LOG_LEVEL", DefaultLogLevel)),
 		AuthSecret:            getenv("AUTH_SECRET"),
 		HouseholdPasswordHash: getenv("HOUSEHOLD_PASSWORD_HASH"),
@@ -143,10 +137,26 @@ func Load(getenv func(string) string, args []string) (Config, error) {
 			trustedProxiesSet = true
 			return nil
 		})
-		fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Root directory for mutable runtime state (default ./data)")
-		fs.StringVar(&cfg.DatabasePath, "database-path", cfg.DatabasePath, "SQLite database path")
-		fs.StringVar(&cfg.PosterCacheDir, "poster-cache-dir", cfg.PosterCacheDir, "Local poster cache directory")
-		fs.StringVar(&cfg.BackupDir, "backup-dir", cfg.BackupDir, "Backup directory")
+		fs.Func("data-dir", "Root directory for mutable runtime state (default ./data)", func(v string) error {
+			cfg.DataDir = strings.TrimSpace(v)
+			dataDirExplicit = true
+			return nil
+		})
+		fs.Func("database-path", "SQLite database path", func(v string) error {
+			cfg.DatabasePath = strings.TrimSpace(v)
+			dbPathExplicit = true
+			return nil
+		})
+		fs.Func("poster-cache-dir", "Local poster cache directory", func(v string) error {
+			cfg.PosterCacheDir = strings.TrimSpace(v)
+			posterDirExplicit = true
+			return nil
+		})
+		fs.Func("backup-dir", "Backup directory", func(v string) error {
+			cfg.BackupDir = strings.TrimSpace(v)
+			backupDirExplicit = true
+			return nil
+		})
 		fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "Log level (debug, info, warn, error)")
 
 		if err := fs.Parse(args); err != nil {
@@ -157,6 +167,20 @@ func Load(getenv func(string) string, args []string) (Config, error) {
 		}
 		cfg.LogLevel = strings.ToLower(strings.TrimSpace(cfg.LogLevel))
 		cfg.AppOrigin = strings.TrimSpace(cfg.AppOrigin)
+	}
+
+	// Derive implicit default storage paths from final DataDir after both env
+	// and CLI flag precedence have been resolved.
+	if dataDirExplicit && cfg.DataDir != "" {
+		if !dbPathExplicit {
+			cfg.DatabasePath = filepath.Join(cfg.DataDir, "db", "media.sqlite")
+		}
+		if !posterDirExplicit {
+			cfg.PosterCacheDir = filepath.Join(cfg.DataDir, "posters")
+		}
+		if !backupDirExplicit {
+			cfg.BackupDir = filepath.Join(cfg.DataDir, "backups")
+		}
 	}
 
 	if err := cfg.Validate(); err != nil {

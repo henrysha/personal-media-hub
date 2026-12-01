@@ -40,10 +40,11 @@ SELECT
     mt.fetched_at,
     mt.episodes_fetched_at,
     CAST(MIN(mta.alias) AS TEXT) AS matched_alias,
-    CAST(MIN(CASE WHEN mta.normalized_alias = sqlc.arg(exact_query) THEN 0 ELSE 1 END) AS INTEGER) AS exact_rank
+    CAST(MIN(CASE WHEN mta.normalized_alias = sqlc.arg(prefix_start) THEN 0 ELSE 1 END) AS INTEGER) AS exact_rank
 FROM media_title_aliases mta
 INNER JOIN media_titles mt ON mt.id = mta.title_id
-WHERE mta.normalized_alias LIKE sqlc.arg(prefix_pattern) ESCAPE '\'
+WHERE mta.normalized_alias >= sqlc.arg(prefix_start)
+  AND mta.normalized_alias < sqlc.arg(prefix_end)
 GROUP BY mt.id
 ORDER BY exact_rank ASC, LENGTH(MIN(mta.normalized_alias)) ASC, mt.title ASC
 LIMIT sqlc.arg(limit_count);
