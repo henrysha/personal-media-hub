@@ -1,0 +1,500 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import {
+  ApiError,
+  getTitleDetails,
+  type AvailabilityOffer,
+  type SeasonGroup,
+} from '../api/client';
+
+function isSafeHTTPSLink(url?: string): url is string {
+  if (!url) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function formatOfferType(offerType: string): string {
+  switch (offerType) {
+    case 'flatrate':
+      return 'Included';
+    case 'ads':
+      return 'With Ads';
+    case 'free':
+      return 'Free';
+    case 'rent':
+      return 'Rent';
+    case 'buy':
+      return 'Buy';
+    default:
+      return offerType;
+  }
+}
+
+function formatSeriesStatus(status?: string): string | null {
+  if (!status) {
+    return null;
+  }
+  switch (status) {
+    case 'returning':
+      return 'Returning Series';
+    case 'in_production':
+      return 'In Production';
+    case 'ended':
+      return 'Ended';
+    case 'canceled':
+      return 'Canceled';
+    default:
+      return status;
+  }
+}
+
+function HydrationBadge({
+  status,
+  episodesFetchedAt,
+  episodesStale,
+}: {
+  status: string;
+  episodesFetchedAt?: string;
+  episodesStale?: boolean;
+}) {
+  if (status === 'not_applicable') {
+    return null;
+  }
+  if (status === 'complete' && !episodesStale) {
+    return (
+      <span
+        data-testid="hydration-status"
+        className="inline-flex items-center rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300"
+      >
+        Episodes hydrated
+        {episodesFetchedAt ? ` (${episodesFetchedAt.slice(0, 10)})` : ''}
+      </span>
+    );
+  }
+  if (status === 'hydrating') {
+    return (
+      <span
+        data-testid="hydration-status"
+        className="inline-flex items-center rounded-full border border-sky-500/40 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-300"
+      >
+        Hydrating seasons &amp; episodes...
+      </span>
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <span
+        data-testid="hydration-status"
+        className="inline-flex items-center rounded-full border border-rose-500/40 bg-rose-500/10 px-3 py-1 text-xs font-medium text-rose-200"
+      >
+        Episode refresh failed
+        {episodesFetchedAt ? ' (showing cached episodes)' : ''}
+      </span>
+    );
+  }
+  if (status === 'stale' || episodesStale) {
+    return (
+      <span
+        data-testid="hydration-status"
+        className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-300"
+      >
+        Episodes may be outdated
+        {episodesFetchedAt ? ` (cached ${episodesFetchedAt.slice(0, 10)})` : ''}
+      </span>
+    );
+  }
+  return (
+    <span
+      data-testid="hydration-status"
+      className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-300"
+    >
+      Episode hydration pending
+    </span>
+  );
+}
+
+function SeasonAccordion({ seasons }: { seasons: SeasonGroup[] }) {
+  const [openSeasons, setOpenSeasons] = useState<Record<number, boolean>>(() =>
+    seasons.length > 0 ? { [seasons[0].season_number]: true } : {},
+  );
+
+  function toggleSeason(seasonNum: number) {
+    setOpenSeasons((prev) => ({ ...prev, [seasonNum]: !prev[seasonNum] }));
+  }
+
+  return (
+    <div className="space-y-3">
+      {seasons.map((season) => {
+        const isOpen = Boolean(openSeasons[season.season_number]);
+        const episodes = season.episodes ?? [];
+        return (
+          <div
+            key={season.season_number}
+            className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950/60"
+          >
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              onClick={() => toggleSeason(season.season_number)}
+              className="flex w-full items-center justify-between px-4 py-3 text-left transition hover:bg-slate-900"
+            >
+              <span className="text-sm font-semibold text-white">
+                Season {season.season_number}
+              </span>
+              <span className="text-xs text-slate-400">
+                {season.episode_count} episode{season.episode_count === 1 ? '' : 's'}{' '}
+                {isOpen ? '▲' : '▼'}
+              </span>
+            </button>
+            {isOpen && (
+              <ul className="divide-y divide-slate-800/80 border-t border-slate-800">
+                {episodes.map((ep) => (
+                  <li
+                    key={ep.id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <span className="mr-2 font-mono text-xs text-slate-400">
+                        E{String(ep.episode_number).padStart(2, '0')}
+                      </span>
+                      <span className="text-slate-100">{ep.name || 'Untitled'}</span>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs text-slate-400">
+                      {ep.air_date && <span>{ep.air_date}</span>}
+                      {ep.runtime_minutes != null && ep.runtime_minutes > 0 && (
+                        <span>{ep.runtime_minutes}m</span>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function AvailabilitySection({
+  offers,
+  region,
+  refreshedAt,
+}: {
+  offers: AvailabilityOffer[];
+  region: string;
+  refreshedAt?: string;
+}) {
+  const included = offers.filter(
+    (o) => o.offer_type === 'flatrate' || o.offer_type === 'ads' || o.offer_type === 'free',
+  );
+  const transactional = offers.filter(
+    (o) => o.offer_type === 'rent' || o.offer_type === 'buy',
+  );
+
+  function renderOfferBadge(offer: AvailabilityOffer) {
+    const label = `${offer.provider_name} (${formatOfferType(offer.offer_type)})`;
+    const badgeClass = offer.is_stale
+      ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+      : 'border-sky-500/40 bg-sky-500/10 text-sky-200';
+
+    if (isSafeHTTPSLink(offer.source_link)) {
+      return (
+        <a
+          key={`${offer.provider_id}-${offer.offer_type}-${offer.tmdb_provider_id}`}
+          href={offer.source_link}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition hover:brightness-110 ${badgeClass}`}
+        >
+          <span>{label}</span>
+          {offer.is_stale && <span className="text-[10px] opacity-80">(stale)</span>}
+        </a>
+      );
+    }
+
+    return (
+      <span
+        key={`${offer.provider_id}-${offer.offer_type}-${offer.tmdb_provider_id}`}
+        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${badgeClass}`}
+      >
+        <span>{label}</span>
+        {offer.is_stale && <span className="text-[10px] opacity-80">(stale)</span>}
+      </span>
+    );
+  }
+
+  return (
+    <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-base font-semibold text-white">
+          Where to Watch ({region})
+        </h3>
+        {refreshedAt && (
+          <span
+            data-testid="availability-refreshed-at"
+            className="text-xs text-slate-400"
+          >
+            Refreshed: {refreshedAt}
+          </span>
+        )}
+      </div>
+
+      {offers.length === 0 ? (
+        <p className="mt-3 text-sm text-slate-400">
+          No regional streaming or purchase offers cached for {region}.
+        </p>
+      ) : (
+        <div className="mt-4 space-y-4">
+          {included.length > 0 && (
+            <div>
+              <h4 className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Streaming &amp; Subscriptions
+              </h4>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {included.map(renderOfferBadge)}
+              </div>
+            </div>
+          )}
+
+          {transactional.length > 0 && (
+            <div>
+              <h4 className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Rent &amp; Buy
+              </h4>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {transactional.map(renderOfferBadge)}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function TitleDetailPage({ titleId }: { titleId: string }) {
+  const detailQuery = useQuery({
+    queryKey: ['title-detail', titleId],
+    queryFn: ({ signal }) => getTitleDetails(titleId, undefined, signal),
+    retry: false,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!data) {
+        return false;
+      }
+      // Poll only while actively hydrating (or pending while online); stop immediately
+      // once complete, stale, failed, or offline.
+      if (
+        data.hydration_status === 'hydrating' ||
+        (data.hydration_status === 'pending' && !data.offline)
+      ) {
+        return 2000;
+      }
+      return false;
+    },
+  });
+
+  if (detailQuery.isPending) {
+    return (
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-sm text-slate-300">
+        Loading title details...
+      </div>
+    );
+  }
+
+  if (detailQuery.isError) {
+    return (
+      <div className="space-y-4">
+        <Link
+          to="/discover"
+          className="inline-flex text-sm font-medium text-sky-400 hover:text-sky-300"
+        >
+          ← Back to Discover
+        </Link>
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
+        >
+          {detailQuery.error instanceof ApiError
+            ? detailQuery.error.detail
+            : 'Failed to load title details.'}
+        </div>
+      </div>
+    );
+  }
+
+  const title = detailQuery.data;
+  const aliases = title.aliases ?? [];
+  const genres = title.genres ?? [];
+  const seasons = title.seasons ?? [];
+  const availability = title.availability ?? [];
+  const statusLabel = formatSeriesStatus(title.series_status);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Link
+          to="/discover"
+          className="inline-flex text-sm font-medium text-sky-400 hover:text-sky-300"
+        >
+          ← Back to Discover
+        </Link>
+        <HydrationBadge
+          status={title.hydration_status}
+          episodesFetchedAt={title.episodes_fetched_at}
+          episodesStale={title.episodes_stale}
+        />
+      </div>
+
+      {(title.offline || title.stale || title.warning) && (
+        <div
+          role="status"
+          data-testid="detail-stale-banner"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"
+        >
+          <span className="font-semibold">
+            {title.offline ? 'Offline / cached data: ' : 'Stale data notice: '}
+          </span>
+          {title.warning ?? 'Some cached metadata or availability may be stale.'}
+        </div>
+      )}
+
+      <section className="flex flex-col gap-6 rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-sm sm:flex-row">
+        {title.poster_url ? (
+          <img
+            src={title.poster_url}
+            alt={`${title.title} poster`}
+            className="h-72 w-48 shrink-0 rounded-xl border border-slate-800 bg-slate-950 object-cover"
+          />
+        ) : (
+          <div className="flex h-72 w-48 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-950 text-xs text-slate-500">
+            No cached poster
+          </div>
+        )}
+
+        <div className="min-w-0 flex-1 space-y-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 font-medium uppercase text-sky-300">
+              {title.type === 'tv' ? 'TV Series' : 'Movie'}
+            </span>
+            {title.release_year && (
+              <span className="text-slate-300">{title.release_year}</span>
+            )}
+            {title.runtime_minutes != null && title.runtime_minutes > 0 && (
+              <span className="text-slate-400">{title.runtime_minutes} min</span>
+            )}
+            {statusLabel && (
+              <span className="rounded-full border border-slate-700 px-2.5 py-0.5 text-slate-300">
+                {statusLabel}
+              </span>
+            )}
+            {title.vote_average != null && title.vote_average > 0 && (
+              <span className="text-amber-300">
+                ★ {title.vote_average.toFixed(1)}
+              </span>
+            )}
+          </div>
+
+          <div>
+            <h2 className="text-2xl font-bold text-white">{title.title}</h2>
+            {title.original_title && title.original_title !== title.title && (
+              <p className="mt-0.5 text-sm text-slate-400">{title.original_title}</p>
+            )}
+          </div>
+
+          {title.tagline && (
+            <p className="text-sm italic text-slate-400">&ldquo;{title.tagline}&rdquo;</p>
+          )}
+
+          {genres.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {genres.map((g) => (
+                <span
+                  key={g}
+                  className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-xs text-slate-200"
+                >
+                  {g}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <p className="text-sm leading-6 text-slate-200">
+            {title.overview || 'No synopsis available.'}
+          </p>
+
+          {aliases.length > 0 && (
+            <div className="pt-2">
+              <h3 className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Localized &amp; Alternative Titles
+              </h3>
+              <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                {aliases.map((a, idx) => (
+                  <li
+                    key={`${a.alias}-${idx}`}
+                    className="rounded-md border border-slate-800 bg-slate-950/70 px-2 py-0.5 text-xs text-slate-300"
+                  >
+                    {a.alias}
+                    {a.language_tag ? (
+                      <span className="ml-1 text-slate-500">({a.language_tag})</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="pt-1 text-xs text-slate-500">
+            Metadata fetched: {title.metadata_refreshed_at ?? title.fetched_at}
+          </div>
+        </div>
+      </section>
+
+      <AvailabilitySection
+        offers={availability}
+        region={title.region}
+        refreshedAt={title.availability_refreshed_at}
+      />
+
+      {title.type === 'tv' && (
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-sm">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-white">
+              Seasons &amp; Episodes
+              {title.season_count != null && title.season_count > 0
+                ? ` (${title.season_count} season${title.season_count === 1 ? '' : 's'})`
+                : ''}
+            </h3>
+            <HydrationBadge
+              status={title.hydration_status}
+              episodesFetchedAt={title.episodes_fetched_at}
+            />
+          </div>
+
+          {seasons.length === 0 ? (
+            <p className="text-sm text-slate-400">
+              {title.hydration_status === 'hydrating'
+                ? 'Fetching season and episode details in the background...'
+                : 'No episodes cached yet.'}
+            </p>
+          ) : (
+            <SeasonAccordion seasons={seasons} />
+          )}
+        </section>
+      )}
+
+      <footer className="space-y-1 border-t border-slate-800/80 pt-3 text-xs text-slate-500">
+        <p>{title.attribution.tmdb_notice}</p>
+        <p>{title.attribution.justwatch_notice}</p>
+      </footer>
+    </div>
+  );
+}

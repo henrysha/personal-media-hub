@@ -66,12 +66,15 @@ func newTestServer(t *testing.T, modify func(*ServerOptions)) (*Server, string) 
 		AuthSecret:            testAuthSecret,
 		HouseholdPasswordHash: hash,
 		Argon2Params:          &testArgon2Params,
+		PosterCacheDir:        filepath.Join(dataDir, "posters"),
 	}
 	if modify != nil {
 		modify(&opts)
 	}
 
-	return NewServer(opts), password
+	srv := NewServer(opts)
+	t.Cleanup(srv.Close)
+	return srv, password
 }
 
 func newLocalRequest(method, target string, body string) *http.Request {
@@ -266,6 +269,10 @@ func TestOpenAPI31SpecEmission(t *testing.T) {
 		"/api/profiles",
 		"/api/profiles/{id}",
 		"/api/profiles/{id}/select",
+		"/api/search",
+		"/api/posters/status",
+		"/api/titles/{id}",
+		"/api/titles/tmdb/{mediaType}/{tmdbId}",
 	} {
 		if _, ok := doc.Paths[wantPath]; !ok {
 			t.Errorf("OpenAPI spec missing %s path", wantPath)

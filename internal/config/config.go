@@ -52,6 +52,7 @@ type Config struct {
 
 	// Catalog & regional defaults
 	TMDBReadToken   string
+	TMDBAPIKey      string
 	DefaultRegion   string
 	DefaultLanguage string
 	DefaultTimezone string
@@ -109,6 +110,7 @@ func Load(getenv func(string) string, args []string) (Config, error) {
 		AuthSecret:            getenv("AUTH_SECRET"),
 		HouseholdPasswordHash: getenv("HOUSEHOLD_PASSWORD_HASH"),
 		TMDBReadToken:         getenv("TMDB_READ_TOKEN"),
+		TMDBAPIKey:            getenv("TMDB_API_KEY"),
 		DefaultRegion:         envOrDefault(getenv, "DEFAULT_REGION", DefaultRegion),
 		DefaultLanguage:       envOrDefault(getenv, "DEFAULT_LANGUAGE", DefaultLanguage),
 		DefaultTimezone:       envOrDefault(getenv, "DEFAULT_TIMEZONE", DefaultTimezone),

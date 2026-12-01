@@ -17,8 +17,10 @@ import {
   logout,
   type SessionResponse,
 } from './api/client';
+import { DiscoverPage } from './components/DiscoverPage';
 import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { SignInScreen } from './components/SignInScreen';
+import { TitleDetailPage } from './components/TitleDetailPage';
 
 const navItems = [
   { to: '/', label: 'Home' },
@@ -279,12 +281,16 @@ const homeRoute = createRoute({
 const discoverRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/discover',
-  component: () => (
-    <SectionCard
-      title="Discover"
-      description="Bilingual English and Korean search plus entitled-subscription discovery via TMDB will appear here."
-    />
-  ),
+  component: DiscoverPage,
+});
+
+const titleDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/titles/$titleId',
+  component: function TitleDetailRouteComponent() {
+    const { titleId } = titleDetailRoute.useParams();
+    return <TitleDetailPage titleId={titleId} />;
+  },
 });
 
 const libraryRoute = createRoute({
@@ -323,6 +329,7 @@ const settingsRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   homeRoute,
   discoverRoute,
+  titleDetailRoute,
   libraryRoute,
   subscriptionsRoute,
   settingsRoute,

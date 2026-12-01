@@ -16,6 +16,7 @@ type Querier interface {
 	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	CreateWatchEvent(ctx context.Context, arg CreateWatchEventParams) (WatchEvent, error)
+	DeleteAvailabilityByTitleRegion(ctx context.Context, arg DeleteAvailabilityByTitleRegionParams) error
 	DeleteExpiredSessions(ctx context.Context, expiresAt string) error
 	DeleteLibraryEntry(ctx context.Context, arg DeleteLibraryEntryParams) error
 	DeleteMediaTitle(ctx context.Context, id string) error
@@ -49,6 +50,8 @@ type Querier interface {
 	SearchMediaTitlesPrefix(ctx context.Context, arg SearchMediaTitlesPrefixParams) ([]SearchMediaTitlesPrefixRow, error)
 	SupersedeWatchEvent(ctx context.Context, arg SupersedeWatchEventParams) error
 	UpdateMediaTitleAlias(ctx context.Context, arg UpdateMediaTitleAliasParams) (MediaTitleAlias, error)
+	UpdateMediaTitleEpisodesFetchedAt(ctx context.Context, arg UpdateMediaTitleEpisodesFetchedAtParams) (MediaTitle, error)
+	UpdateMediaTitlePosterPath(ctx context.Context, arg UpdateMediaTitlePosterPathParams) error
 	UpdateProfile(ctx context.Context, arg UpdateProfileParams) (Profile, error)
 	UpdateSessionActiveProfile(ctx context.Context, arg UpdateSessionActiveProfileParams) error
 	UpdateSessionActivity(ctx context.Context, arg UpdateSessionActivityParams) error

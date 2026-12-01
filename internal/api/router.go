@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -13,6 +14,7 @@ import (
 	"github.com/henrysha/personal-media-hub/internal/auth"
 	"github.com/henrysha/personal-media-hub/internal/config"
 	"github.com/henrysha/personal-media-hub/internal/db"
+	"github.com/henrysha/personal-media-hub/internal/tmdb"
 )
 
 const (
@@ -35,9 +37,22 @@ type ServerOptions struct {
 	LoginRateLimiter      *auth.LoginRateLimiter
 	PINRateLimiter        *auth.PINRateLimiter
 	Argon2Params          *auth.Argon2Params
+
+	// Catalog, TMDB, poster cache, and async season hydration options.
+	TMDBReadToken    string
+	TMDBAPIKey       string
+	TMDBClient       *tmdb.Client
+	PosterCacheDir   string
+	PosterCache      *tmdb.PosterCache
+	PosterPrefetcher *tmdb.PosterPrefetcher
+	SeasonHydrator   *tmdb.SeasonHydrator
+	CatalogService   *tmdb.CatalogService
+	DefaultRegion    string
+	DefaultLanguage  string
+	Now              func() time.Time
 }
 
-// Server holds the HTTP router, Huma OpenAPI 3.1 contract, and auth services.
+// Server holds the HTTP router, Huma OpenAPI 3.1 contract, auth, and catalog services.
 type Server struct {
 	router                chi.Router
 	api                   huma.API
@@ -48,6 +63,12 @@ type Server struct {
 	pinLimiter            *auth.PINRateLimiter
 	householdPasswordHash string
 	argon2Params          auth.Argon2Params
+	posterCache           *tmdb.PosterCache
+	posterPrefetcher      *tmdb.PosterPrefetcher
+	ownsPosterPrefetcher  bool
+	hydrator              *tmdb.SeasonHydrator
+	ownsHydrator          bool
+	catalog               *tmdb.CatalogService
 }
 
 // HealthOutput is the response envelope for GET /api/health.
@@ -97,6 +118,58 @@ func NewServer(opts ServerOptions) *Server {
 		sessions = auth.NewSessionManager(opts.DB, opts.AuthSecret, opts.SecureCookie)
 	}
 
+	tmdbClient := opts.TMDBClient
+	if tmdbClient == nil && (opts.TMDBReadToken != "" || opts.TMDBAPIKey != "") {
+		tmdbClient = tmdb.NewClient(tmdb.ClientOptions{
+			ReadToken: opts.TMDBReadToken,
+			APIKey:    opts.TMDBAPIKey,
+			Now:       opts.Now,
+		})
+	}
+
+	posterCache := opts.PosterCache
+	if posterCache == nil && opts.PosterCacheDir != "" {
+		posterCache = tmdb.NewPosterCache(opts.PosterCacheDir, tmdbClient, 0)
+	}
+
+	posterPrefetcher := opts.PosterPrefetcher
+	ownsPosterPrefetcher := false
+	if posterPrefetcher == nil && opts.DB != nil && posterCache != nil && tmdbClient != nil && tmdbClient.Configured() {
+		posterPrefetcher = tmdb.NewPosterPrefetcher(tmdb.PosterPrefetcherOptions{
+			DB:    opts.DB,
+			Cache: posterCache,
+		})
+		posterPrefetcher.Start(context.Background())
+		ownsPosterPrefetcher = true
+	}
+
+	hydrator := opts.SeasonHydrator
+	ownsHydrator := false
+	if hydrator == nil && opts.DB != nil && tmdbClient != nil && tmdbClient.Configured() {
+		hydrator = tmdb.NewSeasonHydrator(tmdb.SeasonHydratorOptions{
+			DB:              opts.DB,
+			Client:          tmdbClient,
+			DefaultLanguage: opts.DefaultLanguage,
+			Now:             opts.Now,
+		})
+		hydrator.Start(context.Background())
+		ownsHydrator = true
+	}
+
+	catalogSvc := opts.CatalogService
+	if catalogSvc == nil && opts.DB != nil {
+		catalogSvc = tmdb.NewCatalogService(tmdb.CatalogServiceOptions{
+			DB:               opts.DB,
+			Client:           tmdbClient,
+			PosterCache:      posterCache,
+			PosterPrefetcher: posterPrefetcher,
+			Hydrator:         hydrator,
+			DefaultRegion:    opts.DefaultRegion,
+			DefaultLanguage:  opts.DefaultLanguage,
+			Now:              opts.Now,
+		})
+	}
+
 	srv := &Server{
 		db:                    opts.DB,
 		sessions:              sessions,
@@ -105,6 +178,12 @@ func NewServer(opts ServerOptions) *Server {
 		pinLimiter:            pinLimiter,
 		householdPasswordHash: opts.HouseholdPasswordHash,
 		argon2Params:          argonParams,
+		posterCache:           posterCache,
+		posterPrefetcher:      posterPrefetcher,
+		ownsPosterPrefetcher:  ownsPosterPrefetcher,
+		hydrator:              hydrator,
+		ownsHydrator:          ownsHydrator,
+		catalog:               catalogSvc,
 	}
 
 	devOrigins := opts.ExtraDevOrigins
@@ -150,6 +229,19 @@ func (s *Server) Handler() http.Handler {
 	return s.router
 }
 
+// Close gracefully stops any server-owned background workers (such as TV season hydration and poster prefetching).
+func (s *Server) Close() {
+	if s == nil {
+		return
+	}
+	if s.ownsPosterPrefetcher && s.posterPrefetcher != nil {
+		s.posterPrefetcher.Stop()
+	}
+	if s.ownsHydrator && s.hydrator != nil {
+		s.hydrator.Stop()
+	}
+}
+
 // OpenAPIJSON marshals the Huma OpenAPI 3.1 specification as indented JSON.
 func (s *Server) OpenAPIJSON() ([]byte, error) {
 	return json.MarshalIndent(s.api.OpenAPI(), "", "  ")
@@ -176,4 +268,6 @@ func (s *Server) registerRoutes() {
 
 	s.registerAuthRoutes()
 	s.registerProfileRoutes()
+	s.registerCatalogRoutes()
+	s.registerPosterRoutes()
 }

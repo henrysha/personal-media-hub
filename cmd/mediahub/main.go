@@ -122,7 +122,13 @@ func runServe(
 		AuthSecret:            cfg.AuthSecret,
 		HouseholdPasswordHash: cfg.HouseholdPasswordHash,
 		SecureCookie:          cfg.UsesHTTPS(),
+		TMDBReadToken:         cfg.TMDBReadToken,
+		TMDBAPIKey:            cfg.TMDBAPIKey,
+		PosterCacheDir:        cfg.PosterCacheDir,
+		DefaultRegion:         cfg.DefaultRegion,
+		DefaultLanguage:       cfg.DefaultLanguage,
 	})
+	defer srv.Close()
 
 	ln, err := net.Listen("tcp", cfg.ListenAddr())
 	if err != nil {

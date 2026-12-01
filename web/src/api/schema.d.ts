@@ -84,6 +84,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/posters/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get local poster cache status by title ID
+         * @description Checks local SQLite poster cache and background prefetcher status for up to 50 displayed title IDs without making upstream TMDB calls.
+         */
+        get: operations["get-poster-statuses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/profiles": {
         parameters: {
             query?: never;
@@ -152,10 +172,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search movies and TV series
+         * @description Searches local FTS5 trigram / short-query prefix cache and merges with rate-limited TMDB /3/search/multi results when configured and online.
+         */
+        get: operations["search-catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/titles/tmdb/{mediaType}/{tmdbId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get or import title details by TMDB ID
+         * @description Resolves or imports a movie or TV series by TMDB ID, caches its w342 poster locally, refreshes metadata/availability per TTL, and triggers async TV season hydration.
+         */
+        get: operations["get-title-by-tmdb"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/titles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get title details
+         * @description Returns title metadata, localized aliases, seasons and episodes, hydration status, regional availability with https-only links, and TMDB/JustWatch attribution.
+         */
+        get: operations["get-title"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Attribution: {
+            justwatch_notice: string;
+            tmdb_notice: string;
+        };
+        AvailabilityOffer: {
+            expires_at: string;
+            is_stale: boolean;
+            observed_at: string;
+            offer_type: string;
+            provider_id: string;
+            provider_name: string;
+            region: string;
+            source_link?: string;
+            /** Format: int64 */
+            tmdb_provider_id: number;
+        };
         CreateProfileInputBody: {
             /**
              * @description Profile kind
@@ -172,6 +268,17 @@ export interface components {
             preferences?: {
                 [key: string]: unknown;
             };
+        };
+        EpisodeItem: {
+            air_date?: string;
+            /** Format: int64 */
+            episode_number: number;
+            id: string;
+            name: string;
+            /** Format: int64 */
+            runtime_minutes?: number;
+            /** Format: int64 */
+            season_number: number;
         };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
@@ -234,6 +341,14 @@ export interface components {
             /** @description Confirms the server-side session was deleted */
             logged_out: boolean;
         };
+        PosterStatusItem: {
+            poster_pending: boolean;
+            poster_url?: string;
+            title_id: string;
+        };
+        PosterStatusResponse: {
+            posters: components["schemas"]["PosterStatusItem"][] | null;
+        };
         ProfileDTO: {
             /** @description Creation timestamp (UTC RFC3339) */
             created_at: string;
@@ -259,6 +374,42 @@ export interface components {
             /** @description Last update timestamp (UTC RFC3339) */
             updated_at: string;
         };
+        SearchHit: {
+            id: string;
+            matched_alias?: string;
+            original_language: string;
+            original_title: string;
+            overview?: string;
+            poster_pending?: boolean;
+            poster_url?: string;
+            /** Format: int64 */
+            release_year?: number;
+            source: string;
+            title: string;
+            /** Format: int64 */
+            tmdb_id?: number;
+            type: string;
+            /** Format: double */
+            vote_average?: number;
+        };
+        SearchResponse: {
+            attribution: components["schemas"]["Attribution"];
+            language: string;
+            offline: boolean;
+            query: string;
+            region: string;
+            results: components["schemas"]["SearchHit"][] | null;
+            source: string;
+            stale: boolean;
+            warning?: string;
+        };
+        SeasonGroup: {
+            /** Format: int64 */
+            episode_count: number;
+            episodes: components["schemas"]["EpisodeItem"][] | null;
+            /** Format: int64 */
+            season_number: number;
+        };
         SelectProfileInputBody: {
             /** @description 4-6 digit PIN required when selecting a locked profile */
             pin?: string;
@@ -279,6 +430,47 @@ export interface components {
             expires_at: string;
             /** @description Profile IDs unlocked with a PIN in this session */
             unlocked_profile_ids: string[] | null;
+        };
+        TitleAlias: {
+            alias: string;
+            language_tag: string;
+            source: string;
+        };
+        TitleDetail: {
+            aliases: components["schemas"]["TitleAlias"][] | null;
+            attribution: components["schemas"]["Attribution"];
+            availability: components["schemas"]["AvailabilityOffer"][] | null;
+            availability_refreshed_at?: string;
+            episodes_fetched_at?: string;
+            episodes_stale: boolean;
+            fetched_at: string;
+            genres: string[] | null;
+            hydration_status: string;
+            id: string;
+            metadata_refreshed_at?: string;
+            offline: boolean;
+            original_language: string;
+            original_title: string;
+            overview: string;
+            poster_url?: string;
+            region: string;
+            /** Format: int64 */
+            release_year?: number;
+            /** Format: int64 */
+            runtime_minutes?: number;
+            /** Format: int64 */
+            season_count?: number;
+            seasons: components["schemas"]["SeasonGroup"][] | null;
+            series_status?: string;
+            stale: boolean;
+            tagline?: string;
+            title: string;
+            /** Format: int64 */
+            tmdb_id?: number;
+            type: string;
+            /** Format: double */
+            vote_average?: number;
+            warning?: string;
         };
         UpdateProfileInputBody: {
             /** @description Remove the existing PIN from this profile */
@@ -413,6 +605,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-poster-statuses": {
+        parameters: {
+            query?: {
+                /** @description Comma-separated local media_titles UUIDs (max 50) */
+                ids?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PosterStatusResponse"];
                 };
             };
             /** @description Error */
@@ -577,6 +801,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SelectProfileOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "search-catalog": {
+        parameters: {
+            query?: {
+                /** @description Search query in English, Korean, original, or localized script */
+                q?: string;
+                /** @description Optional ISO 3166-1 region override (defaults to DEFAULT_REGION) */
+                region?: string;
+                /** @description Optional BCP 47 language override (defaults to DEFAULT_LANGUAGE) */
+                language?: string;
+                /** @description Maximum number of results to return */
+                limit?: number;
+                /** @description When true, reads only local SQLite and poster cache without calling upstream TMDB */
+                local_only?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-title-by-tmdb": {
+        parameters: {
+            query?: {
+                /** @description Optional ISO 3166-1 region override for watch providers */
+                region?: string;
+                /** @description Optional BCP 47 language override for TMDB metadata */
+                language?: string;
+            };
+            header?: never;
+            path: {
+                /** @description TMDB media type (movie or tv) */
+                mediaType: "movie" | "tv";
+                /** @description TMDB numeric title ID */
+                tmdbId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleDetail"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-title": {
+        parameters: {
+            query?: {
+                /** @description Optional ISO 3166-1 region override for watch providers */
+                region?: string;
+                /** @description Optional BCP 47 language override for TMDB metadata */
+                language?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Local media_titles UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleDetail"];
                 };
             };
             /** @description Error */
