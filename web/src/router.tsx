@@ -23,6 +23,7 @@ import { HomePage } from './components/HomePage';
 import { LibraryPage } from './components/LibraryPage';
 import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { SignInScreen } from './components/SignInScreen';
+import { SubscriptionsPage } from './components/SubscriptionsPage';
 import { TitleDetailPage } from './components/TitleDetailPage';
 
 const navItems = [
@@ -307,12 +308,7 @@ const historyRoute = createRoute({
 const subscriptionsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/subscriptions',
-  component: () => (
-    <SectionCard
-      title="Subscriptions"
-      description="Single and bundled streaming plans, dated price periods, cost-per-hour insights, and rotation planning will appear here."
-    />
-  ),
+  component: SubscriptionsPage,
 });
 
 const settingsRoute = createRoute({

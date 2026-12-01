@@ -305,6 +305,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List canonical streaming providers
+         * @description Returns canonical streaming providers and their regional TMDB watch-provider mappings (standard, ads, addon_channel).
+         */
+        get: operations["list-providers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/search": {
         parameters: {
             query?: never;
@@ -323,6 +343,70 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List subscriptions
+         * @description Returns all active and historical single-service and bundled subscriptions with effective-dated price periods and provider entitlements.
+         */
+        get: operations["list-subscriptions"];
+        put?: never;
+        /**
+         * Create a subscription
+         * @description Creates a single or bundled subscription along with initial dated price periods and provider entitlements atomically.
+         */
+        post: operations["create-subscription"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/subscriptions/insights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Subscription spend, value, and rotation insights
+         * @description Computes monthly equivalent spend, day-by-day historical window cost integral, bundle-allocated provider spend, duration-gated cost-per-hour vs utilization proxy, watchlist coverage, upcoming renewals, and 2^k constraint-aware rotation suggestions.
+         */
+        get: operations["get-subscription-insights"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/subscriptions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a subscription
+         * @description Updates subscription metadata, lock-ins (must_keep, commitment_until), entitlements, or appends a non-overlapping dated price period.
+         */
+        patch: operations["patch-subscription"];
         trace?: never;
     };
     "/api/titles/tmdb/{mediaType}/{tmdbId}": {
@@ -451,6 +535,35 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        CreateSubscriptionInputBody: {
+            /** @enum {string} */
+            billing_interval: "monthly" | "quarterly" | "annual" | "weekly" | "custom_months";
+            commitment_until?: string;
+            ended_on?: string;
+            entitlements: components["schemas"]["EntitlementInput"][] | null;
+            /**
+             * Format: int64
+             * @description Required for custom_months; normalized automatically for monthly/quarterly/annual/weekly
+             */
+            interval_months?: number;
+            must_keep?: boolean;
+            name: string;
+            next_renewal_on?: string;
+            notes?: string;
+            price_periods: components["schemas"]["PricePeriodInput"][] | null;
+            started_on: string;
+            /** @enum {string} */
+            status?: "active" | "paused" | "canceled" | "expired";
+        };
+        EntitlementInput: {
+            /**
+             * Format: double
+             * @description Positive allocation weight for bundle spend (default 1.0)
+             */
+            cost_weight?: number;
+            plan_tier?: string;
+            provider_id: string;
+        };
         EpisodeItem: {
             air_date?: string;
             /** Format: int64 */
@@ -515,6 +628,7 @@ export interface components {
             newly_aired: components["schemas"]["NewlyAiredDTO"][] | null;
             /** @description Local calendar date used for release comparisons */
             today: string;
+            upcoming_renewals: components["schemas"]["UpcomingRenewalDTO"][] | null;
         };
         LibraryItemDTO: {
             created_at: string;
@@ -602,6 +716,16 @@ export interface components {
         ListProfilesOutputBody: {
             profiles: components["schemas"]["ProfileDTO"][] | null;
         };
+        ListProvidersOutputBody: {
+            providers: components["schemas"]["ProviderDTO"][] | null;
+            region: string;
+            reporting_currency: string;
+        };
+        ListSubscriptionsOutputBody: {
+            reporting_currency: string;
+            subscriptions: components["schemas"]["SubscriptionDTO"][] | null;
+            today: string;
+        };
         LoginInputBody: {
             /** @description Household password */
             password: string;
@@ -649,6 +773,30 @@ export interface components {
             /** @description The original row, preserved with superseded_by_id set */
             superseded_id: string;
         };
+        PatchSubscriptionInputBody: {
+            /** @description Optional new non-overlapping dated price period */
+            append_price_period?: components["schemas"]["PricePeriodInput"];
+            /** @enum {string} */
+            billing_interval?: "monthly" | "quarterly" | "annual" | "weekly" | "custom_months";
+            /** @description When true and appending a price period, closes any prior open-ended period to effective_from - 1 day */
+            close_previous_period?: boolean;
+            /** @description Set empty string to clear */
+            commitment_until?: string;
+            /** @description Set empty string to clear */
+            ended_on?: string;
+            /** @description Optional full replacement of provider entitlements */
+            entitlements?: components["schemas"]["EntitlementInput"][];
+            /** Format: int64 */
+            interval_months?: number;
+            must_keep?: boolean;
+            name?: string;
+            /** @description Set empty string to clear */
+            next_renewal_on?: string;
+            notes?: string;
+            started_on?: string;
+            /** @enum {string} */
+            status?: "active" | "paused" | "canceled" | "expired";
+        };
         PosterStatusItem: {
             poster_pending: boolean;
             poster_url?: string;
@@ -656,6 +804,24 @@ export interface components {
         };
         PosterStatusResponse: {
             posters: components["schemas"]["PosterStatusItem"][] | null;
+        };
+        PricePeriodInput: {
+            /**
+             * Format: int64
+             * @description Amount in minor units (e.g. 1599 for $15.99)
+             */
+            amount_minor: number;
+            /** @description ISO 4217 3-letter currency code */
+            currency: string;
+            /** @description Inclusive start date (YYYY-MM-DD) */
+            effective_from: string;
+            /** @description Optional inclusive end date (YYYY-MM-DD); omit for open-ended */
+            effective_to?: string;
+            /**
+             * Format: double
+             * @description Manual FX multiplier into settings.reporting_currency (defaults to 1.0 when currency matches)
+             */
+            reporting_fx_rate?: number;
         };
         ProfileDTO: {
             /** @description Creation timestamp (UTC RFC3339) */
@@ -682,6 +848,47 @@ export interface components {
             /** @description Last update timestamp (UTC RFC3339) */
             updated_at: string;
         };
+        ProviderDTO: {
+            account_url?: string;
+            display_name: string;
+            home_url: string;
+            id: string;
+            is_active: boolean;
+            mappings: components["schemas"]["ProviderTMDBMappingDTO"][] | null;
+        };
+        ProviderInsightDTO: {
+            /** Format: int64 */
+            cost_per_hour_minor?: number;
+            /** Format: int64 */
+            distinct_titles_watched: number;
+            /** Format: double */
+            duration_coverage_pct: number;
+            entitled: boolean;
+            /** @enum {string} */
+            metric_mode: "cost_per_hour" | "utilization_proxy";
+            /** Format: int64 */
+            monthly_equivalent_minor: number;
+            /** Format: int64 */
+            observed_seconds: number;
+            provider_id: string;
+            provider_name: string;
+            /** Format: int64 */
+            watch_event_count: number;
+            /** Format: double */
+            watchlist_coverage_pct: number;
+            /** Format: int64 */
+            watchlist_covered_count: number;
+            /** Format: int64 */
+            window_cost_minor: number;
+        };
+        ProviderTMDBMappingDTO: {
+            include_by_default: boolean;
+            region: string;
+            /** @enum {string} */
+            tier_kind: "standard" | "ads" | "addon_channel";
+            /** Format: int64 */
+            tmdb_provider_id: number;
+        };
         PutLibraryEntryInputBody: {
             /** @description When true dismissed_at is set (kept if already set); when false it is cleared */
             dismissed?: boolean;
@@ -699,6 +906,36 @@ export interface components {
              * @enum {string}
              */
             status_override?: "want_to_watch" | "watching" | "caught_up" | "completed" | "paused" | "dropped";
+        };
+        RotationOptionDTO: {
+            /** Format: int64 */
+            covered_desired_title_count: number;
+            keep_subscription_ids: string[] | null;
+            label: string;
+            meets_target: boolean;
+            /** Format: int64 */
+            monthly_equivalent_minor: number;
+            /** Format: int64 */
+            monthly_savings_minor: number;
+            pause_subscription_ids: string[] | null;
+            /** Format: double */
+            watchlist_coverage_pct: number;
+        };
+        RotationPlanDTO: {
+            /** Format: double */
+            current_coverage_pct: number;
+            /** Format: int64 */
+            current_covered_count: number;
+            /** Format: int64 */
+            current_monthly_minor: number;
+            disclaimers: string[] | null;
+            /** Format: int64 */
+            evaluated_rotatable_count: number;
+            exact_search_complete: boolean;
+            options: components["schemas"]["RotationOptionDTO"][] | null;
+            recommended?: components["schemas"]["RotationOptionDTO"];
+            /** Format: double */
+            target_coverage_pct: number;
         };
         SearchHit: {
             id: string;
@@ -757,6 +994,130 @@ export interface components {
             /** @description Profile IDs unlocked with a PIN in this session */
             unlocked_profile_ids: string[] | null;
         };
+        SubscriptionDTO: {
+            active_price_period?: components["schemas"]["SubscriptionPricePeriodDTO"];
+            /** @enum {string} */
+            billing_interval: "monthly" | "quarterly" | "annual" | "weekly" | "custom_months";
+            commitment_until?: string;
+            created_at: string;
+            ended_on?: string;
+            entitlements: components["schemas"]["SubscriptionEntitlementDTO"][] | null;
+            id: string;
+            /** Format: int64 */
+            interval_months: number;
+            /** Format: int64 */
+            monthly_equivalent_minor: number;
+            must_keep: boolean;
+            name: string;
+            next_renewal_on?: string;
+            notes: string;
+            price_periods: components["schemas"]["SubscriptionPricePeriodDTO"][] | null;
+            reporting_currency: string;
+            started_on: string;
+            /** @enum {string} */
+            status: "active" | "paused" | "canceled" | "expired";
+            updated_at: string;
+        };
+        SubscriptionEntitlementDTO: {
+            /** Format: double */
+            cost_weight: number;
+            plan_tier?: string;
+            provider_id: string;
+            provider_name: string;
+        };
+        SubscriptionInsightDTO: {
+            active_price_period?: components["schemas"]["SubscriptionPricePeriodDTO"];
+            billing_interval: string;
+            commitment_until?: string;
+            /** Format: int64 */
+            cost_per_hour_minor?: number;
+            /** Format: int64 */
+            distinct_titles_watched: number;
+            /** Format: double */
+            duration_coverage_pct: number;
+            entitled_provider_ids: string[] | null;
+            /** Format: int64 */
+            interval_months: number;
+            locked_reason?: string;
+            /** @enum {string} */
+            metric_mode: "cost_per_hour" | "utilization_proxy";
+            /** Format: int64 */
+            monthly_equivalent_minor: number;
+            must_keep: boolean;
+            name: string;
+            next_renewal_on?: string;
+            /** Format: int64 */
+            observed_seconds: number;
+            status: string;
+            subscription_id: string;
+            /** Format: int64 */
+            watch_event_count: number;
+            /** Format: double */
+            watchlist_coverage_pct: number;
+            /** Format: int64 */
+            watchlist_covered_count: number;
+            /** Format: int64 */
+            window_cost_minor: number;
+        };
+        SubscriptionInsightsOutputBody: {
+            /** Format: int64 */
+            active_subscription_count: number;
+            /** Format: int64 */
+            cost_per_hour_minor?: number;
+            /** Format: int64 */
+            covered_desired_title_count: number;
+            /** Format: int64 */
+            desired_title_count: number;
+            /** Format: double */
+            duration_coverage_pct: number;
+            /** @enum {string} */
+            metric_mode: "cost_per_hour" | "utilization_proxy";
+            /** Format: int64 */
+            monthly_equivalent_minor: number;
+            providers: components["schemas"]["ProviderInsightDTO"][] | null;
+            reporting_currency: string;
+            rotation: components["schemas"]["RotationPlanDTO"];
+            /** @description household or profile:<id> */
+            scope: string;
+            /** Format: int64 */
+            stale_availability_count: number;
+            subscriptions: components["schemas"]["SubscriptionInsightDTO"][] | null;
+            today: string;
+            /** Format: int64 */
+            total_distinct_titles_watched: number;
+            /** Format: int64 */
+            total_observed_seconds: number;
+            /** Format: int64 */
+            total_watch_events: number;
+            upcoming_renewals: components["schemas"]["UpcomingRenewalDTO"][] | null;
+            /** Format: double */
+            watchlist_coverage_pct: number;
+            /** Format: int64 */
+            window_cost_minor: number;
+            /** Format: int64 */
+            window_days: number;
+            window_end: string;
+            window_start: string;
+        };
+        SubscriptionPricePeriodDTO: {
+            /**
+             * Format: int64
+             * @example 1599
+             */
+            amount_minor: number;
+            /** @example USD */
+            currency: string;
+            /** @example 2026-01-01 */
+            effective_from: string;
+            /** @example 2026-06-30 */
+            effective_to?: string;
+            id: string;
+            /**
+             * Format: double
+             * @example 1
+             */
+            reporting_fx_rate: number;
+        };
         TitleAlias: {
             alias: string;
             language_tag: string;
@@ -797,6 +1158,24 @@ export interface components {
             /** Format: double */
             vote_average?: number;
             warning?: string;
+        };
+        UpcomingRenewalDTO: {
+            /** Format: int64 */
+            amount_minor: number;
+            billing_interval: string;
+            commitment_until?: string;
+            currency: string;
+            /** Format: int64 */
+            days_until: number;
+            /** Format: int64 */
+            monthly_equivalent_minor: number;
+            must_keep: boolean;
+            name: string;
+            next_renewal_on: string;
+            /** Format: int64 */
+            reporting_amount_minor: number;
+            reporting_currency: string;
+            subscription_id: string;
         };
         UpdateProfileInputBody: {
             /** @description Remove the existing PIN from this profile */
@@ -1536,6 +1915,38 @@ export interface operations {
             };
         };
     };
+    "list-providers": {
+        parameters: {
+            query?: {
+                /** @description Optional ISO 3166-1 alpha-2 region filter (defaults to configured region) */
+                region?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListProvidersOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "search-catalog": {
         parameters: {
             query?: {
@@ -1563,6 +1974,144 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SearchResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSubscriptionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSubscriptionInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-subscription-insights": {
+        parameters: {
+            query?: {
+                /** @description Optional profile ID scope (enforces server-side PIN check when PIN-protected); omit for household-wide scope */
+                profile_id?: string;
+                /** @description Rolling lookback window in days when start_date/end_date are omitted */
+                window_days?: number;
+                /** @description Optional explicit window start date (YYYY-MM-DD) */
+                start_date?: string;
+                /** @description Optional explicit window end date (YYYY-MM-DD) */
+                end_date?: string;
+                /** @description Watchlist coverage target in (0, 1] for the 2^k rotation planner */
+                coverage_target?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionInsightsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "patch-subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Subscription ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchSubscriptionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionDTO"];
                 };
             };
             /** @description Error */

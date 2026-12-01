@@ -41,6 +41,33 @@ type ExternalID struct {
 	Confidence float64        `json:"confidence"`
 }
 
+type ImportJob struct {
+	ID           string         `json:"id"`
+	ProfileID    sql.NullString `json:"profile_id"`
+	Format       string         `json:"format"`
+	SourceSha256 string         `json:"source_sha256"`
+	DateOrder    sql.NullString `json:"date_order"`
+	Status       string         `json:"status"`
+	CountsJson   string         `json:"counts_json"`
+	ErrorMessage sql.NullString `json:"error_message"`
+	CreatedAt    string         `json:"created_at"`
+	CompletedAt  sql.NullString `json:"completed_at"`
+}
+
+type ImportRecord struct {
+	ID                   string         `json:"id"`
+	ImportJobID          string         `json:"import_job_id"`
+	TargetProfileID      sql.NullString `json:"target_profile_id"`
+	SourceKey            string         `json:"source_key"`
+	SanitizedPayloadJson string         `json:"sanitized_payload_json"`
+	PayloadSha256        string         `json:"payload_sha256"`
+	MatchStatus          string         `json:"match_status"`
+	MatchedTitleID       sql.NullString `json:"matched_title_id"`
+	MatchedEpisodeID     sql.NullString `json:"matched_episode_id"`
+	CreatedAt            string         `json:"created_at"`
+	ResolvedAt           sql.NullString `json:"resolved_at"`
+}
+
 type LibraryEntry struct {
 	ProfileID      string         `json:"profile_id"`
 	TitleID        string         `json:"title_id"`
@@ -134,6 +161,40 @@ type Setting struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
+type Subscription struct {
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	BillingInterval string         `json:"billing_interval"`
+	IntervalMonths  int64          `json:"interval_months"`
+	StartedOn       string         `json:"started_on"`
+	EndedOn         sql.NullString `json:"ended_on"`
+	NextRenewalOn   sql.NullString `json:"next_renewal_on"`
+	Status          string         `json:"status"`
+	MustKeep        int64          `json:"must_keep"`
+	CommitmentUntil sql.NullString `json:"commitment_until"`
+	Notes           string         `json:"notes"`
+	CreatedAt       string         `json:"created_at"`
+	UpdatedAt       string         `json:"updated_at"`
+}
+
+type SubscriptionEntitlement struct {
+	SubscriptionID string         `json:"subscription_id"`
+	ProviderID     string         `json:"provider_id"`
+	PlanTier       sql.NullString `json:"plan_tier"`
+	CostWeight     float64        `json:"cost_weight"`
+}
+
+type SubscriptionPricePeriod struct {
+	ID              string         `json:"id"`
+	SubscriptionID  string         `json:"subscription_id"`
+	Currency        string         `json:"currency"`
+	AmountMinor     int64          `json:"amount_minor"`
+	ReportingFxRate float64        `json:"reporting_fx_rate"`
+	EffectiveFrom   string         `json:"effective_from"`
+	EffectiveTo     sql.NullString `json:"effective_to"`
+	CreatedAt       string         `json:"created_at"`
+}
+
 type WatchEvent struct {
 	ID               string         `json:"id"`
 	ProfileID        sql.NullString `json:"profile_id"`
@@ -149,4 +210,5 @@ type WatchEvent struct {
 	SupersededByID   sql.NullString `json:"superseded_by_id"`
 	VoidedAt         sql.NullString `json:"voided_at"`
 	CreatedAt        string         `json:"created_at"`
+	ImportRecordID   sql.NullString `json:"import_record_id"`
 }

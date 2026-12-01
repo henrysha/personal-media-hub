@@ -73,6 +73,7 @@ type Server struct {
 	ownsHydrator          bool
 	catalog               *tmdb.CatalogService
 	now                   func() time.Time
+	defaultRegion         string
 	defaultTimezone       string
 }
 
@@ -190,6 +191,7 @@ func NewServer(opts ServerOptions) *Server {
 		ownsHydrator:          ownsHydrator,
 		catalog:               catalogSvc,
 		now:                   opts.Now,
+		defaultRegion:         opts.DefaultRegion,
 		defaultTimezone:       opts.DefaultTimezone,
 	}
 
@@ -278,5 +280,6 @@ func (s *Server) registerRoutes() {
 	s.registerCatalogRoutes()
 	s.registerLibraryRoutes()
 	s.registerHistoryRoutes()
+	s.registerSubscriptionRoutes()
 	s.registerPosterRoutes()
 }

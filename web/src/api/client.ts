@@ -30,6 +30,21 @@ export type BatchHistoryBody = components['schemas']['BatchHistoryInputBody'];
 export type BatchHistoryResponse = components['schemas']['BatchHistoryOutputBody'];
 export type CorrectHistoryBody = components['schemas']['PatchHistoryInputBody'];
 export type CorrectHistoryResponse = components['schemas']['PatchHistoryOutputBody'];
+export type Provider = components['schemas']['ProviderDTO'];
+export type ProviderTMDBMapping = components['schemas']['ProviderTMDBMappingDTO'];
+export type ProvidersResponse = components['schemas']['ListProvidersOutputBody'];
+export type Subscription = components['schemas']['SubscriptionDTO'];
+export type SubscriptionPricePeriod = components['schemas']['SubscriptionPricePeriodDTO'];
+export type SubscriptionEntitlement = components['schemas']['SubscriptionEntitlementDTO'];
+export type SubscriptionsResponse = components['schemas']['ListSubscriptionsOutputBody'];
+export type CreateSubscriptionBody = components['schemas']['CreateSubscriptionInputBody'];
+export type PatchSubscriptionBody = components['schemas']['PatchSubscriptionInputBody'];
+export type SubscriptionInsights = components['schemas']['SubscriptionInsightsOutputBody'];
+export type SubscriptionInsight = components['schemas']['SubscriptionInsightDTO'];
+export type ProviderInsight = components['schemas']['ProviderInsightDTO'];
+export type UpcomingRenewal = components['schemas']['UpcomingRenewalDTO'];
+export type RotationPlan = components['schemas']['RotationPlanDTO'];
+export type RotationOption = components['schemas']['RotationOptionDTO'];
 
 export type LibraryTab =
   | 'all'
@@ -457,6 +472,78 @@ export async function correctHistoryEvent(
 export async function voidHistoryEvent(eventId: string): Promise<void> {
   return apiRequest<void>(`/api/history/${encodeURIComponent(eventId)}`, {
     method: 'DELETE',
+  });
+}
+
+export async function listProviders(
+  region?: string,
+  signal?: AbortSignal,
+): Promise<ProvidersResponse> {
+  const qs = region ? `?region=${encodeURIComponent(region)}` : '';
+  return apiRequest<ProvidersResponse>(`/api/providers${qs}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export async function listSubscriptions(
+  signal?: AbortSignal,
+): Promise<SubscriptionsResponse> {
+  return apiRequest<SubscriptionsResponse>('/api/subscriptions', {
+    method: 'GET',
+    signal,
+  });
+}
+
+export async function createSubscription(
+  body: CreateSubscriptionBody,
+): Promise<Subscription> {
+  return apiRequest<Subscription>('/api/subscriptions', {
+    method: 'POST',
+    body,
+  });
+}
+
+export async function patchSubscription(
+  id: string,
+  body: PatchSubscriptionBody,
+): Promise<Subscription> {
+  return apiRequest<Subscription>(`/api/subscriptions/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export async function getSubscriptionInsights(
+  params?: {
+    profileId?: string;
+    windowDays?: number;
+    startDate?: string;
+    endDate?: string;
+    coverageTarget?: number;
+  },
+  signal?: AbortSignal,
+): Promise<SubscriptionInsights> {
+  const qs = new URLSearchParams();
+  if (params?.profileId) {
+    qs.set('profile_id', params.profileId);
+  }
+  if (params?.windowDays) {
+    qs.set('window_days', String(params.windowDays));
+  }
+  if (params?.startDate) {
+    qs.set('start_date', params.startDate);
+  }
+  if (params?.endDate) {
+    qs.set('end_date', params.endDate);
+  }
+  if (params?.coverageTarget !== undefined) {
+    qs.set('coverage_target', String(params.coverageTarget));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<SubscriptionInsights>(`/api/subscriptions/insights${suffix}`, {
+    method: 'GET',
+    signal,
   });
 }
 
