@@ -41,7 +41,7 @@ export function BackupsPanel() {
   const busy = offline || backup.isPending || download.isPending || restore.isPending;
   const status = snapshots.data;
   const retentionLimits = status ? [
-    status.retention_count ? `${status.retention_count} per format` : '',
+    status.retention_count ? `${status.retention_count} per backup type` : '',
     status.retention_days ? `${status.retention_days} days` : '',
   ].filter(Boolean) : [];
 

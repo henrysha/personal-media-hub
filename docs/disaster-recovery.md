@@ -2,16 +2,18 @@
 
 ## Backup schedule and retention
 
-`mediahub serve` takes a consistent SQLite Online Backup API snapshot every 24 hours by default. It checks when it starts and once per minute while awake. When it wakes after a missed backup, it takes one current snapshot and resumes the 24-hour cadence. A successful Settings snapshot also satisfies the SQLite schedule. A failed scheduled operation retries after an hour. Settings shows the last successful SQLite backup, the result of the last scheduled operation or successful manual backup, and the next due time. Backup filenames record successful runs across restarts. Recent errors are available for the lifetime of the daemon.
+`mediahub serve` takes a consistent SQLite Online Backup API snapshot every 24 hours by default. It checks when it starts and once per minute while awake. When it wakes after a missed backup, it takes one current snapshot and resumes the 24-hour cadence. A successful Settings snapshot also satisfies the SQLite schedule. A failed scheduled operation retries after an hour. Settings shows the last successful SQLite backup, the result of the last scheduled operation or successful manual backup, and the next due time. On startup, the scheduler checks existing SQLite snapshots for integrity and validates JSON archives before using their timestamps. Recent errors are available for the lifetime of the daemon.
 
 | Environment variable | Default | Effect |
 | --- | --- | --- |
 | `BACKUP_SCHEDULE_ENABLED` | `true` | Run the daily backup scheduler in `mediahub serve`. |
 | `BACKUP_JSON_EXPORT_ENABLED` | `false` | Save a daily versioned JSON archive alongside the hot snapshots while scheduling is enabled. |
 | `BACKUP_RETENTION_DAYS` | `30` | Delete managed backups older than this many days. Set to `0` to disable the age limit. |
-| `BACKUP_MAX_COUNT` | `30` | Keep at most this many backups per format, subject to the last-valid-copy safeguard. Set to `0` to disable the count limit. |
+| `BACKUP_MAX_COUNT` | `30` | Keep at most this many backups per type, subject to the last-valid-copy safeguard. Set to `0` to disable the count limit. |
 
-Backups default to `./data/backups/`. Retention runs after a scheduled backup or a successful Settings snapshot and applies age and count independently to SQLite and JSON. Pre-restore snapshots share the SQLite allowance. Pruning keeps at least one verified backup of each format when available. The standalone CLI backup command also supports an explicit destination for copies you manage separately.
+Backups default to `./data/backups/`. Retention runs after a scheduled backup or a successful Settings snapshot. Routine SQLite snapshots, pre-restore rollback copies, and JSON archives each have their own age and count allowance. Pruning keeps at least one verified copy of each type when available, including the last valid rollback copy.
+
+New managed filenames carry an identifier derived from the database path. A daemon schedules and prunes only backups tagged for its database, even when multiple databases share a backup directory. Legacy untagged files remain visible in Settings and stay outside automatic pruning. Moving the database to a different path starts a new set of managed backups. The CLI also supports an explicit destination for copies you manage separately.
 
 Copy published backups periodically to encrypted off-device storage. SQLite snapshots contain the full database, including profile PIN hashes and session records. JSON archives omit those fields, application secrets, and transient availability. Both formats contain private household viewing and subscription data. Store the server configuration and secrets separately. Backups cover SQLite state. Poster cache files and browser profiles live in their own directories under `DATA_DIR`.
 
@@ -35,7 +37,7 @@ All three destinations are checked against the source for every row in the 21 po
    ```sh
    mediahub_bin="$PWD/bin/mediahub"
    sqlite_drill="$(mktemp -d)"
-   snapshot="/absolute/path/to/snapshot-20261204T120000.000000000Z.sqlite"
+   snapshot="/absolute/path/to/snapshot-20261204T120000.000000000Z-0123456789abcdef0123456789abcdef.sqlite"
    install -d -m 700 "$sqlite_drill/data" "$sqlite_drill/data/db"
    install -m 600 "$snapshot" "$sqlite_drill/data/db/media.sqlite"
    ```

@@ -136,7 +136,7 @@ func runServe(
 	defer ln.Close()
 
 	scheduler := newScheduler(database, cfg, logger)
-	backups := backup.NewScheduler(database, cfg.BackupDir, backup.ScheduleOptions{
+	backups := backup.NewScheduler(ctx, database, cfg.BackupDir, backup.ScheduleOptions{
 		Enabled: cfg.BackupScheduleEnabled, JSONExport: cfg.BackupJSONExportEnabled,
 		Retention: backup.Retention{Days: cfg.BackupRetentionDays, Count: cfg.BackupMaxCount},
 	}, logger)
@@ -313,7 +313,7 @@ func runBackup(ctx context.Context, args []string, getenv func(string) string, s
 		return 1
 	}
 	defer source.Close()
-	info, err := backup.Snapshot(ctx, source, cfg.BackupDir, *out, nil)
+	info, err := backup.Snapshot(ctx, source, cfg.DatabasePath, cfg.BackupDir, *out, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "backup: %v\n", err)
 		return 1

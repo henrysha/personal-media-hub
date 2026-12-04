@@ -183,6 +183,7 @@ func clearAvailabilityFreshness(archive Archive) error {
 // Apply locks out competing writers until authorization, backup and replacement
 // have finished.
 func (p *PreparedRestore) Apply(ctx context.Context, live *db.DB, dir string, authorize Authorize) (SnapshotInfo, error) {
+	scope := databaseScope(live.Path())
 	var info SnapshotInfo
 	err := live.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if authorize != nil {
@@ -193,7 +194,7 @@ func (p *PreparedRestore) Apply(ctx context.Context, live *db.DB, dir string, au
 		// The reserved write lock excludes other writers, including another
 		// process, while the read connection snapshots the last committed state.
 		var err error
-		info, err = snapshot(ctx, live.Read(), dir, "", preRestorePrefix, nil)
+		info, err = snapshotAt(ctx, live.Read(), dir, "", scope, rollbackSeries, nil, time.Now().UTC())
 		if err != nil {
 			return fmt.Errorf("create pre-restore snapshot: %w", err)
 		}

@@ -3,8 +3,10 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -30,7 +32,7 @@ func TestSchedulerStartupAndWake(t *testing.T) {
 	database := backupTestDB(t)
 	dir := filepath.Join(t.TempDir(), "backups")
 	options := ScheduleOptions{Enabled: true, JSONExport: true, Retention: Retention{Count: 2}}
-	s := NewScheduler(database, dir, options, nil)
+	s := NewScheduler(t.Context(), database, dir, options, nil)
 	now := time.Now().UTC().Truncate(time.Second)
 	s.now = func() time.Time { return now }
 
@@ -60,7 +62,7 @@ func TestSchedulerStartupAndWake(t *testing.T) {
 
 	s.check(t.Context())
 	expect(2)
-	s = NewScheduler(database, dir, options, nil) // Restart with current on-disk backups.
+	s = NewScheduler(t.Context(), database, dir, options, nil) // Restart with current on-disk backups.
 	s.now = func() time.Time { return now }
 	s.check(t.Context())
 	expect(2)
@@ -81,7 +83,7 @@ func TestSchedulerStartupAndWake(t *testing.T) {
 func TestSchedulerFailureAndRecovery(t *testing.T) {
 	database := backupTestDB(t)
 	dir := filepath.Join(t.TempDir(), "backup-dir-private")
-	s := NewScheduler(database, dir, ScheduleOptions{Enabled: true}, nil)
+	s := NewScheduler(t.Context(), database, dir, ScheduleOptions{Enabled: true}, nil)
 	now := time.Now().UTC()
 	s.now = func() time.Time { return now }
 	if err := os.WriteFile(dir, []byte("block backup directory creation"), 0o600); err != nil {
@@ -107,9 +109,153 @@ func TestSchedulerFailureAndRecovery(t *testing.T) {
 	}
 }
 
+func TestOverdueBackupPreservesPreRestoreRollback(t *testing.T) {
+	ctx := t.Context()
+	database := backupTestDB(t)
+	dir := t.TempDir()
+	s := NewScheduler(ctx, database, dir, ScheduleOptions{Enabled: true, Retention: Retention{Count: 1}}, nil)
+	now := time.Now().UTC().Add(-2 * backupInterval)
+	s.now = func() time.Time { return now }
+	s.check(ctx)
+	oldRoutine := routineSeries.filename(s.scope, now)
+	if _, err := os.Stat(filepath.Join(dir, oldRoutine)); err != nil {
+		t.Fatal(err)
+	}
+
+	const original = `"America/New_York"`
+	if _, err := database.Write().ExecContext(ctx, "INSERT INTO settings VALUES ('timezone', ?, '2026-01-01T00:00:00Z')", original); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := Export(ctx, database.Read(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive.Tables["settings"][0]["value_json"] = `"Asia/Seoul"`
+	payload, err := json.Marshal(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareRestore(ctx, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rollback, err := s.Restore(ctx, prepared, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = rollback.CreatedAt.Add(time.Millisecond)
+	s.check(ctx)
+	files, err := s.List()
+	if err != nil || len(files) != 2 || files[0].Filename != routineSeries.filename(s.scope, now) || files[1].Filename != rollback.Filename {
+		t.Fatalf("rotation should keep the new routine backup and the pre-restore copy: %v, %v", files, err)
+	}
+	previous, err := db.OpenReadOnly(ctx, rollback.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer previous.Close()
+	var zone string
+	if err := previous.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key = 'timezone'").Scan(&zone); err != nil || zone != original {
+		t.Fatalf("rollback copy timezone = %s, %v, want %s", zone, err, original)
+	}
+}
+
+func TestSchedulersIsolateSharedBackupDirectory(t *testing.T) {
+	ctx := t.Context()
+	first, second := backupTestDB(t), backupTestDB(t)
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	legacy, err := snapshotAt(ctx, first.Read(), dir, "", "", routineSeries, nil, now.Add(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := ScheduleOptions{Enabled: true, JSONExport: true, Retention: Retention{Count: 1, Days: 1}}
+	start := func(database *db.DB) *Scheduler {
+		t.Helper()
+		s := NewScheduler(ctx, database, dir, options, nil)
+		s.now = func() time.Time { return now }
+		if status := s.Status(); status.LastBackupAt != nil || status.LastStatus != "" {
+			t.Fatalf("scheduler credited a foreign or legacy backup: %+v", status)
+		}
+		s.check(ctx)
+		return s
+	}
+	a, b := start(first), start(second)
+	if a.scope == b.scope {
+		t.Fatal("different database paths use the same backup scope")
+	}
+
+	expectFiles := func(s *Scheduler, created time.Time) {
+		t.Helper()
+		files, err := s.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, file := range files {
+			got = append(got, file.Filename)
+		}
+		want := []string{legacy.Filename, routineSeries.filename(s.scope, created), exportSeries.filename(s.scope, created)}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("visible files for scope %s = %v, want %v", s.scope, got, want)
+		}
+	}
+	before := now
+	expectFiles(a, before)
+	expectFiles(b, before)
+	now = now.Add(2 * backupInterval)
+	a.check(ctx)
+	expectFiles(a, now)
+	expectFiles(b, before)
+	b.check(ctx)
+	expectFiles(a, now)
+	expectFiles(b, now)
+}
+
+func TestSchedulerStartupIgnoresCorruptBackups(t *testing.T) {
+	for _, corruptSeries := range []backupSeries{routineSeries, exportSeries} {
+		t.Run(string(corruptSeries), func(t *testing.T) {
+			ctx := t.Context()
+			database := backupTestDB(t)
+			dir := t.TempDir()
+			options := ScheduleOptions{Enabled: true, JSONExport: true, Retention: Retention{Count: 1}}
+			initial := NewScheduler(ctx, database, dir, options, nil)
+			now := time.Now().UTC()
+			initial.now = func() time.Time { return now }
+			initial.check(ctx)
+			corruptFile := corruptSeries.filename(initial.scope, now)
+			writeBackupFixture(t, dir, corruptFile, []byte(`{"schema_version":1,"tables":{}}`))
+
+			restarted := NewScheduler(ctx, database, dir, options, nil)
+			restarted.now = func() time.Time { return now.Add(time.Second) }
+			status := restarted.Status()
+			if status.LastStatus == "ok" || status.NextBackupAt == nil || !status.NextBackupAt.Equal(restarted.now()) {
+				t.Fatalf("corrupt %s file was treated as a recent successful backup: %+v", corruptSeries, status)
+			}
+			if corruptSeries == routineSeries && status.LastBackupAt != nil {
+				t.Fatalf("corrupt SQLite backup timestamp was credited: %v", status.LastBackupAt)
+			}
+
+			restarted.check(ctx)
+			status = restarted.Status()
+			if status.LastStatus != "ok" || status.LastBackupAt == nil {
+				t.Fatalf("startup catch-up did not succeed: %+v", status)
+			}
+			files, err := restarted.List()
+			if err != nil || len(files) != 2 || files[0].Filename != corruptSeries.filename(restarted.scope, restarted.now()) ||
+				!validBackup(ctx, dir, files[0]) {
+				t.Fatalf("startup did not replace the corrupt %s backup: %v, %v", corruptSeries, files, err)
+			}
+		})
+	}
+}
+
 func TestSchedulerRunCancelsAndDrains(t *testing.T) {
 	database := backupTestDB(t)
-	s := NewScheduler(database, t.TempDir(), ScheduleOptions{Enabled: true}, nil)
+	s := NewScheduler(t.Context(), database, t.TempDir(), ScheduleOptions{Enabled: true}, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 

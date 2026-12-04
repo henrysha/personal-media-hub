@@ -73,7 +73,7 @@ func TestDisasterRecoveryDrill(t *testing.T) {
 			_ = walWriter.Rollback()
 		}
 	}()
-	snapshot, err := backup.Snapshot(ctx, source.Read(), filepath.Join(sourceDir, "backups"), "", func(ctx context.Context, view *sql.Tx) error {
+	snapshot, err := backup.Snapshot(ctx, source.Read(), source.Path(), filepath.Join(sourceDir, "backups"), "", func(ctx context.Context, view *sql.Tx) error {
 		var zone string
 		if err := view.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key = 'timezone'").Scan(&zone); err != nil {
 			return err

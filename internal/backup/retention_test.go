@@ -12,7 +12,7 @@ func TestRetentionPrunesManagedFilesOnly(t *testing.T) {
 	database := backupTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	base := t.TempDir()
-	info, err := Snapshot(t.Context(), database.Read(), base, "", nil)
+	info, err := Snapshot(t.Context(), database.Read(), database.Path(), base, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,11 +20,11 @@ func TestRetentionPrunesManagedFilesOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewScheduler(database, base, ScheduleOptions{}, nil)
+	s := NewScheduler(t.Context(), database, base, ScheduleOptions{}, nil)
 	if _, err := s.saveExport(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
-	archive, err := os.ReadFile(filepath.Join(base, exportPrefix+now.Format(snapshotLayout)+".json"))
+	archive, err := os.ReadFile(filepath.Join(base, exportSeries.filename(s.scope, now)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,23 +43,20 @@ func TestRetentionPrunesManagedFilesOnly(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
 			for _, age := range []int{1, 4, 10} {
-				stamp := now.AddDate(0, 0, -age).Format(snapshotLayout)
-				prefix := manualPrefix
-				if age == 4 {
-					prefix = preRestorePrefix
-				}
-				writeBackupFixture(t, dir, prefix+stamp+".sqlite", sqlite)
-				writeBackupFixture(t, dir, exportPrefix+stamp+".json", archive)
+				stamp := now.AddDate(0, 0, -age)
+				writeBackupFixture(t, dir, routineSeries.filename(s.scope, stamp), sqlite)
+				writeBackupFixture(t, dir, rollbackSeries.filename(s.scope, stamp), sqlite)
+				writeBackupFixture(t, dir, exportSeries.filename(s.scope, stamp), archive)
 			}
 			for _, name := range []string{"important.sqlite", "snapshot-invalid.sqlite", "export-manual.json", ".mediahub-snapshot-tmp",
 				"snapshot-pre-restore-" + now.Format(snapshotLayout) + ".sqlite"} {
 				writeBackupFixture(t, dir, name, []byte("unrelated data"))
 			}
-			link := filepath.Join(dir, manualPrefix+now.AddDate(0, 0, -20).Format(snapshotLayout)+".sqlite")
+			link := filepath.Join(dir, routineSeries.filename(s.scope, now.AddDate(0, 0, -20)))
 			if err := os.Symlink(info.Path, link); err != nil {
 				t.Fatal(err)
 			}
-			subdir := filepath.Join(dir, exportPrefix+now.AddDate(0, 0, -20).Format(snapshotLayout)+".json")
+			subdir := filepath.Join(dir, exportSeries.filename(s.scope, now.AddDate(0, 0, -20)))
 			if err := os.Mkdir(subdir, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -68,17 +65,17 @@ func TestRetentionPrunesManagedFilesOnly(t *testing.T) {
 			if test.name == "at least one" {
 				pruneTime = now.AddDate(0, 0, 30)
 			}
-			if err := test.policy.Prune(t.Context(), dir, pruneTime); err != nil {
+			if err := test.policy.prune(t.Context(), dir, s.scope, pruneTime); err != nil {
 				t.Fatal(err)
 			}
 			files, err := List(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, kind := range []SnapshotKind{KindSQLite, KindJSON} {
+			for _, series := range []backupSeries{routineSeries, rollbackSeries, exportSeries} {
 				var ages []int
 				for _, file := range files {
-					if file.Kind == kind {
+					if file.series == series {
 						ages = append(ages, int(now.Sub(file.CreatedAt).Hours()/24))
 						stat, err := os.Stat(filepath.Join(dir, file.Filename))
 						if err != nil || stat.Mode().Perm() != 0o600 {
@@ -87,7 +84,7 @@ func TestRetentionPrunesManagedFilesOnly(t *testing.T) {
 					}
 				}
 				if !slices.Equal(ages, test.want) {
-					t.Fatalf("%s retained ages = %v, want %v", kind, ages, test.want)
+					t.Fatalf("%s retained ages = %v, want %v", series, ages, test.want)
 				}
 			}
 			entries, err := os.ReadDir(dir)
@@ -105,13 +102,14 @@ func TestRetentionPreservesOlderValidBackup(t *testing.T) {
 	database := backupTestDB(t)
 	dir := t.TempDir()
 	now := time.Now().UTC()
-	older, err := snapshotAt(t.Context(), database.Read(), dir, "", manualPrefix, nil, now.AddDate(0, 0, -10))
+	scope := databaseScope(database.Path())
+	older, err := snapshotAt(t.Context(), database.Read(), dir, "", scope, routineSeries, nil, now.AddDate(0, 0, -10))
 	if err != nil {
 		t.Fatal(err)
 	}
-	corrupt := manualPrefix + now.Format(snapshotLayout) + ".sqlite"
+	corrupt := routineSeries.filename(scope, now)
 	writeBackupFixture(t, dir, corrupt, []byte("not a database"))
-	if err := (Retention{Count: 1}).Prune(t.Context(), dir, now); err != nil {
+	if err := (Retention{Count: 1}).prune(t.Context(), dir, scope, now); err != nil {
 		t.Fatal(err)
 	}
 	files, err := List(dir)

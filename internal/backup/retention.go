@@ -12,17 +12,17 @@ import (
 	"time"
 )
 
-// Retention caps both age and count independently for each format. Zero
-// disables that limit. Pre-restore and regular SQLite snapshots share a limit.
+// Retention caps age and count independently for routine SQLite snapshots,
+// pre-restore rollback copies, and JSON exports. Zero disables that limit.
 type Retention struct {
 	Days  int
 	Count int
 }
 
-// Prune removes only managed, published files. Before deleting anything in a
-// format, it verifies a keeper, even if that file is outside both limits.
-func (r Retention) Prune(ctx context.Context, dir string, now time.Time) error {
-	if r.Count <= 0 && r.Days <= 0 {
+// prune removes only published files scoped to this database. Before deleting
+// anything in a series, it verifies a keeper, even outside both limits.
+func (r Retention) prune(ctx context.Context, dir, scope string, now time.Time) error {
+	if scope == "" || (r.Count <= 0 && r.Days <= 0) {
 		return nil
 	}
 	root, err := os.OpenRoot(dir)
@@ -38,11 +38,11 @@ func (r Retention) Prune(ctx context.Context, dir string, now time.Time) error {
 		return err
 	}
 	cutoff := now.UTC().AddDate(0, 0, -r.Days)
-	for _, kind := range []SnapshotKind{KindSQLite, KindJSON} {
+	for _, series := range []backupSeries{routineSeries, rollbackSeries, exportSeries} {
 		var group []SnapshotInfo
 		keep := 0
 		for _, info := range snapshots {
-			if info.Kind != kind {
+			if info.series != series || info.scope != scope {
 				continue
 			}
 			if (r.Count <= 0 || len(group) < r.Count) && (r.Days <= 0 || !info.CreatedAt.Before(cutoff)) {
@@ -60,7 +60,7 @@ func (r Retention) Prune(ctx context.Context, dir string, now time.Time) error {
 			return err
 		}
 		if keeper < 0 {
-			return fmt.Errorf("no valid %s backup found during retention pruning", kind)
+			return fmt.Errorf("no valid backup in the %q series", series)
 		}
 		// If every file in the preferred set failed validation, give the
 		// oldest slot to the verified fallback instead.

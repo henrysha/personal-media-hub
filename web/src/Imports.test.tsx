@@ -127,7 +127,7 @@ describe('ImportsPage (Settings & Imports)', () => {
     expect(screen.getByText('Healthy')).toBeInTheDocument();
     expect(screen.getByText('Last SQLite backup').nextElementSibling?.querySelector('time')).toHaveAttribute('datetime', manual.created_at);
     expect(screen.getByText('Next backup due').nextElementSibling?.querySelector('time')).toHaveAttribute('datetime', '2026-01-02T12:00:00Z');
-    expect(screen.getByText('30 per format · 14 days')).toBeInTheDocument();
+    expect(screen.getByText('30 per backup type · 14 days')).toBeInTheDocument();
     expect(screen.getByText('JSON archive')).toBeInTheDocument();
     expect(screen.getByText('snapshot-test.sqlite')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Create backup snapshot' }));

@@ -297,7 +297,7 @@ func NewServer(opts ServerOptions) *Server {
 	srv.router = r
 	srv.api = humaAPI
 	if srv.backups == nil && srv.db != nil {
-		srv.backups = backup.NewScheduler(srv.db, srv.snapshotsDirectory(), backup.ScheduleOptions{}, nil)
+		srv.backups = backup.NewScheduler(lifecycle, srv.db, srv.snapshotsDirectory(), backup.ScheduleOptions{}, nil)
 	}
 	srv.registerRoutes()
 

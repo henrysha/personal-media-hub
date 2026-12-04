@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,12 +18,41 @@ import (
 	"modernc.org/sqlite"
 )
 
+const snapshotLayout = "20060102T150405.000000000Z"
+
+type backupSeries string
+
 const (
-	manualPrefix     = "snapshot-"
-	preRestorePrefix = "pre-restore-"
-	exportPrefix     = "export-"
-	snapshotLayout   = "20060102T150405.000000000Z"
+	routineSeries  backupSeries = "snapshot-"
+	rollbackSeries backupSeries = "pre-restore-"
+	exportSeries   backupSeries = "export-"
 )
+
+func (s backupSeries) fileType() (SnapshotKind, string) {
+	if s == exportSeries {
+		return KindJSON, ".json"
+	}
+	return KindSQLite, ".sqlite"
+}
+
+func (s backupSeries) filename(scope string, now time.Time) string {
+	_, suffix := s.fileType()
+	stamp := now.Format(snapshotLayout)
+	if scope != "" {
+		stamp += "-" + scope
+	}
+	return string(s) + stamp + suffix
+}
+
+// databaseScope takes an absolute database path. Resolve symlinks when the
+// database is present so two names for the same path share a backup series.
+func databaseScope(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	hash := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(hash[:16])
+}
 
 type SnapshotKind string
 
@@ -38,6 +68,8 @@ type SnapshotInfo struct {
 	Kind      SnapshotKind `json:"kind" enum:"sqlite,json"`
 	SHA256    string       `json:"sha256,omitempty"`
 	Path      string       `json:"-"`
+	series    backupSeries
+	scope     string
 }
 
 // Authorize checks access within the same database view as the operation.
@@ -45,20 +77,24 @@ type Authorize func(context.Context, *sql.Tx) error
 
 // Snapshot takes a consistent SQLite Online Backup from a pinned WAL read view.
 // An explicit output path must not already exist.
-func Snapshot(ctx context.Context, source *sql.DB, dir, out string, authorize Authorize) (SnapshotInfo, error) {
-	return snapshot(ctx, source, dir, out, manualPrefix, authorize)
+func Snapshot(ctx context.Context, source *sql.DB, databasePath, dir, out string, authorize Authorize) (SnapshotInfo, error) {
+	var scope string
+	if out == "" {
+		path, err := filepath.Abs(databasePath)
+		if err != nil {
+			return SnapshotInfo{}, err
+		}
+		scope = databaseScope(path)
+	}
+	return snapshotAt(ctx, source, dir, out, scope, routineSeries, authorize, time.Now().UTC())
 }
 
-func snapshot(ctx context.Context, source *sql.DB, dir, out, prefix string, authorize Authorize) (SnapshotInfo, error) {
-	return snapshotAt(ctx, source, dir, out, prefix, authorize, time.Now().UTC())
-}
-
-func snapshotAt(ctx context.Context, source *sql.DB, dir, out, prefix string, authorize Authorize, now time.Time) (SnapshotInfo, error) {
+func snapshotAt(ctx context.Context, source *sql.DB, dir, out, scope string, series backupSeries, authorize Authorize, now time.Time) (SnapshotInfo, error) {
 	if out == "" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return SnapshotInfo{}, err
 		}
-		out = filepath.Join(dir, prefix+now.Format(snapshotLayout)+".sqlite")
+		out = filepath.Join(dir, series.filename(scope, now))
 	}
 	out, err := filepath.Abs(out)
 	if err != nil {
@@ -103,6 +139,7 @@ func snapshotAt(ctx context.Context, source *sql.DB, dir, out, prefix string, au
 	return SnapshotInfo{
 		Filename: filepath.Base(out), Path: out, SizeBytes: size,
 		CreatedAt: now, Kind: KindSQLite, SHA256: fmt.Sprintf("%x", hash.Sum(nil)),
+		series: series, scope: scope,
 	}, nil
 }
 
@@ -213,8 +250,8 @@ func List(dir string) ([]SnapshotInfo, error) {
 		if !entry.Type().IsRegular() {
 			continue
 		}
-		created, kind := managedSnapshot(name)
-		if kind == "" {
+		snapshot := managedSnapshot(name)
+		if snapshot.series == "" {
 			continue
 		}
 		info, err := entry.Info()
@@ -225,30 +262,31 @@ func List(dir string) ([]SnapshotInfo, error) {
 			return nil, err
 		}
 		if info.Mode().IsRegular() {
-			results = append(results, SnapshotInfo{Filename: name, SizeBytes: info.Size(), CreatedAt: created, Kind: kind})
+			snapshot.SizeBytes = info.Size()
+			results = append(results, snapshot)
 		}
 	}
 	slices.SortFunc(results, func(a, b SnapshotInfo) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	return results, nil
 }
 
-func managedSnapshot(name string) (time.Time, SnapshotKind) {
-	for _, format := range []struct {
-		prefix, suffix string
-		kind           SnapshotKind
-	}{
-		{manualPrefix, ".sqlite", KindSQLite},
-		{preRestorePrefix, ".sqlite", KindSQLite},
-		{exportPrefix, ".json", KindJSON},
-	} {
-		stamp, prefixed := strings.CutPrefix(name, format.prefix)
-		stamp, suffixed := strings.CutSuffix(stamp, format.suffix)
+func managedSnapshot(name string) SnapshotInfo {
+	for _, series := range []backupSeries{routineSeries, rollbackSeries, exportSeries} {
+		kind, suffix := series.fileType()
+		stamp, prefixed := strings.CutPrefix(name, string(series))
+		stamp, suffixed := strings.CutSuffix(stamp, suffix)
 		if prefixed && suffixed {
+			stamp, scope, tagged := strings.Cut(stamp, "-")
+			if tagged {
+				if _, err := hex.DecodeString(scope); err != nil || len(scope) != 32 || scope != strings.ToLower(scope) {
+					return SnapshotInfo{}
+				}
+			}
 			created, err := time.Parse(snapshotLayout, stamp)
 			if err == nil && created.Format(snapshotLayout) == stamp {
-				return created, format.kind
+				return SnapshotInfo{Filename: name, CreatedAt: created, Kind: kind, series: series, scope: scope}
 			}
 		}
 	}
-	return time.Time{}, ""
+	return SnapshotInfo{}
 }

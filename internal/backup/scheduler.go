@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,6 +41,7 @@ type ScheduleStatus struct {
 type Scheduler struct {
 	database *db.DB
 	dir      string
+	scope    string
 	options  ScheduleOptions
 	logger   *slog.Logger
 	now      func() time.Time
@@ -54,30 +55,48 @@ type Scheduler struct {
 	retryAt    time.Time
 }
 
-func NewScheduler(database *db.DB, dir string, options ScheduleOptions, logger *slog.Logger) *Scheduler {
+func NewScheduler(ctx context.Context, database *db.DB, dir string, options ScheduleOptions, logger *slog.Logger) *Scheduler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	s := &Scheduler{database: database, dir: dir, options: options, logger: logger, now: time.Now, gate: make(chan struct{}, 1)}
+	s := &Scheduler{
+		database: database, dir: dir, scope: databaseScope(database.Path()),
+		options: options, logger: logger, now: time.Now, gate: make(chan struct{}, 1),
+	}
 	snapshots, err := List(dir)
 	if err != nil {
 		s.fail("Could not inspect the backup directory.")
 	}
 	for _, snapshot := range snapshots {
+		if ctx.Err() != nil || (!s.lastSQLite.IsZero() && (!options.JSONExport || !s.lastJSON.IsZero())) {
+			break
+		}
+		if snapshot.scope != s.scope {
+			continue
+		}
 		switch {
-		case snapshot.Kind == KindJSON && s.lastJSON.IsZero():
-			s.lastJSON = snapshot.CreatedAt
-		case strings.HasPrefix(snapshot.Filename, manualPrefix) && s.lastSQLite.IsZero():
-			s.lastSQLite = snapshot.CreatedAt
+		case snapshot.series == routineSeries && s.lastSQLite.IsZero():
+			if validBackup(ctx, dir, snapshot) {
+				s.lastSQLite = snapshot.CreatedAt
+			}
+		case options.JSONExport && snapshot.series == exportSeries && s.lastJSON.IsZero():
+			if validBackup(ctx, dir, snapshot) {
+				s.lastJSON = snapshot.CreatedAt
+			}
 		}
 	}
-	if !s.lastSQLite.IsZero() {
+	if !s.lastSQLite.IsZero() && (!options.JSONExport || !s.lastJSON.IsZero()) {
 		s.lastStatus = "ok"
 	}
 	return s
 }
 
-func (s *Scheduler) List() ([]SnapshotInfo, error) { return List(s.dir) }
+func (s *Scheduler) List() ([]SnapshotInfo, error) {
+	snapshots, err := List(s.dir)
+	return slices.DeleteFunc(snapshots, func(info SnapshotInfo) bool {
+		return info.scope != "" && info.scope != s.scope
+	}), err
+}
 
 func (s *Scheduler) Status() ScheduleStatus {
 	s.mu.Lock()
@@ -142,7 +161,7 @@ func (s *Scheduler) check(ctx context.Context) {
 	}
 
 	if sqliteDue {
-		info, err := snapshotAt(ctx, s.database.Read(), s.dir, "", manualPrefix, nil, now)
+		info, err := snapshotAt(ctx, s.database.Read(), s.dir, "", s.scope, routineSeries, nil, now)
 		if err != nil {
 			s.failIfActive(ctx, "Could not create the SQLite snapshot.")
 			return
@@ -167,7 +186,7 @@ func (s *Scheduler) Create(ctx context.Context, authorize Authorize) (SnapshotIn
 		return SnapshotInfo{}, ctx.Err()
 	}
 	defer s.unlock()
-	info, err := snapshotAt(ctx, s.database.Read(), s.dir, "", manualPrefix, authorize, s.now().UTC())
+	info, err := snapshotAt(ctx, s.database.Read(), s.dir, "", s.scope, routineSeries, authorize, s.now().UTC())
 	if err != nil {
 		return SnapshotInfo{}, err
 	}
@@ -206,7 +225,7 @@ func (s *Scheduler) recordSQLite(info SnapshotInfo) {
 }
 
 func (s *Scheduler) prune(ctx context.Context) {
-	if err := s.options.Retention.Prune(ctx, s.dir, s.now().UTC()); err != nil {
+	if err := s.options.Retention.prune(ctx, s.dir, s.scope, s.now().UTC()); err != nil {
 		s.failIfActive(ctx, "Could not prune old backups.")
 		return
 	}
@@ -256,7 +275,7 @@ func (s *Scheduler) saveExport(ctx context.Context, now time.Time) (Archive, err
 	if err := errors.Join(writeErr, file.Sync(), file.Close(), ctx.Err()); err != nil {
 		return Archive{}, err
 	}
-	out := filepath.Join(s.dir, exportPrefix+archive.ExportedAt.Format(snapshotLayout)+".json")
+	out := filepath.Join(s.dir, exportSeries.filename(s.scope, archive.ExportedAt))
 	if err := publish(file.Name(), out); err != nil {
 		return Archive{}, err
 	}
