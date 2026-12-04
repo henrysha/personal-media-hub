@@ -130,7 +130,7 @@ type Querier interface {
 	SetConnectionCapabilities(ctx context.Context, arg SetConnectionCapabilitiesParams) (Connection, error)
 	SetConnectionPendingRemoval(ctx context.Context, arg SetConnectionPendingRemovalParams) error
 	SetProviderProfileMapping(ctx context.Context, arg SetProviderProfileMappingParams) (ProviderProfile, error)
-	SetProviderWatchlistCompleteAt(ctx context.Context, arg SetProviderWatchlistCompleteAtParams) error
+	SetProviderWatchlistComplete(ctx context.Context, arg SetProviderWatchlistCompleteParams) error
 	SetRunProposedRemovals(ctx context.Context, arg SetRunProposedRemovalsParams) error
 	SetSyncReviewResolution(ctx context.Context, arg SetSyncReviewResolutionParams) (int64, error)
 	SupersedeWatchEvent(ctx context.Context, arg SupersedeWatchEventParams) error

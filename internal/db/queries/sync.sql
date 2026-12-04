@@ -385,8 +385,10 @@ ORDER BY ir.created_at DESC, ir.id;
 -- name: GetSyncReviewRecord :one
 SELECT * FROM import_records WHERE id = ? AND sync_run_id IS NOT NULL AND provider_profile_id IS NOT NULL;
 
--- name: SetProviderWatchlistCompleteAt :exec
-UPDATE provider_profiles SET last_complete_watchlist_at = ? WHERE id = ?;
+-- name: SetProviderWatchlistComplete :exec
+UPDATE provider_profiles
+SET last_complete_watchlist_at = ?, last_complete_watchlist_lease_token = ?
+WHERE id = ?;
 
 -- name: SetSyncReviewResolution :execrows
 UPDATE import_records SET match_status = ?, matched_title_id = ?, matched_episode_id = ?, resolved_at = ?

@@ -168,16 +168,17 @@ type Provider struct {
 }
 
 type ProviderProfile struct {
-	ID                      string         `json:"id"`
-	ConnectionID            string         `json:"connection_id"`
-	ExternalProfileKey      string         `json:"external_profile_key"`
-	DisplayName             string         `json:"display_name"`
-	ProfileID               sql.NullString `json:"profile_id"`
-	IsKids                  int64          `json:"is_kids"`
-	CreatedAt               string         `json:"created_at"`
-	UpdatedAt               string         `json:"updated_at"`
-	IsShared                int64          `json:"is_shared"`
-	LastCompleteWatchlistAt sql.NullString `json:"last_complete_watchlist_at"`
+	ID                              string         `json:"id"`
+	ConnectionID                    string         `json:"connection_id"`
+	ExternalProfileKey              string         `json:"external_profile_key"`
+	DisplayName                     string         `json:"display_name"`
+	ProfileID                       sql.NullString `json:"profile_id"`
+	IsKids                          int64          `json:"is_kids"`
+	CreatedAt                       string         `json:"created_at"`
+	UpdatedAt                       string         `json:"updated_at"`
+	IsShared                        int64          `json:"is_shared"`
+	LastCompleteWatchlistAt         sql.NullString `json:"last_complete_watchlist_at"`
+	LastCompleteWatchlistLeaseToken sql.NullInt64  `json:"last_complete_watchlist_lease_token"`
 }
 
 type ProviderTmdbMapping struct {

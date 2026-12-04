@@ -146,8 +146,9 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 			t.Errorf("export contains excluded value %q", excluded)
 		}
 	}
-	if !bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_at":"2026-12-03T12:00:00Z"`)) {
-		t.Fatal("archive omitted the authoritative watchlist timestamp")
+	if !bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_at":"2026-12-03T12:00:00Z"`)) ||
+		!bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_lease_token":1`)) {
+		t.Fatal("archive omitted the authoritative watchlist ordering")
 	}
 	if !bytes.Contains(archive.Tables["subscription_price_periods"], []byte("9007199254740993")) {
 		t.Fatal("amount_minor lost integer precision")

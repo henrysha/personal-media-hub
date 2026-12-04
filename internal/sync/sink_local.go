@@ -303,7 +303,7 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			return err
 		}
 		if batch.Status == StatusComplete {
-			if err := recordCompleteWatchlists(ctx, q, seen, profileMap, batch.FinishedAt); err != nil {
+			if err := recordCompleteWatchlists(ctx, q, seen, profileMap, batch.FinishedAt, fence.LeaseToken); err != nil {
 				return fmt.Errorf("record authoritative watchlist: %w", err)
 			}
 		}

@@ -214,6 +214,16 @@ func TestCollectorReviewUsesVerifiedBatchProfileScope(t *testing.T) {
 }
 
 func TestCollectorReviewDoesNotOverrideNewerCompleteWatchlist(t *testing.T) {
+	t.Run("later timestamp", func(t *testing.T) {
+		testCollectorReviewDoesNotOverrideCompleteWatchlist(t, 3*time.Millisecond)
+	})
+	t.Run("equal timestamp and later lease", func(t *testing.T) {
+		testCollectorReviewDoesNotOverrideCompleteWatchlist(t, 0)
+	})
+}
+
+func testCollectorReviewDoesNotOverrideCompleteWatchlist(t *testing.T, snapshotDelay time.Duration) {
+	t.Helper()
 	h := newLibHarness(t)
 	now := h.srv.clock()
 	connID, _ := seedSyncConnectionForAPI(t, h.srv, now)
@@ -233,6 +243,18 @@ func TestCollectorReviewDoesNotOverrideNewerCompleteWatchlist(t *testing.T) {
 			{SourceKey: "included", MatchStatus: "needs_review", SanitizedPayloadJSON: json.RawMessage(`{"title":"Included film"}`)},
 		},
 	}
+	emptyAssertion := &collect.PageAssertion{
+		AuthenticatedMarkerSeen: true, EmptyStateSentinelSeen: true, ObservedURL: "https://www.netflix.com",
+	}
+	earlier := batch
+	earlier.SyncRunID = "earlier-complete-source-profile"
+	earlier.Status = collect.StatusComplete
+	earlier.StagedRecords = nil
+	earlier.Assertion = emptyAssertion
+	if summary := commitReviewBatch(t, h, connID, earlier); summary.Status != "complete" {
+		t.Fatalf("earlier same-time snapshot was not authoritative: %+v", summary)
+	}
+
 	if summary := commitReviewBatch(t, h, connID, batch); summary.RecordsStaged != 3 {
 		t.Fatalf("staged watchlist batch: %+v", summary)
 	}
@@ -264,9 +286,7 @@ func TestCollectorReviewDoesNotOverrideNewerCompleteWatchlist(t *testing.T) {
 
 	newer := batch
 	newer.StagedRecords = nil
-	newer.Assertion = &collect.PageAssertion{
-		AuthenticatedMarkerSeen: true, EmptyStateSentinelSeen: true, ObservedURL: "https://www.netflix.com",
-	}
+	newer.Assertion = emptyAssertion
 	newer.FinishedAt = now.Add(time.Millisecond)
 	newer.SyncRunID = "complete-other-profile"
 	newer.SnapshotProfileKey = other.ExternalProfileKey
@@ -283,7 +303,7 @@ func TestCollectorReviewDoesNotOverrideNewerCompleteWatchlist(t *testing.T) {
 		t.Fatal("unrelated complete and same-profile partial snapshots blocked materialization")
 	}
 
-	newer.FinishedAt = now.Add(3 * time.Millisecond)
+	newer.FinishedAt = now.Add(snapshotDelay)
 	newer.SyncRunID = "complete-source-profile"
 	newer.Status = collect.StatusComplete
 	newer.WatchlistItems = []collect.WatchlistObservation{{ExternalProfileKey: source.ExternalProfileKey, TitleID: "still-reviewable-title"}}

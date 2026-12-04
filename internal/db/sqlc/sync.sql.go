@@ -470,7 +470,7 @@ func (q *Queries) GetProfileProviderWatchlistItem(ctx context.Context, arg GetPr
 }
 
 const getProviderProfile = `-- name: GetProviderProfile :one
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
 FROM provider_profiles
 WHERE id = ?
 `
@@ -489,12 +489,13 @@ func (q *Queries) GetProviderProfile(ctx context.Context, id string) (ProviderPr
 		&i.UpdatedAt,
 		&i.IsShared,
 		&i.LastCompleteWatchlistAt,
+		&i.LastCompleteWatchlistLeaseToken,
 	)
 	return i, err
 }
 
 const getProviderProfileByExternalKey = `-- name: GetProviderProfileByExternalKey :one
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
 FROM provider_profiles
 WHERE connection_id = ? AND external_profile_key = ?
 `
@@ -518,6 +519,7 @@ func (q *Queries) GetProviderProfileByExternalKey(ctx context.Context, arg GetPr
 		&i.UpdatedAt,
 		&i.IsShared,
 		&i.LastCompleteWatchlistAt,
+		&i.LastCompleteWatchlistLeaseToken,
 	)
 	return i, err
 }
@@ -986,7 +988,7 @@ func (q *Queries) ListProfileProviderWatchlist(ctx context.Context, profileID sq
 }
 
 const listProviderProfilesByConnection = `-- name: ListProviderProfilesByConnection :many
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
 FROM provider_profiles
 WHERE connection_id = ?
 ORDER BY display_name ASC, id ASC
@@ -1012,6 +1014,7 @@ func (q *Queries) ListProviderProfilesByConnection(ctx context.Context, connecti
 			&i.UpdatedAt,
 			&i.IsShared,
 			&i.LastCompleteWatchlistAt,
+			&i.LastCompleteWatchlistLeaseToken,
 		); err != nil {
 			return nil, err
 		}
@@ -1207,7 +1210,7 @@ UPDATE provider_profiles
 SET profile_id = ?,
     updated_at = ?
 WHERE id = ?
-RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
+RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
 `
 
 type MapProviderProfileParams struct {
@@ -1230,6 +1233,7 @@ func (q *Queries) MapProviderProfile(ctx context.Context, arg MapProviderProfile
 		&i.UpdatedAt,
 		&i.IsShared,
 		&i.LastCompleteWatchlistAt,
+		&i.LastCompleteWatchlistLeaseToken,
 	)
 	return i, err
 }
@@ -1464,7 +1468,7 @@ func (q *Queries) SetConnectionPendingRemoval(ctx context.Context, arg SetConnec
 
 const setProviderProfileMapping = `-- name: SetProviderProfileMapping :one
 UPDATE provider_profiles SET profile_id = ?, is_shared = ?, updated_at = ?
-WHERE id = ? AND connection_id = ? RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
+WHERE id = ? AND connection_id = ? RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
 `
 
 type SetProviderProfileMappingParams struct {
@@ -1495,21 +1499,25 @@ func (q *Queries) SetProviderProfileMapping(ctx context.Context, arg SetProvider
 		&i.UpdatedAt,
 		&i.IsShared,
 		&i.LastCompleteWatchlistAt,
+		&i.LastCompleteWatchlistLeaseToken,
 	)
 	return i, err
 }
 
-const setProviderWatchlistCompleteAt = `-- name: SetProviderWatchlistCompleteAt :exec
-UPDATE provider_profiles SET last_complete_watchlist_at = ? WHERE id = ?
+const setProviderWatchlistComplete = `-- name: SetProviderWatchlistComplete :exec
+UPDATE provider_profiles
+SET last_complete_watchlist_at = ?, last_complete_watchlist_lease_token = ?
+WHERE id = ?
 `
 
-type SetProviderWatchlistCompleteAtParams struct {
-	LastCompleteWatchlistAt sql.NullString `json:"last_complete_watchlist_at"`
-	ID                      string         `json:"id"`
+type SetProviderWatchlistCompleteParams struct {
+	LastCompleteWatchlistAt         sql.NullString `json:"last_complete_watchlist_at"`
+	LastCompleteWatchlistLeaseToken sql.NullInt64  `json:"last_complete_watchlist_lease_token"`
+	ID                              string         `json:"id"`
 }
 
-func (q *Queries) SetProviderWatchlistCompleteAt(ctx context.Context, arg SetProviderWatchlistCompleteAtParams) error {
-	_, err := q.db.ExecContext(ctx, setProviderWatchlistCompleteAt, arg.LastCompleteWatchlistAt, arg.ID)
+func (q *Queries) SetProviderWatchlistComplete(ctx context.Context, arg SetProviderWatchlistCompleteParams) error {
+	_, err := q.db.ExecContext(ctx, setProviderWatchlistComplete, arg.LastCompleteWatchlistAt, arg.LastCompleteWatchlistLeaseToken, arg.ID)
 	return err
 }
 
@@ -1717,7 +1725,7 @@ ON CONFLICT(connection_id, external_profile_key) DO UPDATE SET
     display_name = excluded.display_name,
     is_kids = excluded.is_kids,
     updated_at = excluded.updated_at
-RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
+RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
 `
 
 type UpsertProviderProfileParams struct {
@@ -1755,6 +1763,7 @@ func (q *Queries) UpsertProviderProfile(ctx context.Context, arg UpsertProviderP
 		&i.UpdatedAt,
 		&i.IsShared,
 		&i.LastCompleteWatchlistAt,
+		&i.LastCompleteWatchlistLeaseToken,
 	)
 	return i, err
 }

@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -303,20 +304,36 @@ func planWatchlistRemovals(ctx context.Context, q *sqlc.Queries, seen map[string
 	return missing, massDrop, nil
 }
 
-func recordCompleteWatchlists(ctx context.Context, q *sqlc.Queries, seen map[string]map[string]bool, profiles map[string]sqlc.ProviderProfile, finished time.Time) error {
+// compareCompleteWatchlist compares the stored complete snapshot to a run
+// on the same connection. The lease token breaks ties in reported time.
+func compareCompleteWatchlist(profile sqlc.ProviderProfile, finished time.Time, leaseToken int64) (int, error) {
+	if !profile.LastCompleteWatchlistAt.Valid {
+		return -1, nil
+	}
+	previous, err := time.Parse(time.RFC3339, profile.LastCompleteWatchlistAt.String)
+	if err != nil {
+		return 0, fmt.Errorf("parse complete watchlist timestamp: %w", err)
+	}
+	if order := previous.Compare(finished); order != 0 {
+		return order, nil
+	}
+	return cmp.Compare(profile.LastCompleteWatchlistLeaseToken.Int64, leaseToken), nil
+}
+
+func recordCompleteWatchlists(ctx context.Context, q *sqlc.Queries, seen map[string]map[string]bool, profiles map[string]sqlc.ProviderProfile, finished time.Time, leaseToken int64) error {
 	for key := range seen {
 		profile := profiles[key]
-		if profile.LastCompleteWatchlistAt.Valid {
-			previous, err := time.Parse(time.RFC3339, profile.LastCompleteWatchlistAt.String)
-			if err != nil {
-				return fmt.Errorf("parse complete watchlist timestamp: %w", err)
-			}
-			if !finished.After(previous) {
-				continue
-			}
+		order, err := compareCompleteWatchlist(profile, finished, leaseToken)
+		if err != nil {
+			return err
 		}
-		if err := q.SetProviderWatchlistCompleteAt(ctx, sqlc.SetProviderWatchlistCompleteAtParams{
-			ID: profile.ID, LastCompleteWatchlistAt: nullString(finished.UTC().Format(time.RFC3339Nano)),
+		if order >= 0 {
+			continue
+		}
+		if err := q.SetProviderWatchlistComplete(ctx, sqlc.SetProviderWatchlistCompleteParams{
+			ID:                              profile.ID,
+			LastCompleteWatchlistAt:         nullString(finished.UTC().Format(time.RFC3339Nano)),
+			LastCompleteWatchlistLeaseToken: sql.NullInt64{Int64: leaseToken, Valid: true},
 		}); err != nil {
 			return err
 		}
