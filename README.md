@@ -41,7 +41,7 @@ Use **Collector review** in History or Settings to match unresolved provider obs
 
 ## Backups & Restore
 
-Settings can create and list SQLite snapshots, download a versioned household JSON archive, and restore an archive up to 10 MiB. Unlock every PIN-protected profile in the current session before creating a snapshot, exporting, or restoring. JSON archives exclude profile PIN hashes, sessions, application secrets, and transient availability.
+While `mediahub serve` runs, it creates a hot SQLite snapshot every 24 hours and catches up after startup or sleep. Settings shows the last successful SQLite backup, backup health, retention limits, and recent files. It also supports manual snapshots, JSON downloads, and JSON restores up to 10 MiB. Unlock every PIN-protected profile before using those manual controls.
 
 ```bash
 ./bin/mediahub backup
@@ -49,14 +49,7 @@ Settings can create and list SQLite snapshots, download a versioned household JS
 ./bin/mediahub restore /path/to/archive.json
 ```
 
-The CLI uses `DATA_DIR`, `DATABASE_PATH`, and `BACKUP_DIR` from the environment. Snapshots contain the full SQLite database and default to `<DataDir>/backups/`. Every restore writes a pre-restore snapshot before replacing household data. The CLI also accepts JSON archives larger than the Settings upload limit.
-
-Use these steps to recover from a `.sqlite` snapshot, including a pre-restore snapshot.
-
-1. Stop `mediahub` and any other process using the database.
-2. Move the old database and any matching `-wal` and `-shm` sidecar files to a safe location. For the default database, those sidecars are `media.sqlite-wal` and `media.sqlite-shm`.
-3. Copy the snapshot to `DATABASE_PATH` (default `./data/db/media.sqlite`) with mode `0600`, for example with `install -m 600 /path/to/snapshot.sqlite ./data/db/media.sqlite`.
-4. Restart `mediahub`.
+The CLI uses `DATA_DIR`, `DATABASE_PATH`, and `BACKUP_DIR` from the environment. For retention settings, encrypted off-device copies, and step-by-step recovery and verification, see the [disaster recovery runbook](docs/disaster-recovery.md).
 
 ## Development & Build
 

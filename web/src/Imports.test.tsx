@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -9,6 +10,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearCSRFToken } from './api/client';
+import { setHostUnavailable } from './offline/connection';
 import { createAppRouter } from './router';
 
 function jsonResponse(body: unknown, status = 200) {
@@ -59,6 +61,7 @@ describe('ImportsPage (Settings & Imports)', () => {
   afterEach(() => {
     cleanup();
     clearCSRFToken();
+    setHostUnavailable(false);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -69,9 +72,11 @@ describe('ImportsPage (Settings & Imports)', () => {
       filename: 'snapshot-test.sqlite',
       created_at: '2026-01-01T12:00:00Z',
       size_bytes: 4096,
+      kind: 'sqlite',
       sha256: 'abc',
     };
     const beforeRestore = { ...manual, filename: 'pre-restore-test.sqlite' };
+    const savedExport = { ...manual, filename: 'export-test.json', kind: 'json' };
     const archive = '{"schema_version":1,"tables":{"prices":[9007199254740993]}}';
     const file = new File([archive], filename, { type: 'application/json' });
     const createObjectURL = vi.fn(() => 'blob:household-export');
@@ -85,7 +90,7 @@ describe('ImportsPage (Settings & Imports)', () => {
       expect(this.href).toBe('blob:household-export');
     });
     let restoreCalls = 0;
-    let snapshots = [manual];
+    let snapshots = [manual, savedExport];
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const headers = new Headers(init?.headers);
       if (url === '/api/health') return jsonResponse({ status: 'ok' });
@@ -96,7 +101,10 @@ describe('ImportsPage (Settings & Imports)', () => {
         expect(headers.get('X-CSRF-Token')).toBe(baseSession.csrf_token);
         return jsonResponse(manual, 201);
       }
-      if (url === '/api/backups') return jsonResponse({ snapshots });
+      if (url === '/api/backups') return jsonResponse({
+        snapshots, enabled: true, last_status: 'ok', last_backup_at: manual.created_at,
+        next_backup_at: '2026-01-02T12:00:00Z', retention_count: 30, retention_days: 14,
+      });
       if (url === '/api/export') {
         return new Response(archive, {
           headers: { 'Content-Disposition': `attachment; filename="${filename}"` },
@@ -107,14 +115,20 @@ describe('ImportsPage (Settings & Imports)', () => {
         expect(headers.get('X-CSRF-Token')).toBe(baseSession.csrf_token);
         expect(headers.get('Content-Type')).toBe('application/json');
         expect(init.body).toBe(file);
-        snapshots = [beforeRestore, manual];
+        snapshots = [beforeRestore, manual, savedExport];
         return jsonResponse({ pre_restore_backup: beforeRestore });
       }
       return jsonResponse({ detail: 'Unexpected request' }, 404);
     });
 
     renderApp('/settings');
-    await screen.findByRole('list', { name: 'SQLite snapshots' });
+    await screen.findByRole('list', { name: 'Recent backups' });
+    expect(screen.getByText('Daily backups enabled')).toBeInTheDocument();
+    expect(screen.getByText('Healthy')).toBeInTheDocument();
+    expect(screen.getByText('Last SQLite backup').nextElementSibling?.querySelector('time')).toHaveAttribute('datetime', manual.created_at);
+    expect(screen.getByText('Next backup due').nextElementSibling?.querySelector('time')).toHaveAttribute('datetime', '2026-01-02T12:00:00Z');
+    expect(screen.getByText('30 per format · 14 days')).toBeInTheDocument();
+    expect(screen.getByText('JSON archive')).toBeInTheDocument();
     expect(screen.getByText('snapshot-test.sqlite')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Create backup snapshot' }));
     await screen.findByText(/Snapshot created/);
@@ -138,6 +152,31 @@ describe('ImportsPage (Settings & Imports)', () => {
     expect(screen.getByText('pre-restore-test.sqlite')).toBeInTheDocument();
     expect(restoreCalls).toBe(1);
     expect(restoreButton).toBeDisabled();
+  });
+
+  it('shows a failed backup and disables backup and restore controls offline', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/health') return jsonResponse({ status: 'ok' });
+      if (url === '/api/auth/session') return jsonResponse(baseSession);
+      if (url === '/api/profiles') return jsonResponse({ profiles: baseProfiles });
+      if (String(url).startsWith('/api/imports?')) return jsonResponse({ jobs: [] });
+      if (url === '/api/backups') return jsonResponse({
+        snapshots: [], enabled: false, last_status: 'failed', last_error: 'Could not prune old backups.',
+        retention_count: 0, retention_days: 0,
+      });
+      return jsonResponse({ detail: 'Unexpected request' }, 404);
+    });
+    renderApp('/settings');
+    await screen.findByText('Backup failed');
+    expect(screen.getByText('Could not prune old backups.')).toBeInTheDocument();
+    expect(screen.getByText('No automatic limits')).toBeInTheDocument();
+    expect(screen.getByText('Automatic backups disabled')).toBeInTheDocument();
+
+    act(() => setHostUnavailable(true));
+    expect(screen.getByRole('button', { name: 'Create backup snapshot' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Download lossless JSON export' })).toBeDisabled();
+    expect(screen.getByLabelText('Restore archive (max 10 MiB)')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Restore household data' })).toBeDisabled();
   });
 
   it('shows restore rejection and keeps the selected file available to retry', async () => {

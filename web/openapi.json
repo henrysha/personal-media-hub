@@ -1484,15 +1484,52 @@
       "ListBackupsOutputBody": {
         "additionalProperties": false,
         "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "last_backup_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_status": {
+            "enum": [
+              "ok",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "next_backup_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "retention_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retention_days": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "snapshots": {
             "items": {
               "$ref": "#/components/schemas/SnapshotInfo"
             },
             "type": "array"
+          },
+          "snapshots_error": {
+            "type": "string"
           }
         },
         "required": [
-          "snapshots"
+          "snapshots",
+          "enabled",
+          "retention_count",
+          "retention_days"
         ],
         "type": "object"
       },
@@ -2997,6 +3034,13 @@
           "filename": {
             "type": "string"
           },
+          "kind": {
+            "enum": [
+              "sqlite",
+              "json"
+            ],
+            "type": "string"
+          },
           "sha256": {
             "type": "string"
           },
@@ -3008,7 +3052,8 @@
         "required": [
           "filename",
           "size_bytes",
-          "created_at"
+          "created_at",
+          "kind"
         ],
         "type": "object"
       },
@@ -4098,7 +4143,14 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "401": {
             "content": {
@@ -4121,7 +4173,7 @@
             "description": "Internal Server Error"
           }
         },
-        "summary": "List SQLite snapshots",
+        "summary": "List recent backups and their schedule status",
         "tags": [
           "Backups"
         ]

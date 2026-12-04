@@ -40,11 +40,15 @@ type Config struct {
 	TrustedProxies []string
 
 	// Storage & logging
-	DataDir        string
-	DatabasePath   string
-	PosterCacheDir string
-	BackupDir      string
-	LogLevel       string
+	DataDir                 string
+	DatabasePath            string
+	PosterCacheDir          string
+	BackupDir               string
+	LogLevel                string
+	BackupScheduleEnabled   bool
+	BackupJSONExportEnabled bool
+	BackupRetentionDays     int
+	BackupMaxCount          int
 
 	// Phase 1 household authentication (C1)
 	AuthSecret            string
@@ -110,6 +114,9 @@ func Load(getenv func(string) string, args []string) (Config, error) {
 		DatabasePath:          envOrDefault(getenv, "DATABASE_PATH", DefaultDatabasePath),
 		PosterCacheDir:        envOrDefault(getenv, "POSTER_CACHE_DIR", DefaultPosterCacheDir),
 		BackupDir:             envOrDefault(getenv, "BACKUP_DIR", DefaultBackupDir),
+		BackupScheduleEnabled: true,
+		BackupRetentionDays:   30,
+		BackupMaxCount:        30,
 		LogLevel:              strings.ToLower(envOrDefault(getenv, "LOG_LEVEL", DefaultLogLevel)),
 		AuthSecret:            getenv("AUTH_SECRET"),
 		HouseholdPasswordHash: getenv("HOUSEHOLD_PASSWORD_HASH"),
@@ -122,6 +129,37 @@ func Load(getenv func(string) string, args []string) (Config, error) {
 		AsideCLIPath:          strings.TrimSpace(getenv("ASIDE_CLI_PATH")),
 		PlaywrightRunnerPath:  strings.TrimSpace(getenv("PLAYWRIGHT_RUNNER_PATH")),
 		SyncIngestToken:       getenv("SYNC_INGEST_TOKEN"),
+	}
+
+	for _, setting := range []struct {
+		key string
+		dst *bool
+	}{
+		{"BACKUP_SCHEDULE_ENABLED", &cfg.BackupScheduleEnabled},
+		{"BACKUP_JSON_EXPORT_ENABLED", &cfg.BackupJSONExportEnabled},
+	} {
+		if raw := strings.TrimSpace(getenv(setting.key)); raw != "" {
+			value, err := strconv.ParseBool(raw)
+			if err != nil {
+				return Config{}, fmt.Errorf("invalid %s: expected a boolean", setting.key)
+			}
+			*setting.dst = value
+		}
+	}
+	for _, setting := range []struct {
+		key string
+		dst *int
+	}{
+		{"BACKUP_RETENTION_DAYS", &cfg.BackupRetentionDays},
+		{"BACKUP_MAX_COUNT", &cfg.BackupMaxCount},
+	} {
+		if raw := strings.TrimSpace(getenv(setting.key)); raw != "" {
+			value, err := strconv.ParseInt(raw, 10, 32)
+			if err != nil || value < 0 {
+				return Config{}, fmt.Errorf("invalid %s: expected a nonnegative integer", setting.key)
+			}
+			*setting.dst = int(value)
+		}
 	}
 
 	if rawPort := strings.TrimSpace(getenv("APP_PORT")); rawPort != "" {

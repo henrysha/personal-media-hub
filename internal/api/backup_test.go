@@ -117,10 +117,16 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	var manual backup.SnapshotInfo
 	source.must("POST", "/api/backups", "", 201, &manual)
 	var list struct {
+		backup.ScheduleStatus
 		Snapshots []backup.SnapshotInfo `json:"snapshots"`
 	}
-	source.must("GET", "/api/backups", "", 200, &list)
-	if len(list.Snapshots) != 1 || list.Snapshots[0].Filename != manual.Filename || manual.SHA256 == "" {
+	response := source.do("GET", "/api/backups", "")
+	if err := json.Unmarshal(response.Body.Bytes(), &list); err != nil || response.Code != 200 ||
+		response.Header().Get("Cache-Control") != "no-store" || strings.Contains(response.Body.String(), source.srv.snapshotsDirectory()) {
+		t.Fatalf("backup list status %d, headers %v, body %s, error %v", response.Code, response.Header(), response.Body, err)
+	}
+	if len(list.Snapshots) != 1 || list.Snapshots[0].Filename != manual.Filename || list.Snapshots[0].Kind != backup.KindSQLite ||
+		manual.SHA256 == "" || list.LastStatus != "ok" || list.LastBackupAt == nil || !list.LastBackupAt.Equal(manual.CreatedAt) {
 		t.Fatalf("unexpected snapshot metadata: %+v and %+v", manual, list.Snapshots)
 	}
 
@@ -473,8 +479,11 @@ func TestRestoreRejectsInvalidPayloadsAndFailedBackup(t *testing.T) {
 	if err != nil || len(snapshots) != 0 {
 		t.Fatalf("invalid requests created snapshots: %v, error %v", snapshots, err)
 	}
-	h.srv.backupDir = filepath.Join(t.TempDir(), "blocked-directory")
-	if err := os.WriteFile(h.srv.backupDir, nil, 0o600); err != nil {
+	dir := h.srv.snapshotsDirectory()
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h.must("POST", "/api/restore", strings.Replace(valid, "Before restore", "After restore", 1), 500, nil)

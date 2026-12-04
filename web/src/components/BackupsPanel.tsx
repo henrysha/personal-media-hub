@@ -18,6 +18,7 @@ export function BackupsPanel() {
     queryKey: ['backups'],
     queryFn: ({ signal }) => listBackups(signal),
     retry: false,
+    refetchInterval: offline ? false : 60_000,
   });
   const backup = useMutation({
     mutationFn: createBackup,
@@ -38,6 +39,11 @@ export function BackupsPanel() {
   });
   const fileTooLarge = file !== null && file.size > MAX_RESTORE_BYTES;
   const busy = offline || backup.isPending || download.isPending || restore.isPending;
+  const status = snapshots.data;
+  const retentionLimits = status ? [
+    status.retention_count ? `${status.retention_count} per format` : '',
+    status.retention_days ? `${status.retention_days} days` : '',
+  ].filter(Boolean) : [];
 
   function submitRestore(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -48,6 +54,37 @@ export function BackupsPanel() {
     <section aria-labelledby="backups-title" className="space-y-6 rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-sm">
       <h2 id="backups-title" className="text-xl font-semibold text-white">Backups and restore</h2>
 
+      {status && (
+        <div className="space-y-3 text-sm text-slate-300">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>{status.enabled ? 'Daily backups enabled' : 'Automatic backups disabled'}</span>
+            {status.last_status === 'ok' && (
+              <span className="rounded-full bg-emerald-950 px-2.5 py-1 font-medium text-emerald-200">Healthy</span>
+            )}
+            {status.last_status === 'failed' && (
+              <span className="rounded-full bg-rose-950 px-2.5 py-1 font-medium text-rose-200">Backup failed</span>
+            )}
+          </div>
+          <dl className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <dt className="font-medium text-slate-100">Last SQLite backup</dt>
+              <dd>{status.last_backup_at ? <BackupTime value={status.last_backup_at} /> : 'None yet'}</dd>
+            </div>
+            {status.next_backup_at && (
+              <div>
+                <dt className="font-medium text-slate-100">Next backup due</dt>
+                <dd><BackupTime value={status.next_backup_at} /></dd>
+              </div>
+            )}
+            <div>
+              <dt className="font-medium text-slate-100">Retention</dt>
+              <dd>{retentionLimits.length ? retentionLimits.join(' · ') : 'No automatic limits'}</dd>
+            </div>
+          </dl>
+          {status.last_error && <ErrorAlert message={status.last_error} />}
+        </div>
+      )}
+
       <div className="space-y-2">
         <button type="button" className={buttonClass} disabled={busy} title={offline ? OFFLINE_MESSAGE : undefined} onClick={() => backup.mutate()}>
           {backup.isPending ? 'Creating snapshot…' : 'Create backup snapshot'}
@@ -56,13 +93,15 @@ export function BackupsPanel() {
         {backup.isError && <ErrorAlert message={errorMessage(backup.error, 'Could not create the snapshot.')} />}
         {snapshots.isPending && <p className="text-sm text-slate-300">Loading snapshots…</p>}
         {snapshots.isError && <ErrorAlert message={errorMessage(snapshots.error, 'Could not list snapshots.')} />}
-        {snapshots.data?.snapshots.length === 0 && <p className="text-sm text-slate-300">No SQLite snapshots yet.</p>}
+        {status?.snapshots_error && <ErrorAlert message={status.snapshots_error} />}
+        {status?.snapshots.length === 0 && !status.snapshots_error && <p className="text-sm text-slate-300">No saved backups yet.</p>}
         {Boolean(snapshots.data?.snapshots.length) && (
-          <ul aria-label="SQLite snapshots" className="max-h-48 space-y-2 overflow-auto text-sm text-slate-300">
+          <ul aria-label="Recent backups" className="max-h-48 space-y-2 overflow-auto text-sm text-slate-300">
             {snapshots.data?.snapshots.map((snapshot) => (
               <li key={snapshot.filename} className="flex flex-wrap gap-x-3">
                 <span className="break-all font-mono">{snapshot.filename}</span>
-                <time dateTime={snapshot.created_at}>{new Date(snapshot.created_at).toLocaleString()}</time>
+                <span>{snapshot.kind === 'json' ? 'JSON archive' : 'SQLite snapshot'}</span>
+                <BackupTime value={snapshot.created_at} />
                 <span>{snapshot.size_bytes.toLocaleString()} bytes</span>
               </li>
             ))}
@@ -88,7 +127,7 @@ export function BackupsPanel() {
             ref={input}
             type="file"
             accept=".json,application/json"
-            disabled={restore.isPending}
+            disabled={busy}
             onChange={(event) => {
               setFile(event.target.files?.[0] ?? null);
               setConfirmed(false);
@@ -98,7 +137,7 @@ export function BackupsPanel() {
           />
         </label>
         <label className="flex items-start gap-2 text-sm text-slate-200">
-          <input type="checkbox" checked={confirmed} disabled={!file || fileTooLarge || restore.isPending} onChange={(event) => setConfirmed(event.target.checked)} />
+          <input type="checkbox" checked={confirmed} disabled={!file || fileTooLarge || busy} onChange={(event) => setConfirmed(event.target.checked)} />
           I confirm that this archive will replace the current household data.
         </label>
         <button type="submit" className={buttonClass} disabled={!file || !confirmed || fileTooLarge || busy} title={offline ? OFFLINE_MESSAGE : undefined}>
@@ -114,4 +153,8 @@ export function BackupsPanel() {
       </form>
     </section>
   );
+}
+
+function BackupTime({ value }: { value: string }) {
+  return <time dateTime={value}>{new Date(value).toLocaleString()}</time>;
 }
