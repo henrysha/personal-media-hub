@@ -622,6 +622,41 @@ func (q *Queries) GetUnmappedEvent(ctx context.Context, id string) (WatchEvent, 
 	return i, err
 }
 
+const hasPendingSyncObservation = `-- name: HasPendingSyncObservation :one
+SELECT EXISTS (
+    SELECT 1 FROM import_records AS ir
+    JOIN sync_runs AS sr ON sr.id = ir.sync_run_id
+    WHERE sr.connection_id = ?1
+      AND sr.capability = ?2
+      AND ir.provider_profile_id IS ?3
+      AND ir.target_profile_id IS ?4
+      AND ir.match_status = 'needs_review'
+      AND json_remove(ir.sanitized_payload_json, '$.observed_at') =
+          json_remove(?5, '$.observed_at')
+)
+`
+
+type HasPendingSyncObservationParams struct {
+	ConnectionID      string         `json:"connection_id"`
+	Capability        string         `json:"capability"`
+	ProviderProfileID sql.NullString `json:"provider_profile_id"`
+	TargetProfileID   sql.NullString `json:"target_profile_id"`
+	Payload           interface{}    `json:"payload"`
+}
+
+func (q *Queries) HasPendingSyncObservation(ctx context.Context, arg HasPendingSyncObservationParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasPendingSyncObservation,
+		arg.ConnectionID,
+		arg.Capability,
+		arg.ProviderProfileID,
+		arg.TargetProfileID,
+		arg.Payload,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertProviderWatchEvent = `-- name: InsertProviderWatchEvent :execrows
 INSERT INTO watch_events (
     id, profile_id, provider_profile_id, title_id, episode_id, provider_id, sync_run_id,

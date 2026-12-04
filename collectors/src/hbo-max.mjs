@@ -8,7 +8,7 @@ export const provider = {
   profileOptions: '[role="menu"] [role="menuitemradio"], [data-testid="profile-select"] [role="button"]',
 };
 
-export function inspectPage({ capability, profileName, profileOptions }) {
+export function inspectPage({ capability, profileOptions }) {
   const q = (selector, root = document) => root.querySelector(selector);
   const all = (selector, root = document) => [...root.querySelectorAll(selector)];
   const clean = (value) => (value || '').replace(/[\u2066-\u2069]/g, '').trim();
@@ -16,16 +16,22 @@ export function inspectPage({ capability, profileName, profileOptions }) {
   const button = nav && q('[data-testid="profile_button"]', nav);
   const options = all(profileOptions).map((el, index) => ({
     index, name: clean(q('img[alt]', el)?.getAttribute('alt') || el.textContent),
+    key: el.getAttribute('data-profile-id') || '',
     selected: el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-current') === 'true',
   }));
-  const profile = options.find(({ selected }) => selected)?.name ||
+  const selected = options.filter((option) => option.selected);
+  const activeKey = button?.getAttribute('data-profile-id');
+  const profile = selected[0]?.name ||
     clean(button && (q('img[alt]', button)?.getAttribute('alt') || button.textContent));
   const page = {
     signedOut: /\/(?:login|sign-in)(?:\/|$)/.test(location.pathname) || !!q('input[type="password"]'),
     authenticated: !!(button && q('[data-testid="my-stuff_button"]', nav)),
     profile: /^(?:Profile Menu|Profile)$/i.test(profile) ? '' : profile,
     gate: /\/profile-select\/?$/.test(location.pathname),
-    options: options.filter(({ name }) => name && name === profileName),
+    options,
+    profileRoster: options.length > 0,
+    profileKey: activeKey || selected[0]?.key || '',
+    profileAmbiguous: selected.length > 1 || !!(activeKey && selected[0]?.key && selected[0].key !== activeKey),
   };
   if (page.signedOut || !/^\/my-stuff\/?$/.test(location.pathname)) return page;
 
@@ -41,6 +47,8 @@ export function inspectPage({ capability, profileName, profileOptions }) {
   };
   page.empty = watchlist && visibleMarker('[data-testid="empty_my_list_tab_title"]') &&
     visibleMarker('[data-testid="empty_my_list_tab_text"]');
+  // The populated grid has no verified end marker or total count.
+  page.partial = watchlist && !page.empty;
   const cards = grid ? all('a[data-testid$="_tile"]', grid) : [];
   page.rows = cards.filter((el) => !el.closest('[data-testid="my-stuff-page-rail-for-you_rail"]')).map((el) => {
     if (!URL.canParse(el.href)) return null;

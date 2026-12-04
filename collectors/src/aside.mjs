@@ -6,8 +6,8 @@ async function collect(input, browser) {
     return result({}, fallback, 'invalid_collect_input');
   }
   const end = Date.now() + input.timeoutMs;
-  const profileName = targetName(input);
-  const inspectArgs = { capability: input.capability, profileName, profileOptions: provider.profileOptions };
+  let identity = input;
+  const inspectArgs = { capability: input.capability, profileOptions: provider.profileOptions };
 
   let tab;
   let url = fallback;
@@ -51,25 +51,37 @@ async function collect(input, browser) {
     } while (true);
   };
   const click = (locator) => bounded((timeout) => locator.click({ timeout }));
-  const showProfileMenu = async () => {
+  const requireRoster = !!provider.profileOptions;
+  const identityIssue = (page) => profileIssue(page, identity, requireRoster);
+  const profileReady = (page) => page.authenticated && !identityIssue(page);
+  const usable = () => !snapshot.signedOut && !snapshot.blocked && trusted(url);
+  const inspectProfileMenu = async () => {
+    if (!usable() || !provider.profileMenu || snapshot.gate ||
+        (requireRoster ? snapshot.profileRoster : snapshot.authenticated)) return;
     const menu = tab.locator(provider.profileMenu);
     if (await bounded(() => menu.isVisible())) {
       await click(menu);
-      await waitFor((page) => provider.openMenuForAuth ? page.authenticated :
-        page.options?.length || (!profileName && page.profile), 1500);
+      await waitFor((page) => requireRoster ? page.profileRoster : page.authenticated, 1500);
     }
   };
-  let expectedProfile = profileName;
-  const profileReady = (page) => page.authenticated && page.profile && (!expectedProfile || page.profile === expectedProfile);
 
   async function selectProfile() {
     await waitFor((page) => page.authenticated || page.gate || provider.openMenuForAuth && !!page.profile);
-    if (snapshot.signedOut || snapshot.blocked || !trusted(url)) return;
-    if (provider.profileMenu && !snapshot.gate && !profileReady(snapshot)) await showProfileMenu();
-    if (snapshot.signedOut || snapshot.blocked || !trusted(url) || !provider.profileOptions || profileReady(snapshot)) return;
-    if (snapshot.options?.length !== 1) return;
-    await click(tab.locator(provider.profileOptions).nth(snapshot.options[0].index));
-    await waitFor(profileReady);
+    await inspectProfileMenu();
+    if (!usable() || !requireRoster || profileReady(snapshot)) return;
+    const issue = identityIssue(snapshot);
+    if (issue === "ambiguous_profile" || issue === "profile_identity_mismatch") return;
+    const name = targetName(input);
+    const key = input.provider_profile_key?.trim();
+    const candidates = (snapshot.options || []).filter((option) =>
+      (name && option.name === name || !name && key && option.key === key) &&
+      (!key || key.startsWith("name:") || option.key === key));
+    if (candidates.length !== 1) return;
+    const [candidate] = candidates;
+    if (candidate.key && !key) identity = { ...input, provider_profile_key: candidate.key, profileName: candidate.name };
+    await click(tab.locator(provider.profileOptions).nth(candidate.index));
+    await waitFor((page) => page.authenticated && (!name || page.profile === name));
+    await inspectProfileMenu();
   }
 
   async function paginate() {
@@ -104,19 +116,20 @@ async function collect(input, browser) {
     await goto(needsHome ? provider.home : target);
     await selectProfile();
     if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
-      expectedProfile = snapshot.profile;
+      identity = { ...input, profileName: snapshot.profile,
+        provider_profile_key: snapshot.profileKey || "name:" + snapshot.profile };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;
       if (needsHome && destination && destination !== provider.home && url !== destination &&
           !snapshot.rows?.length && !snapshot.empty) {
         await goto(destination);
         await waitFor((page) => page.authenticated);
-        if (provider.profileOptions && !snapshot.profile && snapshot.authenticated && trusted(url)) await showProfileMenu();
+        await inspectProfileMenu();
       }
       await waitFor((page) => page.empty || page.rows?.length);
       if (profileReady(snapshot) && trusted(url)) await paginate();
     }
     output = result(snapshot, url, !trusted(url) ? 'unexpected_provider_origin' :
-      expectedProfile && snapshot.profile !== expectedProfile ? 'provider_profile_unverified' : undefined);
+      snapshot.authenticated || snapshot.gate ? identityIssue(snapshot) || undefined : undefined);
   } catch (err) {
     output = result(snapshot, url, err === expired ? 'collector_deadline_exceeded' : 'browser_operation_failed');
   } finally {

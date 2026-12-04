@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -85,6 +86,15 @@ func MaterializeReviewMatch(ctx context.Context, q *sqlc.Queries, record sqlc.Im
 	if !valid {
 		return ErrInvalidReviewMatch
 	}
+	if err := rememberCollectorMatch(ctx, q, rec.titleLookup(connection.ProviderID), titleID, ""); err != nil {
+		return err
+	}
+	if episodeID != "" && rec.ExternalEpisodeID != "" {
+		lookup := sqlc.GetExternalIDParams{Namespace: connection.ProviderID, EntityType: "episode", ExternalID: rec.ExternalEpisodeID}
+		if err := rememberCollectorMatch(ctx, q, lookup, "", episodeID); err != nil {
+			return err
+		}
+	}
 	switch capability {
 	case CapabilityHistory:
 		_, err = insertWatchObservation(ctx, q, connection.ProviderID, run.ID, profile, batch.WatchEvents[0], now.UTC().Format(time.RFC3339), record.ID)
@@ -107,5 +117,28 @@ func MaterializeReviewMatch(ctx context.Context, q *sqlc.Queries, record sqlc.Im
 	case CapabilityProgress:
 		_, err = insertPlaybackObservation(ctx, q, connection.ProviderID, profile, batch.PlaybackSnapshots[0], finishedAt)
 	}
+	return err
+}
+
+// Keep existing provider mappings consistent across connections and profiles.
+// The caller holds the write transaction across the lookup and insertion.
+func rememberCollectorMatch(ctx context.Context, q *sqlc.Queries, lookup sqlc.GetExternalIDParams, titleID, episodeID string) error {
+	if lookup.ExternalID == "" {
+		return nil
+	}
+	existing, err := q.GetExternalID(ctx, lookup)
+	if err == nil {
+		if existing.TitleID.String != titleID || existing.EpisodeID.String != episodeID {
+			return ErrInvalidReviewMatch
+		}
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	_, err = q.UpsertExternalID(ctx, sqlc.UpsertExternalIDParams{
+		ID: uuid.NewString(), Namespace: lookup.Namespace, ExternalID: lookup.ExternalID,
+		EntityType: lookup.EntityType, TitleID: nullString(titleID), EpisodeID: nullString(episodeID), Confidence: 1,
+	})
 	return err
 }

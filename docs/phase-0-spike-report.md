@@ -131,6 +131,8 @@ Because `run.content[].text` interleaves Aside CLI system messages (`✔︎ Open
 
 ## 3. Fixture Provenance & Per-Provider Findings
 
+Browser history sync collects incremental recent history, up to 500 rows per capability and profile per run. A run at the limit reports `partial` with `recent_history_cap_reached`. Use the official Netflix Viewing Activity CSV or GDPR archive in **Settings → Imports** for full historical backfill.
+
 ### 3.1 Synthetic Fixture Provenance (`testdata/collectors/`)
 
 All 10 HTML fixtures under `testdata/collectors/<provider>/` preserve the **exact DOM hierarchy, tag names, `data-uia` / `data-testid` / `data-automation-id` attributes, URL path patterns, and locale date/progress string formats** observed during live read-only inspection, while **every title, episode name, watch date, entity ID/ASIN/UMC ID, progress percentage/remaining-minutes value, and profile name has been replaced with clearly synthetic placeholder data** (e.g., `Profile A`, `Sample Sci-Fi Series`, `Synthetic Drama Title`, `25. 1. 15.`, `January 15, 2025`, `42%`, `28 min left`, `B00SAMPLE01`, `umc.cmc.sampleep000000000001`). Zero real account viewing history, watchlists, cookies, tokens, or personal profile names are committed.

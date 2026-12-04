@@ -4,9 +4,12 @@
 <body>
   <header data-uia="navigation">
     <a data-uia="navigation+logo" href="/browse">Netflix</a>
-    <button data-uia="navigation+profile-menu+trigger" type="button">
+    <button data-uia="navigation+profile-menu+trigger" data-profile-guid="PROFILE_A_GUID" type="button">
       <img data-uia="navigation+profile-menu+Avatar" alt="Profile A" src="/placeholder-avatar-a.png" />
     </button>
+    <div data-uia="navigation+profile-menu">
+      <a href="/SwitchProfile?switchProfileGuid=PROFILE_B_GUID">Profile B</a>
+    </div>
   </header>
   <main>
     <h1>시청 기록 및 평가</h1>

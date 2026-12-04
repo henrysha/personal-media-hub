@@ -74,6 +74,7 @@ type Querier interface {
 	GetSyncRun(ctx context.Context, id string) (SyncRun, error)
 	GetUnmappedEvent(ctx context.Context, id string) (WatchEvent, error)
 	GetWatchEvent(ctx context.Context, id string) (WatchEvent, error)
+	HasPendingSyncObservation(ctx context.Context, arg HasPendingSyncObservationParams) (int64, error)
 	InsertProviderWatchEvent(ctx context.Context, arg InsertProviderWatchEventParams) (int64, error)
 	InsertReviewedWatchlistItem(ctx context.Context, arg InsertReviewedWatchlistItemParams) error
 	ListActiveProviderWatchlistItems(ctx context.Context, providerProfileID string) ([]ProviderWatchlistItem, error)

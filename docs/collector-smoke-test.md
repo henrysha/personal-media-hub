@@ -26,9 +26,13 @@ The collector closes its temporary tab when finished. Keep any titles, profile n
 | Provider | Capabilities | Snapshot behavior |
 | --- | --- | --- |
 | Netflix | History, Continue Watching, My List | Date-only history with Show More pagination. My List is additive because the carousel may virtualize titles. |
-| Prime Video | History, Watchlist | Date-only history, using GTIs for viewing keys and ASINs for catalog identity. A sign-in or CAPTCHA prompt stops collection. |
+| Prime Video | History, Watchlist | Date-only history, using GTIs for viewing keys and ASINs for catalog identity. Populated watchlists are additive because the grid lacks a verified completion signal. A sign-in or CAPTCHA prompt stops collection. |
 | Disney+ | Continue Watching, Watchlist | Resolves the locale through home navigation. A watchlist with an active pagination spy is partial. |
-| HBO Max | Continue Watching, My List | Only the selected My List tab and its verified empty-state markers can report an empty watchlist. The recommendations rail is excluded. The populated list grid and accessible profile menu options are covered by synthetic fixtures and await authenticated smoke verification. |
+| HBO Max | Continue Watching, My List | Populated lists are additive. Only the selected My List tab and its verified empty-state markers can report an empty watchlist. The recommendations rail is excluded. The populated list grid and accessible profile menu options are covered by synthetic fixtures and await authenticated smoke verification. |
 | Apple TV | Continue Watching, Watchlist | Uses the inline home shelf. Watchlist collection is additive because the shelf may show only some memberships. |
 
-The provider display name is used as the discovery key when no external profile key is configured. Treat a renamed profile as a mapping that needs review. Unknown selectors or an unverified profile fail closed. Unverified empty watchlists open the circuit with zero removals. Remaining time and percentage can appear in collector output and staged review payloads. SQLite playback snapshots store elapsed and duration seconds where available.
+Netflix and HBO Max inspect the profile menu before accepting the active profile. The collector uses the observed provider ID when available and falls back to the display name when the provider exposes no ID. An ambiguous profile or a changed key requires review before collection can resume. Unknown selectors and unverified profiles fail closed. Unverified empty watchlists open the circuit with zero removals.
+
+Browser history sync collects recent observations, up to 500 rows per capability and profile in a run. At the limit the run reports `partial` with `recent_history_cap_reached`. Use Netflix's official Viewing Activity CSV or GDPR export in **Settings → Imports** for full historical backfill.
+
+Remaining time and percentage can appear in collector output and staged review payloads. SQLite playback snapshots store elapsed and duration seconds where available.

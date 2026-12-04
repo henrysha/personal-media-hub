@@ -8,9 +8,12 @@
       <a data-uia="nav-home" href="/browse">홈</a>
       <a data-uia="nav-myProfile" href="/browse/my-list">나의 넷플릭스</a>
     </nav>
-    <button data-uia="navigation+profile-menu+trigger" type="button">
+    <button data-uia="navigation+profile-menu+trigger" data-profile-guid="PROFILE_A_GUID" type="button">
       <img data-uia="navigation+profile-menu+Avatar" alt="Profile A" src="/placeholder-avatar-a.png" />
     </button>
+    <div data-uia="navigation+profile-menu">
+      <a href="/SwitchProfile?switchProfileGuid=PROFILE_B_GUID">Profile B</a>
+    </div>
   </header>
   <main data-uia="my-netflix">
     <div data-uia="browse-page-sections">

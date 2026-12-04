@@ -131,7 +131,6 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			return err
 		}
 		summary.ProfilesUpserted = len(batch.ProviderProfiles)
-		summary.RecordsStaged = len(batch.StagedRecords)
 		summary.WatchlistUpserted = len(batch.WatchlistItems)
 
 		for _, obs := range batch.ProviderProfiles {
@@ -233,6 +232,18 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 				targetProfileID = localProfile(pp)
 			}
 
+			if matchStatus == "needs_review" {
+				pending, err := q.HasPendingSyncObservation(ctx, sqlc.HasPendingSyncObservationParams{
+					ConnectionID: conn.ID, Capability: string(batch.Capability),
+					ProviderProfileID: ppID, TargetProfileID: targetProfileID, Payload: payloadStr,
+				})
+				if err != nil {
+					return fmt.Errorf("check pending collector observation: %w", err)
+				}
+				if pending != 0 {
+					continue
+				}
+			}
 			var resolvedAt sql.NullString
 			if matchStatus == "matched" || matchStatus == "skipped" {
 				resolvedAt = sql.NullString{String: nowStr, Valid: true}
@@ -255,6 +266,7 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			if err != nil {
 				return fmt.Errorf("stage sync import record %q: %w", rec.SourceKey, err)
 			}
+			summary.RecordsStaged++
 		}
 
 		for _, event := range batch.WatchEvents {

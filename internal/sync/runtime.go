@@ -79,7 +79,16 @@ var StaticCollectorRegistry = map[string]string{
 
 // ResolveScriptID resolves (providerID, capability) through the static allowlist.
 func ResolveScriptID(providerID string, cap Capability) (string, bool) {
-	id := strings.TrimSpace(providerID) + ":" + string(cap)
+	providerID = strings.TrimSpace(providerID)
+	// The catalog uses these provider IDs. Keep the existing collector IDs
+	// and paths stable for callers that use the adapter names.
+	switch providerID {
+	case "max":
+		providerID = "hbo-max"
+	case "apple-tv-plus":
+		providerID = "apple-tv"
+	}
+	id := providerID + ":" + string(cap)
 	_, ok := StaticCollectorRegistry[id]
 	return id, ok
 }

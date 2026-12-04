@@ -11,7 +11,7 @@ export function inspectPage({ capability }) {
   const nav = q('[data-testid="explore-ui-nav-primary"]');
   const profile = nav && q('[data-testid="account-dropdown"] [data-testid="dropdown-active-profile"]', nav);
   const signedOut = /\/(?:login|select-profile)(?:\/|$)/.test(location.pathname) || !!q('input[type="email"]');
-  const page = { signedOut, authenticated: !!profile, profile: text(profile) };
+  const page = { signedOut, authenticated: !!profile, profile: text(profile), profileKey: profile?.getAttribute('data-profile-id') };
   if (signedOut) return page;
   const id = (el, path) => {
     const url = URL.canParse(el?.href) && new URL(el.href);

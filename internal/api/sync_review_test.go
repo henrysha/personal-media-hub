@@ -148,6 +148,65 @@ func TestCollectorReviewQueueFromManualSync(t *testing.T) {
 	}
 }
 
+func TestCollectorReviewRemembersMatchAcrossSyncs(t *testing.T) {
+	for _, externalID := range []string{"synthetic-external-title", ""} {
+		name := "provider ID"
+		if externalID == "" {
+			name = "provider-scoped alias"
+		}
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+			eventKey := "first-view"
+			srv, password := newTestServer(t, func(opts *ServerOptions) {
+				opts.Now = func() time.Time { return now }
+				opts.SyncRuntime = func(sqlc.Connection) collect.BrowserRuntime {
+					return testBrowserRuntime(func(_ context.Context, _ string, _ collect.CollectInput) (collect.CollectionResult, error) {
+						payload := fmt.Sprintf(`{"title":"Synthetic Provider Title","external_title_id":%q,"external_event_key":%q,"watched_date":"2026-06-13"}`, externalID, eventKey)
+						return collect.CollectionResult{
+							Status: collect.StatusComplete, Records: []json.RawMessage{json.RawMessage(payload)}, ObservedAt: now,
+							ProviderProfile: &collect.ProviderProfileObservation{ExternalProfileKey: "fixture", DisplayName: "Fixture"},
+							Assertion:       collect.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com"},
+						}, nil
+					})
+				}
+			})
+			h := &libHarness{t: t, srv: srv}
+			h.cookie, h.csrf = loginTestSession(t, srv, password)
+			h.seedTitle("confirmed-title", "movie", "Synthetic Canonical Title", "", false)
+			var conn ConnectionDTO
+			h.must(http.MethodPost, "/api/connections",
+				`{"provider_id":"netflix","adapter":"aside","enabled":true,"browser_profile_ref":"fixture","enabled_capabilities":["history"]}`,
+				http.StatusCreated, &conn)
+			path := "/api/connections/" + conn.ID + "/sync"
+			const queuePath = "/api/sync/review"
+			var queue SyncReviewOutput
+			h.must(http.MethodPost, path, "", http.StatusOK, nil)
+			now = now.Add(time.Minute)
+			h.must(http.MethodPost, path, "", http.StatusOK, nil)
+			h.must(http.MethodGet, queuePath, "", http.StatusOK, &queue.Body)
+			if len(queue.Body.Items) != 1 {
+				t.Fatalf("repeated unresolved observation created duplicate reviews: %+v", queue.Body)
+			}
+			h.must(http.MethodPost, queuePath+"/"+queue.Body.Items[0].ID+"/resolve",
+				`{"title_id":"confirmed-title"}`, http.StatusNoContent, nil)
+			eventKey = "second-view"
+			now = now.Add(time.Minute)
+			var run ManualSyncOutput
+			h.must(http.MethodPost, path, "", http.StatusOK, &run.Body)
+			h.must(http.MethodGet, queuePath, "", http.StatusOK, &queue.Body)
+			if len(run.Body.Runs) != 1 || run.Body.Runs[0].Status != "complete" || len(queue.Body.Items) != 0 {
+				t.Fatalf("confirmed mapping was not reused: run = %+v, queue = %+v", run.Body, queue.Body)
+			}
+			var count int
+			err := srv.db.Read().QueryRowContext(t.Context(),
+				"SELECT count(*) FROM watch_events WHERE title_id = 'confirmed-title'").Scan(&count)
+			if err != nil || count != 2 {
+				t.Fatalf("resolved viewing count = %d, err = %v", count, err)
+			}
+		})
+	}
+}
+
 func TestCollectorReviewUsesVerifiedBatchProfileScope(t *testing.T) {
 	h := newLibHarness(t)
 	locked := h.profile("Private Viewer", "2580")

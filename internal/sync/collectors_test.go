@@ -55,9 +55,17 @@ func TestStaticCollectorRegistryFiles(t *testing.T) {
 	if len(StaticCollectorRegistry) != n {
 		t.Fatalf("got %d allowlist entries, expected %d", len(StaticCollectorRegistry), n)
 	}
+	for catalogID, adapterID := range map[string]string{"max": "hbo-max", "apple-tv-plus": "apple-tv"} {
+		for _, capability := range []Capability{CapabilityWatchlist, CapabilityProgress} {
+			if id, ok := ResolveScriptID(catalogID, capability); !ok || id != adapterID+":"+string(capability) {
+				t.Fatalf("catalog provider %s did not resolve to the reviewed %s script: %q", catalogID, capability, id)
+			}
+		}
+	}
 }
 
-func TestFixtureCollectorReconciliation(t *testing.T) {
+func fixtureCollectorRuntime(t *testing.T) func(string) BrowserRuntime {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node is required for the offline Aside fixture runner")
@@ -75,6 +83,15 @@ func TestFixtureCollectorReconciliation(t *testing.T) {
 	helper := filepath.Join(root, "web", "collectors", "fake-aside.mjs")
 	binary := writeFakeScript(t, t.TempDir(), "fake-aside", fmt.Sprintf(
 		"#!/usr/bin/env python3\nimport os, sys\nos.execv(%q, [%q, %q, *sys.argv[1:]])\n", node, node, helper), 0o755)
+	return func(scenario string) BrowserRuntime {
+		return NewHardenedBrowserRuntime(SubprocessRuntimeOptions{
+			BinaryPath: binary, BrowserProfileRef: scenario, CollectorsDir: filepath.Join(root, "collectors"),
+		})
+	}
+}
+
+func TestFixtureCollectorReconciliation(t *testing.T) {
+	fixtureRuntime := fixtureCollectorRuntime(t)
 	ctx := context.Background()
 	database, connectionID, titleID := openSyncTestDB(t)
 	dbWrite := database.Write()
@@ -101,9 +118,7 @@ func TestFixtureCollectorReconciliation(t *testing.T) {
 	runner := ManualRunner{
 		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
 		Runtime: func(sqlc.Connection) BrowserRuntime {
-			return NewHardenedBrowserRuntime(SubprocessRuntimeOptions{
-				BinaryPath: binary, BrowserProfileRef: scenario, CollectorsDir: filepath.Join(root, "collectors"),
-			})
+			return fixtureRuntime(scenario)
 		},
 	}
 	run := func() []CommitSummary {
@@ -115,13 +130,13 @@ func TestFixtureCollectorReconciliation(t *testing.T) {
 		return summaries
 	}
 	first := run()
-	if len(first) != 2 || first[0].Status != "complete" || first[0].WatchlistUpserted != 1 ||
+	if len(first) != 2 || first[0].Status != "partial" || first[0].WatchlistUpserted != 1 ||
 		first[1].Status != "partial" || first[1].RecordsStaged != 2 || first[1].WatchEventsInserted != 1 {
 		t.Fatalf("first collection did not stage, resolve, and reconcile: %+v", first)
 	}
 	now = now.Add(time.Minute)
 	second := run()
-	if len(second) != 2 || second[1].WatchEventsInserted != 0 || second[0].WatchlistRemoved != 0 {
+	if len(second) != 2 || second[1].WatchEventsInserted != 0 || second[1].RecordsStaged != 0 || second[0].WatchlistRemoved != 0 {
 		t.Fatalf("repeated collection was not idempotent: %+v", second)
 	}
 	var count int
@@ -159,6 +174,77 @@ func TestFixtureCollectorReconciliation(t *testing.T) {
 			if err := database.Read().QueryRowContext(ctx,
 				"SELECT count(*) FROM provider_watchlist_items WHERE removed_at IS NULL").Scan(&count); err != nil || count != 1 {
 				t.Fatalf("active watchlist count = %d, err = %v", count, err)
+			}
+		})
+	}
+}
+
+func TestFixturePopulatedWatchlistsPreserveOmittedMemberships(t *testing.T) {
+	fixtureRuntime := fixtureCollectorRuntime(t)
+	for _, tc := range []struct{ provider, scenario, externalID string }{
+		{"prime-video", "populated", "B00SAMPLE01"},
+		{"max", "hbo-populated", "00000000-0000-4000-8000-000000000501"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			ctx := context.Background()
+			database, connID, titleID := openSyncTestDB(t)
+			now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+			stamp := now.Format(time.RFC3339)
+			clock := func() time.Time { return now }
+			if _, err := database.Write().ExecContext(ctx,
+				"UPDATE connections SET provider_id = ?, enabled_capabilities = '[\"watchlist\"]' WHERE id = ?", tc.provider, connID,
+			); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Write().ExecContext(ctx,
+				"INSERT INTO media_titles (id, type, title, original_title, original_language, metadata_json, fetched_at) VALUES ('omitted', 'movie', 'Synthetic Omitted Film', 'Synthetic Omitted Film', 'en', '{}', ?)", stamp,
+			); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.WriteQueries().UpsertExternalID(ctx, sqlc.UpsertExternalIDParams{
+				ID: "mapping", Namespace: tc.provider, EntityType: "title", ExternalID: tc.externalID,
+				TitleID: nullString(titleID), Confidence: 1,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			const profileKey = "name:Profile A"
+			sink := NewLocalDBSyncSink(database, clock)
+			fence, _, err := NewLeaseManager(database, clock).Acquire(ctx, connID, "seed", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sink.Commit(ctx, fence, ValidatedBatch{
+				SyncRunID: "baseline", Capability: CapabilityWatchlist, Status: StatusPartial,
+				StartedAt: now, FinishedAt: now, ReleaseLease: true, SnapshotProfileKey: profileKey,
+				Assertion:        &PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com"},
+				ProviderProfiles: []ProviderProfileObservation{{ExternalProfileKey: profileKey, DisplayName: "Profile A"}},
+				WatchlistItems: []WatchlistObservation{
+					{ExternalProfileKey: profileKey, TitleID: titleID},
+					{ExternalProfileKey: profileKey, TitleID: "omitted"},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Minute)
+			scenario := tc.scenario
+			runner := ManualRunner{DB: database, Sink: sink, Now: clock,
+				Runtime: func(sqlc.Connection) BrowserRuntime { return fixtureRuntime(scenario) }}
+			runs, err := runner.Run(ctx, connID)
+			if err != nil || len(runs) != 1 || runs[0].Status != "partial" || runs[0].WatchlistUpserted != 1 ||
+				runs[0].WatchlistRemoved != 0 || runs[0].WatchlistPending != 0 {
+				t.Fatalf("populated grid = %+v, err = %v", runs, err)
+			}
+			var count int
+			if err := database.Read().QueryRowContext(ctx, "SELECT count(*) FROM provider_watchlist_items WHERE removed_at IS NULL").Scan(&count); err != nil || count != 2 {
+				t.Fatalf("active membership count = %d, err = %v", count, err)
+			}
+			if tc.provider == "max" {
+				now = now.Add(time.Minute)
+				scenario = "hbo-empty"
+				runs, err := runner.Run(ctx, connID)
+				if err != nil || len(runs) != 1 || runs[0].Status != "complete" || runs[0].WatchlistRemoved != 2 {
+					t.Fatalf("verified empty grid did not reconcile the two-item list: %+v, err = %v", runs, err)
+				}
 			}
 		})
 	}

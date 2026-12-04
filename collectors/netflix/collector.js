@@ -12,7 +12,7 @@ const provider = {
   more: 'button[data-uia="viewing-activity-page+show-more-btn"]:not([disabled])',
 };
 
-function inspectPage({ capability, profileName, profileOptions }) {
+function inspectPage({ capability, profileOptions }) {
   const profileTrigger = '[data-uia="navigation+profile-menu+trigger"]';
   const activity = '[data-uia="viewing-activity-page+list-item+action-list"]';
   const manage = '[data-uia="profile-gate-screen+manage"]';
@@ -20,11 +20,18 @@ function inspectPage({ capability, profileName, profileOptions }) {
   const all = (selector, root = document) => [...root.querySelectorAll(selector)];
   const title = (el) => el?.textContent.trim() || '';
   const isGate = !!q(manage);
-  const avatar = q(profileTrigger + ' img');
+  const trigger = q(profileTrigger);
+  const avatar = trigger && q('img', trigger);
   const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || '';
   const options = all(profileOptions).map((el, index) => ({
     index, name: q('img', el)?.getAttribute('alt')?.trim() || title(el),
-  })).filter(({ name }) => name && name === profileName);
+    key: el.getAttribute('data-profile-guid') ||
+      el.getAttribute('data-uia')?.match(/^profile-selector\+tile-([\w-]+)$/)?.[1] ||
+      (el.tagName === 'A' && URL.canParse(el.href) && new URL(el.href).searchParams.get('switchProfileGuid')) || '',
+    selected: el.getAttribute('aria-current') === 'true' || el.getAttribute('aria-selected') === 'true',
+  }));
+  const selected = options.filter((option) => option.selected);
+  const activeKey = trigger?.getAttribute('data-profile-guid') || avatar?.getAttribute('data-profile-guid');
   const signedOut = /^\/(?:login|logout|signup)(?:\/|$)/.test(location.pathname) ||
     !!q('input[type="password"]') ||
     (location.pathname === '/' && !q(profileTrigger) && !isGate);
@@ -34,7 +41,11 @@ function inspectPage({ capability, profileName, profileOptions }) {
     (!history && !!q('[data-uia="my-netflix"]')) || (history && !!q('h1') && !!q(activity)));
   const expected = history ? /^\/(?:viewingactivity|settings\/viewed)(?:\/|$)/ :
     capability === 'watchlist' ? /^\/browse\/my-list\/?$/ : /^\/(?:browse(?:\/my-list)?|my-netflix)\/?$/;
-  const page = { signedOut, authenticated, profile, gate: isGate, options };
+  const profileKey = isGate ? '' : activeKey || selected[0]?.key || '';
+  const profileAmbiguous = selected.length > 1 || !!(!isGate && selected[0] &&
+    (selected[0].name !== profile || activeKey && selected[0].key && selected[0].key !== activeKey));
+  const page = { signedOut, authenticated, profile, profileKey, profileAmbiguous, gate: isGate, options,
+    profileRoster: isGate || !!q('[data-uia="navigation+profile-menu"]') && options.length > 0 };
   if (signedOut || isGate || !expected.test(location.pathname)) return page;
 
   if (history) {
@@ -118,7 +129,29 @@ function calendarDate(raw, style) {
 
 function targetName(input) {
   const key = input.provider_profile_key?.trim() || '';
-  return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || key;
+  return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || "";
+}
+
+function profileIssue(snapshot, input, requireRoster = false) {
+  const name = snapshot.profile?.trim();
+  const expectedName = targetName(input);
+  const observedKey = snapshot.profileKey || "";
+  const key = input.provider_profile_key?.trim() || "";
+  const options = snapshot.options || [];
+  const matching = (candidate) => options.filter((option) => option.name === candidate);
+  const duplicate = (candidate) => candidate && (matching(candidate).length > 1 ||
+    (candidate === name && matching(candidate).some((option) =>
+      !option.selected && (!observedKey || observedKey !== option.key))));
+  if (snapshot.profileAmbiguous || duplicate(expectedName) || duplicate(name) ||
+      (observedKey && options.some((option) => option.key === observedKey && option.name !== name))) {
+    return "ambiguous_profile";
+  }
+  if (!name || (expectedName && expectedName !== name)) {
+    return "provider_profile_unverified";
+  }
+  if (key && key !== (observedKey || "name:" + name)) return "profile_identity_mismatch";
+  if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
+  return "";
 }
 
 function collectionResult(snapshot, input, url, fallback, now, reason) {
@@ -136,7 +169,8 @@ function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (snapshot.blocked) return fail('provider_page_blocked');
   if (!result.assertion.authenticated_marker_seen) return fail('authenticated_marker_missing');
   const name = snapshot.profile?.trim();
-  if (!name || (targetName(input) && targetName(input) !== name)) return fail('provider_profile_unverified');
+  const identityIssue = profileIssue(snapshot, input);
+  if (identityIssue) return fail(identityIssue);
   if (!Array.isArray(snapshot.rows) || snapshot.rows.some((row) => !row || !row.title || row.title.length > 1000)) {
     return fail('provider_selectors_changed');
   }
@@ -144,7 +178,7 @@ function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (!snapshot.rows.length && !snapshot.empty) {
     return fail(input.capability === 'watchlist' ? 'empty_dom_circuit_breaker' : 'unexpected_empty_state');
   }
-  const profileKey = input.provider_profile_key?.trim() || 'name:' + name;
+  const profileKey = snapshot.profileKey || 'name:' + name;
   const records = [];
   const keys = new Map();
   let filtered = false;
@@ -167,14 +201,15 @@ function collectionResult(snapshot, input, url, fallback, now, reason) {
       keys.set(key, true);
     }
   }
-  const partial = snapshot.partial || snapshot.more || records.length > maxItems(input) || filtered;
+  const historyCap = input.capability === 'history' && snapshot.rows.length >= maxItems(input);
+  const partial = snapshot.partial || snapshot.more || records.length > maxItems(input) || filtered || historyCap;
   return {
     ...result, status: partial ? 'partial' : 'complete',
     records: records.slice(0, maxItems(input)),
     provider_profile: { external_profile_key: profileKey, display_name: name, is_kids: false },
     assertion: { ...result.assertion, empty_state_sentinel_seen: !!snapshot.empty },
     ...(partial ? { warnings: [input.capability === 'watchlist' ?
-      'incomplete_watchlist_snapshot' : 'incomplete_provider_snapshot'] } : {}),
+      'incomplete_watchlist_snapshot' : historyCap ? 'recent_history_cap_reached' : 'incomplete_provider_snapshot'] } : {}),
   };
 }
 
@@ -186,8 +221,8 @@ async function collect(input, browser) {
     return result({}, fallback, 'invalid_collect_input');
   }
   const end = Date.now() + input.timeoutMs;
-  const profileName = targetName(input);
-  const inspectArgs = { capability: input.capability, profileName, profileOptions: provider.profileOptions };
+  let identity = input;
+  const inspectArgs = { capability: input.capability, profileOptions: provider.profileOptions };
 
   let tab;
   let url = fallback;
@@ -231,25 +266,37 @@ async function collect(input, browser) {
     } while (true);
   };
   const click = (locator) => bounded((timeout) => locator.click({ timeout }));
-  const showProfileMenu = async () => {
+  const requireRoster = !!provider.profileOptions;
+  const identityIssue = (page) => profileIssue(page, identity, requireRoster);
+  const profileReady = (page) => page.authenticated && !identityIssue(page);
+  const usable = () => !snapshot.signedOut && !snapshot.blocked && trusted(url);
+  const inspectProfileMenu = async () => {
+    if (!usable() || !provider.profileMenu || snapshot.gate ||
+        (requireRoster ? snapshot.profileRoster : snapshot.authenticated)) return;
     const menu = tab.locator(provider.profileMenu);
     if (await bounded(() => menu.isVisible())) {
       await click(menu);
-      await waitFor((page) => provider.openMenuForAuth ? page.authenticated :
-        page.options?.length || (!profileName && page.profile), 1500);
+      await waitFor((page) => requireRoster ? page.profileRoster : page.authenticated, 1500);
     }
   };
-  let expectedProfile = profileName;
-  const profileReady = (page) => page.authenticated && page.profile && (!expectedProfile || page.profile === expectedProfile);
 
   async function selectProfile() {
     await waitFor((page) => page.authenticated || page.gate || provider.openMenuForAuth && !!page.profile);
-    if (snapshot.signedOut || snapshot.blocked || !trusted(url)) return;
-    if (provider.profileMenu && !snapshot.gate && !profileReady(snapshot)) await showProfileMenu();
-    if (snapshot.signedOut || snapshot.blocked || !trusted(url) || !provider.profileOptions || profileReady(snapshot)) return;
-    if (snapshot.options?.length !== 1) return;
-    await click(tab.locator(provider.profileOptions).nth(snapshot.options[0].index));
-    await waitFor(profileReady);
+    await inspectProfileMenu();
+    if (!usable() || !requireRoster || profileReady(snapshot)) return;
+    const issue = identityIssue(snapshot);
+    if (issue === "ambiguous_profile" || issue === "profile_identity_mismatch") return;
+    const name = targetName(input);
+    const key = input.provider_profile_key?.trim();
+    const candidates = (snapshot.options || []).filter((option) =>
+      (name && option.name === name || !name && key && option.key === key) &&
+      (!key || key.startsWith("name:") || option.key === key));
+    if (candidates.length !== 1) return;
+    const [candidate] = candidates;
+    if (candidate.key && !key) identity = { ...input, provider_profile_key: candidate.key, profileName: candidate.name };
+    await click(tab.locator(provider.profileOptions).nth(candidate.index));
+    await waitFor((page) => page.authenticated && (!name || page.profile === name));
+    await inspectProfileMenu();
   }
 
   async function paginate() {
@@ -284,19 +331,20 @@ async function collect(input, browser) {
     await goto(needsHome ? provider.home : target);
     await selectProfile();
     if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
-      expectedProfile = snapshot.profile;
+      identity = { ...input, profileName: snapshot.profile,
+        provider_profile_key: snapshot.profileKey || "name:" + snapshot.profile };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;
       if (needsHome && destination && destination !== provider.home && url !== destination &&
           !snapshot.rows?.length && !snapshot.empty) {
         await goto(destination);
         await waitFor((page) => page.authenticated);
-        if (provider.profileOptions && !snapshot.profile && snapshot.authenticated && trusted(url)) await showProfileMenu();
+        await inspectProfileMenu();
       }
       await waitFor((page) => page.empty || page.rows?.length);
       if (profileReady(snapshot) && trusted(url)) await paginate();
     }
     output = result(snapshot, url, !trusted(url) ? 'unexpected_provider_origin' :
-      expectedProfile && snapshot.profile !== expectedProfile ? 'provider_profile_unverified' : undefined);
+      snapshot.authenticated || snapshot.gate ? identityIssue(snapshot) || undefined : undefined);
   } catch (err) {
     output = result(snapshot, url, err === expired ? 'collector_deadline_exceeded' : 'browser_operation_failed');
   } finally {

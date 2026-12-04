@@ -18,11 +18,11 @@ const normal = [
   ['netflix', 'progress', 'my_netflix', 2, 'complete', { external_title_id: '90000001' }],
   ['netflix', 'watchlist', 'my_netflix', 2, 'partial', { external_item_key: '90000003' }],
   ['prime-video', 'history', 'watch_history', 3, 'complete', { watched_date: '2025-01-15', external_event_key: '2025-01-15:amzn1.dv.gti.00000000-0000-4000-8000-000000000001:0' }],
-  ['prime-video', 'watchlist', 'watchlist', 1, 'complete', { external_item_key: 'B00SAMPLE01' }],
+  ['prime-video', 'watchlist', 'watchlist', 1, 'partial', { external_item_key: 'B00SAMPLE01' }],
   ['disney-plus', 'progress', 'continue_watching', 1, 'complete', { progress_percent: 42, remaining_seconds: 1320, external_episode_id: '00000000-0000-4000-8000-000000000101' }],
   ['disney-plus', 'watchlist', 'watchlist', 3, 'partial', { title: '샘플 판타지 시리즈' }],
   ['hbo-max', 'progress', 'continue_watching', 1, 'complete', { title: 'Sample Comedy Series', season_number: 1, episode_number: 2 }],
-  ['hbo-max', 'watchlist', 'watchlist', 1, 'complete', { title: 'Synthetic Saved Series' }],
+  ['hbo-max', 'watchlist', 'watchlist', 1, 'partial', { title: 'Synthetic Saved Series' }],
   ['apple-tv', 'progress', 'continue_watching', 2, 'complete', { remaining_seconds: 1680, external_episode_id: 'umc.cmc.sampleep000000000001', season_number: 1, episode_number: 2 }],
   ['apple-tv', 'watchlist', 'continue_watching', 1, 'partial', { title: 'Sample Thriller' }],
 ];
@@ -55,7 +55,7 @@ describe('provider parsers', () => {
       authenticated_marker_seen: true, empty_state_sentinel_seen: false,
       observed_url: actualURL(id, capability).split('?')[0],
     });
-    expect(result.provider_profile.external_profile_key).toBe('name:Profile A');
+    expect(result.provider_profile.external_profile_key).toBe(id === 'netflix' ? 'PROFILE_A_GUID' : 'name:Profile A');
   });
 
   describe.each(Object.keys(modules))('%s', (id) => {
@@ -83,6 +83,26 @@ describe('provider parsers', () => {
         ...(!hbo ? { warnings: ['empty_dom_circuit_breaker'] } : {}),
       });
     });
+  });
+
+  it("marks a recent-history snapshot at the 500-row limit partial even without a pagination control", () => {
+    const rows = Array.from({ length: 500 }, (_, i) => ({
+      title: "Synthetic title", external_event_key: "event-" + i, watched_date: "2025-01-15",
+    }));
+    const input = { capability: "history", max_items: 500 };
+    const page = { authenticated: true, profile: "Profile A", rows };
+    const url = actualURL("prime-video", "history");
+    expect(collectionResult(page, input, url, url, now)).toMatchObject({
+      status: "partial", warnings: ["recent_history_cap_reached"],
+    });
+    expect(collectionResult(page, input, url, url, now).records).toHaveLength(500);
+    expect(collectionResult({ ...page, rows: rows.slice(1) }, input, url, url, now).status).toBe("complete");
+  });
+
+  it("rejects a durable profile ID mismatch even when the display name matches", () => {
+    expect(parse("netflix", "watchlist", "my_netflix", {
+      input: { profileName: "Profile A", provider_profile_key: "PROFILE_B_GUID" },
+    })).toMatchObject({ status: "failed", records: [], warnings: ["profile_identity_mismatch"] });
   });
 
   it('bounds observations and rejects a different active profile', () => {
@@ -116,16 +136,25 @@ describe('bundled Aside collectors', () => {
     expect(result).toMatchObject({ status: 'partial', records: [expect.objectContaining({ watched_date: '2025-01-15' })] });
   });
 
+  it("checks the profile menu before accepting an already-active display name", async () => {
+    const { home, profileMenu } = netflix.provider;
+    const { result, actions } = await run("netflix", { capability: "watchlist", profileName: "Profile A" }, {
+      [home]: { fixture: "profile_menu_closed", actions: [{ selector: profileMenu, index: 0, target: "duplicate" }] },
+      duplicate: { fixture: "profile_menu_duplicate", url: home },
+    });
+    expect(actions).toContainEqual(["click", profileMenu, 0]);
+    expect(result).toMatchObject({ status: "failed", warnings: ["ambiguous_profile"], records: [] });
+  });
+
   it('selects a requested HBO Max profile via the profile menu', async () => {
-    const { home, targets, profileMenu, profileOptions } = hbo.provider;
+    const { home, targets, profileOptions } = hbo.provider;
     const { result, actions } = await run('hbo-max', { capability: 'watchlist', profileName: 'Profile A' }, {
-      [home]: { fixture: 'profile_menu', actions: [{ selector: profileMenu, index: 0, target: 'menu' }] },
-      menu: { fixture: 'profile_menu', url: home, actions: [{ selector: profileOptions, index: 1, target: 'selected' }] },
+      [home]: { fixture: 'profile_menu', actions: [{ selector: profileOptions, index: 1, target: 'selected' }] },
       selected: { fixture: 'continue_watching', url: home },
       [targets.watchlist]: { fixture: 'watchlist' },
     });
     expect(actions).toContainEqual(['click', profileOptions, 1]);
-    expect(result).toMatchObject({ status: 'complete', records: [expect.objectContaining({ title: 'Synthetic Saved Series' })] });
+    expect(result).toMatchObject({ status: 'partial', warnings: ['incomplete_watchlist_snapshot'], records: [expect.objectContaining({ title: 'Synthetic Saved Series' })] });
   });
 
   it('uses Disney+ navigation and leaves a stalled pagination spy partial', async () => {

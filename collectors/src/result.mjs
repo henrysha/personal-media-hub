@@ -39,7 +39,29 @@ function calendarDate(raw, style) {
 
 function targetName(input) {
   const key = input.provider_profile_key?.trim() || '';
-  return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || key;
+  return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || "";
+}
+
+function profileIssue(snapshot, input, requireRoster = false) {
+  const name = snapshot.profile?.trim();
+  const expectedName = targetName(input);
+  const observedKey = snapshot.profileKey || "";
+  const key = input.provider_profile_key?.trim() || "";
+  const options = snapshot.options || [];
+  const matching = (candidate) => options.filter((option) => option.name === candidate);
+  const duplicate = (candidate) => candidate && (matching(candidate).length > 1 ||
+    (candidate === name && matching(candidate).some((option) =>
+      !option.selected && (!observedKey || observedKey !== option.key))));
+  if (snapshot.profileAmbiguous || duplicate(expectedName) || duplicate(name) ||
+      (observedKey && options.some((option) => option.key === observedKey && option.name !== name))) {
+    return "ambiguous_profile";
+  }
+  if (!name || (expectedName && expectedName !== name)) {
+    return "provider_profile_unverified";
+  }
+  if (key && key !== (observedKey || "name:" + name)) return "profile_identity_mismatch";
+  if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
+  return "";
 }
 
 export function collectionResult(snapshot, input, url, fallback, now, reason) {
@@ -57,7 +79,8 @@ export function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (snapshot.blocked) return fail('provider_page_blocked');
   if (!result.assertion.authenticated_marker_seen) return fail('authenticated_marker_missing');
   const name = snapshot.profile?.trim();
-  if (!name || (targetName(input) && targetName(input) !== name)) return fail('provider_profile_unverified');
+  const identityIssue = profileIssue(snapshot, input);
+  if (identityIssue) return fail(identityIssue);
   if (!Array.isArray(snapshot.rows) || snapshot.rows.some((row) => !row || !row.title || row.title.length > 1000)) {
     return fail('provider_selectors_changed');
   }
@@ -65,7 +88,7 @@ export function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (!snapshot.rows.length && !snapshot.empty) {
     return fail(input.capability === 'watchlist' ? 'empty_dom_circuit_breaker' : 'unexpected_empty_state');
   }
-  const profileKey = input.provider_profile_key?.trim() || 'name:' + name;
+  const profileKey = snapshot.profileKey || 'name:' + name;
   const records = [];
   const keys = new Map();
   let filtered = false;
@@ -88,13 +111,14 @@ export function collectionResult(snapshot, input, url, fallback, now, reason) {
       keys.set(key, true);
     }
   }
-  const partial = snapshot.partial || snapshot.more || records.length > maxItems(input) || filtered;
+  const historyCap = input.capability === 'history' && snapshot.rows.length >= maxItems(input);
+  const partial = snapshot.partial || snapshot.more || records.length > maxItems(input) || filtered || historyCap;
   return {
     ...result, status: partial ? 'partial' : 'complete',
     records: records.slice(0, maxItems(input)),
     provider_profile: { external_profile_key: profileKey, display_name: name, is_kids: false },
     assertion: { ...result.assertion, empty_state_sentinel_seen: !!snapshot.empty },
     ...(partial ? { warnings: [input.capability === 'watchlist' ?
-      'incomplete_watchlist_snapshot' : 'incomplete_provider_snapshot'] } : {}),
+      'incomplete_watchlist_snapshot' : historyCap ? 'recent_history_cap_reached' : 'incomplete_provider_snapshot'] } : {}),
   };
 }

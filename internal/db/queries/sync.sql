@@ -216,6 +216,19 @@ FROM import_records
 WHERE sync_run_id = ?
 ORDER BY created_at ASC, id ASC;
 
+-- name: HasPendingSyncObservation :one
+SELECT EXISTS (
+    SELECT 1 FROM import_records AS ir
+    JOIN sync_runs AS sr ON sr.id = ir.sync_run_id
+    WHERE sr.connection_id = sqlc.arg(connection_id)
+      AND sr.capability = sqlc.arg(capability)
+      AND ir.provider_profile_id IS sqlc.narg(provider_profile_id)
+      AND ir.target_profile_id IS sqlc.narg(target_profile_id)
+      AND ir.match_status = 'needs_review'
+      AND json_remove(ir.sanitized_payload_json, '$.observed_at') =
+          json_remove(sqlc.arg(payload), '$.observed_at')
+);
+
 -- Playback snapshots
 
 -- name: PlaybackSnapshotExists :one

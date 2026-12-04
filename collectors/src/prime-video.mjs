@@ -13,7 +13,8 @@ export function inspectPage({ capability }) {
   const account = q('[data-testid="pv-nav-account-and-profiles-dropdown-trigger"]');
   const signedOut = /^\/ap\/signin(?:\/|$)/.test(location.pathname) || !!q('input[name="email"]');
   const blocked = !!q('form[action*="validateCaptcha"], #captchacharacters');
-  const page = { signedOut, blocked, authenticated: !!account, profile: text(account) || account?.getAttribute('aria-label') };
+  const page = { signedOut, blocked, authenticated: !!account, profile: text(account) || account?.getAttribute('aria-label'),
+    profileKey: account?.getAttribute('data-profile-id') };
   if (signedOut || blocked) return page;
   const asin = (link) => link?.href.match(/^https:\/\/www\.amazon\.com\/gp\/video\/detail\/([A-Z0-9]+)(?:[/?#]|$)/i)?.[1];
 
@@ -30,6 +31,8 @@ export function inspectPage({ capability }) {
     });
   }
   if (capability === 'watchlist' && /^\/gp\/video\/mystuff\/watchlist\/?$/.test(location.pathname)) {
+    // A populated grid does not establish that lazy loading is complete.
+    page.partial = true;
     page.rows = all('[data-testid="watchlist-grid"] [data-testid="card"]').map((el) => {
       const id = asin(q('a[href*="/gp/video/detail/"]', el));
       const title = el.getAttribute('data-card-title')?.trim();

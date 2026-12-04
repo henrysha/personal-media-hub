@@ -1,26 +1,36 @@
 import { readFileSync } from 'node:fs';
 import { runFixtureScript } from './fixture-browser.mjs';
 import { provider as prime } from '../../collectors/src/prime-video.mjs';
+import { provider as hbo } from '../../collectors/src/hbo-max.mjs';
 
 const [command, fileFlag, file, profileFlag, scenario, outputFlag] = process.argv.slice(2);
 if (command !== 'repl' || fileFlag !== '--file' || file !== '-' || profileFlag !== '--profile' || outputFlag !== '--json') {
   throw Error('Unexpected fake Aside arguments');
 }
-const watchlist = {
+const primeWatchlists = {
   populated: { fixture: 'watchlist' },
   empty: { fixture: 'empty' },
   expired: { fixture: 'login', url: 'https://www.amazon.com/ap/signin?returnTo=synthetic' },
   broken: { fixture: 'broken' },
-}[scenario];
+};
+const hboWatchlists = { 'hbo-populated': { fixture: 'watchlist' }, 'hbo-empty': { fixture: 'my_stuff_empty' } };
+const watchlist = primeWatchlists[scenario] || hboWatchlists[scenario];
 if (!watchlist) throw Error('Unconfigured fake Aside scenario');
 
-const { frames, actions } = await runFixtureScript(readFileSync(0, 'utf8'), {
+const fixture = hboWatchlists[scenario] ? {
+  provider: 'hbo-max',
+  routes: {
+    [hbo.home]: { fixture: 'continue_watching' },
+    [hbo.targets.watchlist]: watchlist,
+  },
+} : {
   provider: 'prime-video',
   routes: {
     [prime.targets.history]: { fixture: 'watch_history' },
     [prime.targets.watchlist]: watchlist,
   },
-});
+};
+const { frames, actions } = await runFixtureScript(readFileSync(0, 'utf8'), fixture);
 if (frames.length !== 1 || actions.at(-1)?.[0] !== 'close') {
   throw Error('Collector did not finish with one frame and a closed tab');
 }

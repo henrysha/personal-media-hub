@@ -17,6 +17,7 @@ export function inspectPage({ capability }) {
   const page = {
     signedOut, authenticated: !!(avatar && signOut) && !signedOut,
     profile: avatar && (q('img[alt]', avatar)?.getAttribute('alt') || text(avatar)),
+    profileKey: avatar?.getAttribute('data-profile-id'),
     blocked: !!q('[data-testid="page-error-title"]'),
   };
   if (signedOut || page.blocked || !/^\/(?:[a-z]{2}\/?)?$/.test(location.pathname)) return page;

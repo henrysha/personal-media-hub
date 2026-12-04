@@ -324,8 +324,8 @@ func (rec *collectorRecord) resolve(ctx context.Context, q *sqlc.Queries, provid
 		}
 		rec.TitleID = episode.TitleID
 	}
-	if rec.TitleID == "" && rec.ExternalTitleID != "" {
-		id, err := q.GetExternalID(ctx, sqlc.GetExternalIDParams{Namespace: provider, EntityType: "title", ExternalID: rec.ExternalTitleID})
+	if lookup := rec.titleLookup(provider); rec.TitleID == "" && lookup.ExternalID != "" {
+		id, err := q.GetExternalID(ctx, lookup)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -353,6 +353,15 @@ func (rec *collectorRecord) resolve(ctx context.Context, q *sqlc.Queries, provid
 		}
 	}
 	return nil
+}
+
+func (rec collectorRecord) titleLookup(provider string) sqlc.GetExternalIDParams {
+	externalID := strings.TrimSpace(rec.ExternalTitleID)
+	if externalID == "" {
+		provider += ":alias"
+		externalID = db.NormalizeAlias(rec.Title)
+	}
+	return sqlc.GetExternalIDParams{Namespace: provider, EntityType: "title", ExternalID: externalID}
 }
 
 func (r ManualRunner) location(ctx context.Context, q *sqlc.Queries) *time.Location {
