@@ -163,7 +163,8 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			profileMap[pp.ExternalProfileKey] = pp
 		}
 
-		removals, massDrop, err := planWatchlistRemovals(ctx, q, batch, profileMap)
+		seen := completeWatchlistMemberships(batch)
+		removals, massDrop, err := planWatchlistRemovals(ctx, q, seen, profileMap)
 		if err != nil {
 			return err
 		}
@@ -202,7 +203,7 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			LeaseToken:          fence.LeaseToken,
 			Capability:          string(batch.Capability),
 			StartedAt:           startedStr,
-			FinishedAt:          sql.NullString{String: finishedStr, Valid: true},
+			FinishedAt:          nullString(batch.FinishedAt.UTC().Format(time.RFC3339Nano)),
 			Status:              string(batch.Status),
 			CheckpointCursor:    nullString(batch.CheckpointCursor),
 			CountsJson:          "{}",
@@ -227,11 +228,9 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			}
 
 			var ppID, targetProfileID sql.NullString
-			if key := strings.TrimSpace(rec.ExternalProfileKey); key != "" {
-				if pp, ok := profileMap[key]; ok {
-					ppID = sql.NullString{String: pp.ID, Valid: true}
-					targetProfileID = localProfile(pp)
-				}
+			if pp, ok := profileMap[stagedProfileKey(batch, rec)]; ok {
+				ppID = nullString(pp.ID)
+				targetProfileID = localProfile(pp)
 			}
 
 			var resolvedAt sql.NullString
@@ -302,6 +301,11 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 		summary.WatchlistRemoved, err = applyWatchlistRemovals(ctx, q, conn.ID, syncRunID, nowStr, removals)
 		if err != nil {
 			return err
+		}
+		if batch.Status == StatusComplete {
+			if err := recordCompleteWatchlists(ctx, q, seen, profileMap, batch.FinishedAt); err != nil {
+				return fmt.Errorf("record authoritative watchlist: %w", err)
+			}
 		}
 		if len(proposal) > 0 {
 			encoded, err := json.Marshal(proposal)

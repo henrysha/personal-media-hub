@@ -130,15 +130,19 @@ func completeWatchlist(batch ValidatedBatch, recordCount int) bool {
 		seen[[2]string{strings.TrimSpace(item.ExternalProfileKey), item.TitleID}] = true
 	}
 	for _, record := range batch.StagedRecords {
-		key := strings.TrimSpace(record.ExternalProfileKey)
-		if key == "" {
-			key = strings.TrimSpace(batch.SnapshotProfileKey)
-		}
+		key := stagedProfileKey(batch, record)
 		if strings.TrimSpace(record.MatchStatus) != "matched" || !seen[[2]string{key, record.MatchedTitleID}] {
 			return false
 		}
 	}
 	return true
+}
+
+func stagedProfileKey(batch ValidatedBatch, record StagedObservation) string {
+	if key := strings.TrimSpace(record.ExternalProfileKey); key != "" {
+		return key
+	}
+	return strings.TrimSpace(batch.SnapshotProfileKey)
 }
 
 func validObservations(ctx context.Context, q *sqlc.Queries, batch ValidatedBatch, known map[string]sqlc.ProviderProfile) (bool, error) {
@@ -164,12 +168,14 @@ func validObservations(ctx context.Context, q *sqlc.Queries, batch ValidatedBatc
 	// A provider record whose title is unresolved may still be staged, but it
 	// cannot provide evidence about missing watchlist memberships.
 	for _, record := range batch.StagedRecords {
+		key := stagedProfileKey(batch, record)
+		status := strings.TrimSpace(record.MatchStatus)
 		if strings.TrimSpace(record.SourceKey) == "" ||
 			(len(record.SanitizedPayloadJSON) != 0 && !json.Valid(record.SanitizedPayloadJSON)) ||
-			(record.ExternalProfileKey != "" && !inScope(record.ExternalProfileKey)) {
+			(key != "" && !inScope(key)) || (key == "" && status == "needs_review") {
 			return false, nil
 		}
-		switch strings.TrimSpace(record.MatchStatus) {
+		switch status {
 		case "", "pending", "matched", "needs_review", "skipped", "failed":
 		default:
 			return false, nil
@@ -253,9 +259,9 @@ func localProfile(profile sqlc.ProviderProfile) sql.NullString {
 	return profile.ProfileID
 }
 
-func planWatchlistRemovals(ctx context.Context, q *sqlc.Queries, batch ValidatedBatch, profiles map[string]sqlc.ProviderProfile) ([]proposedRemoval, bool, error) {
+func completeWatchlistMemberships(batch ValidatedBatch) map[string]map[string]bool {
 	if batch.Capability != CapabilityWatchlist || batch.Status != StatusComplete {
-		return nil, false, nil
+		return nil
 	}
 	seen := make(map[string]map[string]bool)
 	if scope := strings.TrimSpace(batch.SnapshotProfileKey); scope != "" {
@@ -268,6 +274,10 @@ func planWatchlistRemovals(ctx context.Context, q *sqlc.Queries, batch Validated
 		}
 		seen[key][item.TitleID] = true
 	}
+	return seen
+}
+
+func planWatchlistRemovals(ctx context.Context, q *sqlc.Queries, seen map[string]map[string]bool, profiles map[string]sqlc.ProviderProfile) ([]proposedRemoval, bool, error) {
 	var missing []proposedRemoval
 	massDrop := false
 	for key, titles := range seen {
@@ -291,6 +301,27 @@ func planWatchlistRemovals(ctx context.Context, q *sqlc.Queries, batch Validated
 		}
 	}
 	return missing, massDrop, nil
+}
+
+func recordCompleteWatchlists(ctx context.Context, q *sqlc.Queries, seen map[string]map[string]bool, profiles map[string]sqlc.ProviderProfile, finished time.Time) error {
+	for key := range seen {
+		profile := profiles[key]
+		if profile.LastCompleteWatchlistAt.Valid {
+			previous, err := time.Parse(time.RFC3339, profile.LastCompleteWatchlistAt.String)
+			if err != nil {
+				return fmt.Errorf("parse complete watchlist timestamp: %w", err)
+			}
+			if !finished.After(previous) {
+				continue
+			}
+		}
+		if err := q.SetProviderWatchlistCompleteAt(ctx, sqlc.SetProviderWatchlistCompleteAtParams{
+			ID: profile.ID, LastCompleteWatchlistAt: nullString(finished.UTC().Format(time.RFC3339Nano)),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func applyWatchlistRemovals(ctx context.Context, q *sqlc.Queries, connectionID, runID, now string, removals []proposedRemoval) (int, error) {

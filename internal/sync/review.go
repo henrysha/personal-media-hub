@@ -89,6 +89,16 @@ func MaterializeReviewMatch(ctx context.Context, q *sqlc.Queries, record sqlc.Im
 	case CapabilityHistory:
 		_, err = insertWatchObservation(ctx, q, connection.ProviderID, run.ID, profile, batch.WatchEvents[0], now.UTC().Format(time.RFC3339), record.ID)
 	case CapabilityWatchlist:
+		if profile.LastCompleteWatchlistAt.Valid {
+			lastComplete, err := time.Parse(time.RFC3339, profile.LastCompleteWatchlistAt.String)
+			if err != nil {
+				return err
+			}
+			if lastComplete.After(finishedAt) {
+				// The complete snapshot already reconciled this title's membership.
+				return nil
+			}
+		}
 		// A reviewed observation can refresh a membership when its run is newer
 		// than the observation or removal already recorded.
 		stamp := finishedAt.UTC().Format(time.RFC3339)

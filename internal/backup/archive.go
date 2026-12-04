@@ -59,7 +59,7 @@ var archiveTables = []archiveTable{
 	{"subscription_entitlements", "subscription_id provider_id plan_tier? cost_weight:r"},
 	{"import_jobs", "id profile_id? format source_sha256 date_order? status counts_json error_message? created_at completed_at?"},
 	{"connections", "id provider_id adapter enabled:i browser_profile_ref enabled_capabilities pending_removal_run_id? lease_token:i last_success_at? health_state health_detail created_at updated_at"},
-	{"provider_profiles", "id connection_id external_profile_key display_name profile_id? is_kids:i is_shared:i created_at updated_at"},
+	{"provider_profiles", "id connection_id external_profile_key display_name profile_id? is_kids:i is_shared:i created_at updated_at last_complete_watchlist_at?"},
 	{"sync_runs", "id connection_id lease_token:i capability started_at finished_at? status checkpoint_cursor? counts_json warnings_json sanitized_error? commit_payload_sha256? proposed_removals_json"},
 	{"playback_snapshots", "id profile_id? provider_profile_id? title_id episode_id? provider_id progress_seconds:i? duration_seconds:i? observed_at"},
 	{"provider_watchlist_items", "id provider_profile_id title_id external_item_key? first_seen_at last_seen_at removed_at? last_sync_run_id?"},
@@ -266,7 +266,7 @@ func decodeArchive(payload []byte) (Archive, error) {
 					case "is_shared":
 						row[column] = int64(0)
 						continue
-					case "pending_removal_run_id":
+					case "pending_removal_run_id", "last_complete_watchlist_at":
 						row[column] = nil
 						continue
 					}

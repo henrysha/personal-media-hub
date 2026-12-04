@@ -147,3 +147,186 @@ func TestCollectorReviewQueueFromManualSync(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectorReviewUsesVerifiedBatchProfileScope(t *testing.T) {
+	h := newLibHarness(t)
+	locked := h.profile("Private Viewer", "2580")
+	h.seedTitle("scoped-review-title", "movie", "Matched Movie", "", false)
+	connID, _ := seedSyncConnectionForAPI(t, h.srv, h.srv.clock())
+	ctx := context.Background()
+	q := h.srv.db.WriteQueries()
+	if _, err := q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["history"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	profile := seedReviewProviderProfile(t, h, connID, "private-scope")
+	h.must(http.MethodPost, "/api/profiles/"+locked.ID+"/select", `{"pin":"2580"}`, http.StatusOK, nil)
+	mapPath := "/api/connections/" + connID + "/profiles/" + profile.ID
+	h.must(http.MethodPatch, mapPath, fmt.Sprintf(`{"profile_id":%q}`, locked.ID), http.StatusOK, nil)
+
+	now := h.srv.clock()
+	batch := collect.ValidatedBatch{
+		SyncRunID: "scoped-review-run", SnapshotProfileKey: profile.ExternalProfileKey,
+		Capability: collect.CapabilityHistory, Status: collect.StatusPartial, StartedAt: now, FinishedAt: now,
+		Assertion: &collect.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com"},
+		StagedRecords: []collect.StagedObservation{{
+			SourceKey: "batch-scoped", MatchStatus: "needs_review",
+			SanitizedPayloadJSON: json.RawMessage(`{"title":"Private Catalog Miss","external_event_key":"scoped-view","watched_date":"2026-06-13"}`),
+		}},
+	}
+	if summary := commitReviewBatch(t, h, connID, batch); summary.RecordsStaged != 1 {
+		t.Fatalf("scope was lost during staging: %+v", summary)
+	}
+	rows, err := h.srv.db.ReadQueries().ListImportRecordsBySyncRun(ctx, nullableIntegrationString(batch.SyncRunID))
+	if err != nil || len(rows) != 1 || rows[0].ProviderProfileID.String != profile.ID || rows[0].TargetProfileID.String != locked.ID {
+		t.Fatalf("batch-scoped review did not persist the verified profile: %+v, %v", rows, err)
+	}
+	id := rows[0].ID
+
+	// Unverified scope must never create a review row.
+	batch.SyncRunID = "unscoped-review-run"
+	batch.SnapshotProfileKey = ""
+	if summary := commitReviewBatch(t, h, connID, batch); summary.Status != "failed" || summary.RecordsStaged != 0 {
+		t.Fatalf("unscoped review accepted: %+v", summary)
+	}
+
+	other := h.newSession()
+	var queue SyncReviewOutput
+	other.must(http.MethodGet, "/api/sync/review", "", http.StatusOK, &queue.Body)
+	if len(queue.Body.Items) != 0 || queue.Body.LockedCount != 1 {
+		t.Fatalf("private batch-scoped record was visible: %+v", queue.Body)
+	}
+	resolve := "/api/sync/review/" + id + "/resolve"
+	request := `{"title_id":"scoped-review-title"}`
+	other.must(http.MethodPost, resolve, request, http.StatusForbidden, nil)
+	other.must(http.MethodPost, "/api/profiles/"+locked.ID+"/select", `{"pin":"2580"}`, http.StatusOK, nil)
+	other.must(http.MethodGet, "/api/sync/review", "", http.StatusOK, &queue.Body)
+	if len(queue.Body.Items) != 1 || queue.Body.Items[0].ID != id {
+		t.Fatalf("unlocked queue omitted batch-scoped record: %+v", queue.Body)
+	}
+	other.must(http.MethodPost, resolve, request, http.StatusNoContent, nil)
+	var count int
+	if err := h.srv.db.Read().QueryRowContext(ctx, `SELECT count(*) FROM watch_events
+		WHERE import_record_id = ? AND provider_profile_id = ? AND profile_id = ?`, id, profile.ID, locked.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("resolved history record has wrong attribution: count %d, %v", count, err)
+	}
+}
+
+func TestCollectorReviewDoesNotOverrideNewerCompleteWatchlist(t *testing.T) {
+	h := newLibHarness(t)
+	now := h.srv.clock()
+	connID, _ := seedSyncConnectionForAPI(t, h.srv, now)
+	source := seedReviewProviderProfile(t, h, connID, "source-profile")
+	other := seedReviewProviderProfile(t, h, connID, "other-profile")
+	h.seedTitle("omitted-title", "movie", "Omitted title", "", false)
+	h.seedTitle("still-reviewable-title", "movie", "Still reviewable title", "", false)
+
+	batch := collect.ValidatedBatch{
+		SyncRunID: "older-staged-watchlist", Capability: collect.CapabilityWatchlist,
+		SnapshotProfileKey: source.ExternalProfileKey, Status: collect.StatusPartial,
+		StartedAt: now, FinishedAt: now,
+		Assertion: &collect.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com"},
+		StagedRecords: []collect.StagedObservation{
+			{SourceKey: "omitted", MatchStatus: "needs_review", SanitizedPayloadJSON: json.RawMessage(`{"title":"Older omitted film"}`)},
+			{SourceKey: "still-reviewable", MatchStatus: "needs_review", SanitizedPayloadJSON: json.RawMessage(`{"title":"Still reviewable film"}`)},
+			{SourceKey: "included", MatchStatus: "needs_review", SanitizedPayloadJSON: json.RawMessage(`{"title":"Included film"}`)},
+		},
+	}
+	if summary := commitReviewBatch(t, h, connID, batch); summary.RecordsStaged != 3 {
+		t.Fatalf("staged watchlist batch: %+v", summary)
+	}
+	rows, err := h.srv.db.ReadQueries().ListImportRecordsBySyncRun(context.Background(), nullableIntegrationString(batch.SyncRunID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, row := range rows {
+		ids[row.SourceKey] = row.ID
+	}
+	resolve := func(sourceKey, title string) {
+		t.Helper()
+		h.must(http.MethodPost, "/api/sync/review/"+ids[sourceKey]+"/resolve", fmt.Sprintf(`{"title_id":%q}`, title), http.StatusNoContent, nil)
+	}
+	active := func(title string) bool {
+		t.Helper()
+		items, err := h.srv.db.ReadQueries().ListActiveProviderWatchlistItems(context.Background(), source.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.TitleID == title {
+				return true
+			}
+		}
+		return false
+	}
+
+	newer := batch
+	newer.StagedRecords = nil
+	newer.Assertion = &collect.PageAssertion{
+		AuthenticatedMarkerSeen: true, EmptyStateSentinelSeen: true, ObservedURL: "https://www.netflix.com",
+	}
+	newer.FinishedAt = now.Add(time.Millisecond)
+	newer.SyncRunID = "complete-other-profile"
+	newer.SnapshotProfileKey = other.ExternalProfileKey
+	newer.Status = collect.StatusComplete
+	commitReviewBatch(t, h, connID, newer)
+	newer.FinishedAt = now.Add(2 * time.Millisecond)
+	newer.SyncRunID = "partial-source-profile"
+	newer.SnapshotProfileKey = source.ExternalProfileKey
+	newer.Status = collect.StatusPartial
+	commitReviewBatch(t, h, connID, newer)
+
+	resolve("still-reviewable", "still-reviewable-title")
+	if !active("still-reviewable-title") {
+		t.Fatal("unrelated complete and same-profile partial snapshots blocked materialization")
+	}
+
+	newer.FinishedAt = now.Add(3 * time.Millisecond)
+	newer.SyncRunID = "complete-source-profile"
+	newer.Status = collect.StatusComplete
+	newer.WatchlistItems = []collect.WatchlistObservation{{ExternalProfileKey: source.ExternalProfileKey, TitleID: "still-reviewable-title"}}
+	if summary := commitReviewBatch(t, h, connID, newer); summary.Status != "complete" {
+		t.Fatalf("same-profile snapshot was not authoritative: %+v", summary)
+	}
+	resolve("omitted", "omitted-title")
+	if active("omitted-title") {
+		t.Fatal("older review reactivated a title omitted by the newer complete snapshot")
+	}
+	resolve("included", "still-reviewable-title")
+	if !active("still-reviewable-title") {
+		t.Fatal("older review changed a title included in the newer snapshot")
+	}
+	if record, err := h.srv.db.ReadQueries().GetSyncReviewRecord(context.Background(), ids["omitted"]); err != nil ||
+		record.MatchStatus != "matched" || record.MatchedTitleID.String != "omitted-title" {
+		t.Fatalf("omitted record did not get resolved: %+v, %v", record, err)
+	}
+}
+
+func seedReviewProviderProfile(t *testing.T, h *libHarness, connID, key string) sqlc.ProviderProfile {
+	t.Helper()
+	stamp := h.srv.clock().UTC().Format(time.RFC3339)
+	profile, err := h.srv.db.WriteQueries().UpsertProviderProfile(context.Background(), sqlc.UpsertProviderProfileParams{
+		ID: key, ConnectionID: connID, ExternalProfileKey: key, DisplayName: key, CreatedAt: stamp, UpdatedAt: stamp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return profile
+}
+
+func commitReviewBatch(t *testing.T, h *libHarness, connID string, batch collect.ValidatedBatch) collect.CommitSummary {
+	t.Helper()
+	ctx := context.Background()
+	fence, _, err := collect.NewLeaseManager(h.srv.db, h.srv.clock).Acquire(ctx, connID, "fixture", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch.ReleaseLease = true
+	summary, err := h.srv.syncSink.Commit(ctx, fence, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return summary
+}

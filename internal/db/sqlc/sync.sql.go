@@ -470,7 +470,7 @@ func (q *Queries) GetProfileProviderWatchlistItem(ctx context.Context, arg GetPr
 }
 
 const getProviderProfile = `-- name: GetProviderProfile :one
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
 FROM provider_profiles
 WHERE id = ?
 `
@@ -488,12 +488,13 @@ func (q *Queries) GetProviderProfile(ctx context.Context, id string) (ProviderPr
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsShared,
+		&i.LastCompleteWatchlistAt,
 	)
 	return i, err
 }
 
 const getProviderProfileByExternalKey = `-- name: GetProviderProfileByExternalKey :one
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
 FROM provider_profiles
 WHERE connection_id = ? AND external_profile_key = ?
 `
@@ -516,12 +517,13 @@ func (q *Queries) GetProviderProfileByExternalKey(ctx context.Context, arg GetPr
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsShared,
+		&i.LastCompleteWatchlistAt,
 	)
 	return i, err
 }
 
 const getSyncReviewRecord = `-- name: GetSyncReviewRecord :one
-SELECT id, import_job_id, sync_run_id, target_profile_id, provider_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at FROM import_records WHERE id = ? AND sync_run_id IS NOT NULL
+SELECT id, import_job_id, sync_run_id, target_profile_id, provider_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at FROM import_records WHERE id = ? AND sync_run_id IS NOT NULL AND provider_profile_id IS NOT NULL
 `
 
 func (q *Queries) GetSyncReviewRecord(ctx context.Context, id string) (ImportRecord, error) {
@@ -984,7 +986,7 @@ func (q *Queries) ListProfileProviderWatchlist(ctx context.Context, profileID sq
 }
 
 const listProviderProfilesByConnection = `-- name: ListProviderProfilesByConnection :many
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
 FROM provider_profiles
 WHERE connection_id = ?
 ORDER BY display_name ASC, id ASC
@@ -1009,6 +1011,7 @@ func (q *Queries) ListProviderProfilesByConnection(ctx context.Context, connecti
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.IsShared,
+			&i.LastCompleteWatchlistAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1030,7 +1033,7 @@ SELECT ir.id, ir.sync_run_id, ir.sanitized_payload_json, ir.target_profile_id,
 FROM import_records ir
 JOIN sync_runs r ON r.id = ir.sync_run_id
 JOIN connections c ON c.id = r.connection_id
-LEFT JOIN provider_profiles pp ON pp.id = ir.provider_profile_id AND pp.connection_id = c.id
+JOIN provider_profiles pp ON pp.id = ir.provider_profile_id AND pp.connection_id = c.id
 LEFT JOIN profiles saved ON saved.id = ir.target_profile_id
 LEFT JOIN profiles current ON current.id = pp.profile_id
 WHERE ir.match_status = 'needs_review'
@@ -1204,7 +1207,7 @@ UPDATE provider_profiles
 SET profile_id = ?,
     updated_at = ?
 WHERE id = ?
-RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared
+RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
 `
 
 type MapProviderProfileParams struct {
@@ -1226,6 +1229,7 @@ func (q *Queries) MapProviderProfile(ctx context.Context, arg MapProviderProfile
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsShared,
+		&i.LastCompleteWatchlistAt,
 	)
 	return i, err
 }
@@ -1460,7 +1464,7 @@ func (q *Queries) SetConnectionPendingRemoval(ctx context.Context, arg SetConnec
 
 const setProviderProfileMapping = `-- name: SetProviderProfileMapping :one
 UPDATE provider_profiles SET profile_id = ?, is_shared = ?, updated_at = ?
-WHERE id = ? AND connection_id = ? RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared
+WHERE id = ? AND connection_id = ? RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
 `
 
 type SetProviderProfileMappingParams struct {
@@ -1490,8 +1494,23 @@ func (q *Queries) SetProviderProfileMapping(ctx context.Context, arg SetProvider
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsShared,
+		&i.LastCompleteWatchlistAt,
 	)
 	return i, err
+}
+
+const setProviderWatchlistCompleteAt = `-- name: SetProviderWatchlistCompleteAt :exec
+UPDATE provider_profiles SET last_complete_watchlist_at = ? WHERE id = ?
+`
+
+type SetProviderWatchlistCompleteAtParams struct {
+	LastCompleteWatchlistAt sql.NullString `json:"last_complete_watchlist_at"`
+	ID                      string         `json:"id"`
+}
+
+func (q *Queries) SetProviderWatchlistCompleteAt(ctx context.Context, arg SetProviderWatchlistCompleteAtParams) error {
+	_, err := q.db.ExecContext(ctx, setProviderWatchlistCompleteAt, arg.LastCompleteWatchlistAt, arg.ID)
+	return err
 }
 
 const setRunProposedRemovals = `-- name: SetRunProposedRemovals :exec
@@ -1698,7 +1717,7 @@ ON CONFLICT(connection_id, external_profile_key) DO UPDATE SET
     display_name = excluded.display_name,
     is_kids = excluded.is_kids,
     updated_at = excluded.updated_at
-RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared
+RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at
 `
 
 type UpsertProviderProfileParams struct {
@@ -1735,6 +1754,7 @@ func (q *Queries) UpsertProviderProfile(ctx context.Context, arg UpsertProviderP
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsShared,
+		&i.LastCompleteWatchlistAt,
 	)
 	return i, err
 }

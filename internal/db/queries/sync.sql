@@ -376,14 +376,17 @@ SELECT ir.id, ir.sync_run_id, ir.sanitized_payload_json, ir.target_profile_id,
 FROM import_records ir
 JOIN sync_runs r ON r.id = ir.sync_run_id
 JOIN connections c ON c.id = r.connection_id
-LEFT JOIN provider_profiles pp ON pp.id = ir.provider_profile_id AND pp.connection_id = c.id
+JOIN provider_profiles pp ON pp.id = ir.provider_profile_id AND pp.connection_id = c.id
 LEFT JOIN profiles saved ON saved.id = ir.target_profile_id
 LEFT JOIN profiles current ON current.id = pp.profile_id
 WHERE ir.match_status = 'needs_review'
 ORDER BY ir.created_at DESC, ir.id;
 
 -- name: GetSyncReviewRecord :one
-SELECT * FROM import_records WHERE id = ? AND sync_run_id IS NOT NULL;
+SELECT * FROM import_records WHERE id = ? AND sync_run_id IS NOT NULL AND provider_profile_id IS NOT NULL;
+
+-- name: SetProviderWatchlistCompleteAt :exec
+UPDATE provider_profiles SET last_complete_watchlist_at = ? WHERE id = ?;
 
 -- name: SetSyncReviewResolution :execrows
 UPDATE import_records SET match_status = ?, matched_title_id = ?, matched_episode_id = ?, resolved_at = ?

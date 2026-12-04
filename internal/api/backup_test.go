@@ -62,6 +62,16 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	const runID = "archive-sync-run"
 	sink := syncpkg.NewLocalDBSyncSink(source.srv.db, clock)
 	if _, err := sink.Commit(ctx, fence, syncpkg.ValidatedBatch{
+		SyncRunID: "archive-complete-watchlist", Capability: syncpkg.CapabilityWatchlist,
+		StartedAt: now, FinishedAt: now, Status: syncpkg.StatusComplete, SnapshotProfileKey: "main",
+		Assertion: &syncpkg.PageAssertion{
+			AuthenticatedMarkerSeen: true, EmptyStateSentinelSeen: true, ObservedURL: "https://example.com/list",
+		},
+		ProviderProfiles: []syncpkg.ProviderProfileObservation{{ExternalProfileKey: "main"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sink.Commit(ctx, fence, syncpkg.ValidatedBatch{
 		SyncRunID: runID, Capability: syncpkg.CapabilityWatchlist,
 		StartedAt: now, FinishedAt: now, Status: syncpkg.StatusComplete,
 		Assertion:        &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/list"},
@@ -135,6 +145,9 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 		if strings.Contains(exported.Body.String(), excluded) {
 			t.Errorf("export contains excluded value %q", excluded)
 		}
+	}
+	if !bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_at":"2026-12-03T12:00:00Z"`)) {
+		t.Fatal("archive omitted the authoritative watchlist timestamp")
 	}
 	if !bytes.Contains(archive.Tables["subscription_price_periods"], []byte("9007199254740993")) {
 		t.Fatal("amount_minor lost integer precision")
