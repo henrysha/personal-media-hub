@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -95,12 +96,8 @@ func (r ManualRunner) Run(ctx context.Context, connectionID string) ([]CommitSum
 	if err != nil {
 		return nil, err
 	}
-	profileKeys := make([]string, 0, len(profiles))
-	for _, profile := range profiles {
-		profileKeys = append(profileKeys, profile.ExternalProfileKey)
-	}
-	if len(profileKeys) == 0 {
-		profileKeys = append(profileKeys, "")
+	if len(profiles) == 0 {
+		profiles = append(profiles, sqlc.ProviderProfile{})
 	}
 
 	var summaries []CommitSummary
@@ -109,13 +106,14 @@ func (r ManualRunner) Run(ctx context.Context, connectionID string) ([]CommitSum
 		if !allowed {
 			return summaries, ErrRuntimeUnavailable
 		}
-		for _, key := range profileKeys {
+		for _, profile := range profiles {
+			key := profile.ExternalProfileKey
 			if _, err := leases.Renew(ctx, fence, ttl); err != nil {
 				return summaries, err
 			}
 			started := r.Now()
 			result, runErr := runtime.Run(ctx, script, CollectInput{
-				Capability: capability, ProviderProfileKey: key, MaxItems: 500, TimeoutMs: 60_000,
+				Capability: capability, ProviderProfileKey: key, ProfileName: profile.DisplayName, MaxItems: 500, TimeoutMs: 60_000,
 			})
 			batch := ValidatedBatch{
 				SyncRunID: uuid.NewString(), Capability: capability, SnapshotProfileKey: key,
@@ -162,27 +160,41 @@ func (r ManualRunner) ready(conn sqlc.Connection) (BrowserRuntime, []Capability,
 
 // collectorRecord contains normalized fields that are safe to stage for review.
 type collectorRecord struct {
-	ExternalProfileKey string `json:"external_profile_key,omitempty"`
-	ExternalItemKey    string `json:"external_item_key,omitempty"`
-	ExternalEventKey   string `json:"external_event_key,omitempty"`
-	ExternalTitleID    string `json:"external_title_id,omitempty"`
-	ExternalEpisodeID  string `json:"external_episode_id,omitempty"`
-	TitleID            string `json:"title_id,omitempty"`
-	EpisodeID          string `json:"episode_id,omitempty"`
-	Title              string `json:"title,omitempty"`
-	WatchedDate        string `json:"watched_date,omitempty"`
-	WatchedAt          string `json:"watched_at,omitempty"`
-	CompletionState    string `json:"completion_state,omitempty"`
-	ProgressSeconds    *int64 `json:"progress_seconds,omitempty"`
-	DurationSeconds    *int64 `json:"duration_seconds,omitempty"`
-	ObservedAt         string `json:"observed_at,omitempty"`
+	ExternalProfileKey string   `json:"external_profile_key,omitempty"`
+	ExternalItemKey    string   `json:"external_item_key,omitempty"`
+	ExternalEventKey   string   `json:"external_event_key,omitempty"`
+	ExternalTitleID    string   `json:"external_title_id,omitempty"`
+	ExternalEpisodeID  string   `json:"external_episode_id,omitempty"`
+	TitleID            string   `json:"title_id,omitempty"`
+	EpisodeID          string   `json:"episode_id,omitempty"`
+	Title              string   `json:"title,omitempty"`
+	WatchedDate        string   `json:"watched_date,omitempty"`
+	WatchedAt          string   `json:"watched_at,omitempty"`
+	CompletionState    string   `json:"completion_state,omitempty"`
+	ProgressSeconds    *int64   `json:"progress_seconds,omitempty"`
+	DurationSeconds    *int64   `json:"duration_seconds,omitempty"`
+	RemainingSeconds   *int64   `json:"remaining_seconds,omitempty"`
+	ProgressPercent    *float64 `json:"progress_percent,omitempty"`
+	SeasonNumber       *int64   `json:"season_number,omitempty"`
+	EpisodeNumber      *int64   `json:"episode_number,omitempty"`
+	ObservedAt         string   `json:"observed_at,omitempty"`
 }
 
 func (rec collectorRecord) supports(capability Capability) bool {
+	if (rec.SeasonNumber == nil) != (rec.EpisodeNumber == nil) ||
+		(rec.SeasonNumber != nil && (*rec.SeasonNumber < 0 || *rec.EpisodeNumber < 1)) ||
+		negative(rec.RemainingSeconds) ||
+		(rec.ProgressPercent != nil && (*rec.ProgressPercent < 0 || *rec.ProgressPercent > 100)) {
+		return false
+	}
 	return allowsCollectorFields(capability,
 		rec.ExternalEventKey != "" || rec.WatchedDate != "" || rec.WatchedAt != "" || rec.CompletionState != "",
-		rec.ProgressSeconds != nil || rec.DurationSeconds != nil,
-		rec.ObservedAt != "", rec.ExternalItemKey != "", rec.EpisodeID != "" || rec.ExternalEpisodeID != "")
+		rec.ProgressSeconds != nil || rec.DurationSeconds != nil || rec.RemainingSeconds != nil || rec.ProgressPercent != nil,
+		rec.ObservedAt != "", rec.ExternalItemKey != "", rec.hasEpisode())
+}
+
+func (rec collectorRecord) hasEpisode() bool {
+	return rec.EpisodeID != "" || rec.ExternalEpisodeID != "" || rec.EpisodeNumber != nil
 }
 
 func allowsCollectorFields(capability Capability, hasHistory, hasPlayback, hasObservedAt, hasItemKey, hasEpisode bool) bool {
@@ -200,6 +212,13 @@ func allowsCollectorFields(capability Capability, hasHistory, hasPlayback, hasOb
 
 func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.Connection, result CollectionResult, batch *ValidatedBatch) error {
 	batch.Assertion = &result.Assertion
+	if result.Status == StatusFailed && len(result.Records) == 0 && result.Assertion.AuthenticatedMarkerSeen && !result.Assertion.EmptyStateSentinelSeen {
+		if slices.Contains(result.Warnings, EmptyDOMWarning) {
+			failBatch(batch, "circuit_open", EmptyDOMWarning, "Empty snapshot without a verified empty-state sentinel.")
+			return nil
+		}
+	}
+	batch.Warnings = append(batch.Warnings, result.Warnings...)
 	if result.Status != StatusComplete && result.Status != StatusPartial {
 		return nil
 	}
@@ -246,7 +265,7 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 		if err := rec.resolve(ctx, q, conn.ProviderID); err != nil {
 			return err
 		}
-		if rec.TitleID == "" || (rec.ExternalEpisodeID != "" && rec.EpisodeID == "") {
+		if rec.TitleID == "" || (rec.hasEpisode() && rec.EpisodeID == "") {
 			if strings.TrimSpace(rec.Title) == "" && rec.ExternalTitleID == "" && rec.ExternalEpisodeID == "" {
 				return fmt.Errorf("record %d has no title identity", i)
 			}
@@ -305,8 +324,8 @@ func (rec *collectorRecord) resolve(ctx context.Context, q *sqlc.Queries, provid
 		}
 		rec.TitleID = episode.TitleID
 	}
-	if rec.TitleID == "" && rec.ExternalTitleID != "" {
-		id, err := q.GetExternalID(ctx, sqlc.GetExternalIDParams{Namespace: provider, EntityType: "title", ExternalID: rec.ExternalTitleID})
+	if lookup := rec.titleLookup(provider); rec.TitleID == "" && lookup.ExternalID != "" {
+		id, err := q.GetExternalID(ctx, lookup)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -321,7 +340,28 @@ func (rec *collectorRecord) resolve(ctx context.Context, q *sqlc.Queries, provid
 			rec.TitleID = titles[0]
 		}
 	}
+	if rec.TitleID != "" && rec.EpisodeID == "" && rec.SeasonNumber != nil {
+		episodes, err := q.ListEpisodesByTitle(ctx, rec.TitleID)
+		if err != nil {
+			return err
+		}
+		for _, episode := range episodes {
+			if episode.SeasonNumber == *rec.SeasonNumber && episode.EpisodeNumber == *rec.EpisodeNumber {
+				rec.EpisodeID = episode.ID
+				break
+			}
+		}
+	}
 	return nil
+}
+
+func (rec collectorRecord) titleLookup(provider string) sqlc.GetExternalIDParams {
+	externalID := strings.TrimSpace(rec.ExternalTitleID)
+	if externalID == "" {
+		provider += ":alias"
+		externalID = db.NormalizeAlias(rec.Title)
+	}
+	return sqlc.GetExternalIDParams{Namespace: provider, EntityType: "title", ExternalID: externalID}
 }
 
 func (r ManualRunner) location(ctx context.Context, q *sqlc.Queries) *time.Location {

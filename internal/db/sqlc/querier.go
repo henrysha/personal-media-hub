@@ -74,6 +74,7 @@ type Querier interface {
 	GetSyncRun(ctx context.Context, id string) (SyncRun, error)
 	GetUnmappedEvent(ctx context.Context, id string) (WatchEvent, error)
 	GetWatchEvent(ctx context.Context, id string) (WatchEvent, error)
+	HasPendingSyncObservation(ctx context.Context, arg HasPendingSyncObservationParams) (int64, error)
 	InsertProviderWatchEvent(ctx context.Context, arg InsertProviderWatchEventParams) (int64, error)
 	InsertReviewedWatchlistItem(ctx context.Context, arg InsertReviewedWatchlistItemParams) error
 	ListActiveProviderWatchlistItems(ctx context.Context, providerProfileID string) ([]ProviderWatchlistItem, error)
@@ -100,6 +101,8 @@ type Querier interface {
 	ListLibraryEntriesByProfile(ctx context.Context, profileID string) ([]LibraryEntry, error)
 	ListLibraryRowsByProfile(ctx context.Context, profileID string) ([]ListLibraryRowsByProfileRow, error)
 	ListMediaTitles(ctx context.Context) ([]MediaTitle, error)
+	// Playback snapshots
+	ListPendingProgressReviews(ctx context.Context, connectionID string) ([]ListPendingProgressReviewsRow, error)
 	ListPendingRemovalItems(ctx context.Context, arg ListPendingRemovalItemsParams) ([]ListPendingRemovalItemsRow, error)
 	ListPlaybackSnapshotsByProviderProfile(ctx context.Context, arg ListPlaybackSnapshotsByProviderProfileParams) ([]PlaybackSnapshot, error)
 	ListProfileMembers(ctx context.Context, householdProfileID string) ([]Profile, error)
@@ -118,10 +121,10 @@ type Querier interface {
 	ListUnmappedEvents(ctx context.Context, arg ListUnmappedEventsParams) ([]ListUnmappedEventsRow, error)
 	MapProviderProfile(ctx context.Context, arg MapProviderProfileParams) (ProviderProfile, error)
 	MarkProviderWatchlistItemRemoved(ctx context.Context, arg MarkProviderWatchlistItemRemovedParams) (int64, error)
-	// Playback snapshots
 	PlaybackSnapshotExists(ctx context.Context, arg PlaybackSnapshotExistsParams) (int64, error)
 	PromoteProviderWatchlistItem(ctx context.Context, arg PromoteProviderWatchlistItemParams) error
 	ProviderWatchEventExists(ctx context.Context, arg ProviderWatchEventExistsParams) (int64, error)
+	RefreshPendingProgressReview(ctx context.Context, arg RefreshPendingProgressReviewParams) error
 	ReleaseConnectionLease(ctx context.Context, arg ReleaseConnectionLeaseParams) (int64, error)
 	RemoveProfileMember(ctx context.Context, arg RemoveProfileMemberParams) error
 	RenewConnectionLease(ctx context.Context, arg RenewConnectionLeaseParams) (RenewConnectionLeaseRow, error)

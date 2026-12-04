@@ -1,0 +1,87 @@
+export const provider = {
+  home: 'https://www.netflix.com/browse',
+  targets: {
+    history: 'https://www.netflix.com/viewingactivity',
+    progress: 'https://www.netflix.com/browse/my-list',
+    watchlist: 'https://www.netflix.com/browse/my-list',
+  },
+  profileMenu: '[data-uia="navigation+profile-menu+trigger"]',
+  profileOptions: 'button[data-uia^="profile-selector+tile-"], [data-uia="navigation+profile-menu"] a[href*="SwitchProfile"]',
+  more: 'button[data-uia="viewing-activity-page+show-more-btn"]:not([disabled])',
+};
+
+export function inspectPage({ capability, profileOptions }) {
+  const profileTrigger = '[data-uia="navigation+profile-menu+trigger"]';
+  const activity = '[data-uia="viewing-activity-page+list-item+action-list"]';
+  const manage = '[data-uia="profile-gate-screen+manage"]';
+  const q = (selector, root = document) => root.querySelector(selector);
+  const all = (selector, root = document) => [...root.querySelectorAll(selector)];
+  const title = (el) => el?.textContent.trim() || '';
+  const isGate = !!q(manage);
+  const trigger = q(profileTrigger);
+  const avatar = trigger && q('img', trigger);
+  const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || '';
+  const options = all(profileOptions).map((el, index) => ({
+    index, name: q('img', el)?.getAttribute('alt')?.trim() || title(el),
+    key: el.getAttribute('data-profile-guid') ||
+      el.getAttribute('data-uia')?.match(/^profile-selector\+tile-([\w-]+)$/)?.[1] ||
+      (el.tagName === 'A' && URL.canParse(el.href) && new URL(el.href).searchParams.get('switchProfileGuid')) || '',
+    selected: el.getAttribute('aria-current') === 'true' || el.getAttribute('aria-selected') === 'true',
+  }));
+  const selected = options.filter((option) => option.selected);
+  const activeKey = trigger?.getAttribute('data-profile-guid') || avatar?.getAttribute('data-profile-guid');
+  const signedOut = /^\/(?:login|logout|signup)(?:\/|$)/.test(location.pathname) ||
+    !!q('input[type="password"]') ||
+    (location.pathname === '/' && !q(profileTrigger) && !isGate);
+
+  const history = capability === 'history';
+  const authenticated = !isGate && (!!q(profileTrigger) ||
+    (!history && !!q('[data-uia="my-netflix"]')) || (history && !!q('h1') && !!q(activity)));
+  const expected = history ? /^\/(?:viewingactivity|settings\/viewed)(?:\/|$)/ :
+    capability === 'watchlist' ? /^\/browse\/my-list\/?$/ : /^\/(?:browse(?:\/my-list)?|my-netflix)\/?$/;
+  const profileKey = isGate ? '' : activeKey || selected[0]?.key || '';
+  const profileAmbiguous = selected.length > 1 || !!(!isGate && selected[0] &&
+    (selected[0].name !== profile || activeKey && selected[0].key && selected[0].key !== activeKey));
+  const page = { signedOut, authenticated, profile, profileKey, profileAmbiguous, gate: isGate, options,
+    profileRoster: isGate || !!q('[data-uia="navigation+profile-menu"]') && options.length > 0 };
+  if (signedOut || isGate || !expected.test(location.pathname)) return page;
+
+  if (history) {
+    page.rows = all(activity).map((el) => {
+      const link = q('a[href*="/title/"]', el);
+      const id = link?.href.match(/^https:\/\/www\.netflix\.com\/title\/(\d+)(?:[/?#]|$)/)?.[1];
+      const rawTitle = title(link);
+      const episode = rawTitle.match(/^(.+):\s*(?:Season\s+\d+|시즌\s*\d+|Limited Series|Part\s+\d+):\s*".+"$/i);
+      const date = title(q('.date', el));
+      if (!rawTitle || !id || !date) return null;
+      return {
+        title: episode?.[1] || rawTitle,
+        ...(episode ? { external_episode_id: id } : { external_title_id: id }),
+        external_event_key: 'title:' + id,
+        watched_date: date,
+      };
+    });
+    page.dateStyle = /^ko\b/i.test(document.documentElement.lang) ? 'ko' :
+      /^en-(?:GB|AU|NZ|IE)\b/i.test(document.documentElement.lang) ? 'dmy' :
+      /^en(?:-US)?$/i.test(document.documentElement.lang) ? 'mdy' : '';
+    page.more = !!q('button[data-uia="viewing-activity-page+show-more-btn"]');
+    return page;
+  }
+
+  const watchlist = capability === 'watchlist';
+  const card = watchlist ? 'standard-card' : 'progress-card';
+  const heading = watchlist ? /^(?:My List|내가 찜한 리스트)$/i :
+    /^(?:Continue Watching(?: for .+)?|시청 중인 콘텐츠)$/i;
+  const scope = all('[data-uia^="carousel-row-section-"]').find((section) =>
+    all('h1,h2,h3,h4', section).some((el) => heading.test(title(el))));
+  page.rows = (scope ? all('[data-uia="' + card + '"]', scope) : []).map((el) => {
+    const link = el.tagName === 'A' && URL.canParse(el.href) && new URL(el.href);
+    const id = link && link.origin === location.origin && link.pathname === '/browse' && link.searchParams.get('jbv');
+    const name = el.getAttribute('aria-label')?.trim();
+    if (!/^\d+$/.test(id || '') || !name) return null;
+    return { title: name, external_title_id: id, ...(watchlist ? { external_item_key: id } : {}) };
+  });
+  // The My Netflix carousel can virtualize cards. Its membership is additive.
+  page.partial = watchlist;
+  return page;
+}

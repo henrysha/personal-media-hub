@@ -15,8 +15,8 @@ import (
 var (
 	// ErrConnectionNotFound indicates the target connection does not exist.
 	ErrConnectionNotFound = errors.New("connection not found")
-	// ErrLeaseHeld indicates another owner holds a non-expired lease on the connection.
-	ErrLeaseHeld = errors.New("connection lease is currently held by another owner")
+	// ErrLeaseHeld indicates an active lease on the connection or its browser profile.
+	ErrLeaseHeld = errors.New("connection or browser profile lease is currently held")
 	// ErrLeaseFenced indicates the presented lease_token is stale, expired, or superseded.
 	ErrLeaseFenced = errors.New("lease token is stale, expired, or superseded")
 )

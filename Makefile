@@ -1,4 +1,4 @@
-.PHONY: help openapi openapi-check sqlc sqlc-check web-install web-build web-test web-dev go-dev build test test-e2e clean
+.PHONY: help openapi openapi-check sqlc sqlc-check collectors-check web-install web-build web-test web-dev go-dev build test test-e2e clean
 
 BINARY := bin/mediahub
 SQLC_VERSION := v1.29.0
@@ -9,6 +9,7 @@ help:
 	@echo "  make openapi-check Verify committed OpenAPI spec and generated TS schema are up to date"
 	@echo "  make sqlc          Generate type-safe Go queries from internal/db/queries and migrations"
 	@echo "  make sqlc-check    Verify committed sqlc generated code is up to date"
+	@echo "  make collectors-check  Verify committed Aside bundles match their source"
 	@echo "  make web-build     Build Vite React PWA into web/dist"
 	@echo "  make web-test      Run Vitest test suite in web/"
 	@echo "  make web-dev       Start Vite dev server with /api proxy to http://127.0.0.1:8080"
@@ -35,6 +36,9 @@ sqlc:
 sqlc-check:
 	go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) diff
 
+collectors-check:
+	node collectors/build.mjs --check
+
 web-install:
 	cd web && npm ci
 
@@ -54,7 +58,7 @@ build: web-build
 	@mkdir -p bin
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(BINARY) ./cmd/mediahub
 
-test: openapi-check web-build web-test
+test: openapi-check collectors-check web-build web-test
 	go test -race ./...
 
 test-e2e: build

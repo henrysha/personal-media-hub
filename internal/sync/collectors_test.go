@@ -1,0 +1,395 @@
+package sync
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
+)
+
+func TestStaticCollectorRegistryFiles(t *testing.T) {
+	root := filepath.Join("..", "..", "collectors")
+	expected := map[string][]Capability{
+		"netflix":     {CapabilityHistory, CapabilityProgress, CapabilityWatchlist},
+		"prime-video": {CapabilityHistory, CapabilityWatchlist},
+		"disney-plus": {CapabilityProgress, CapabilityWatchlist},
+		"hbo-max":     {CapabilityProgress, CapabilityWatchlist},
+		"apple-tv":    {CapabilityProgress, CapabilityWatchlist},
+	}
+	n := 0
+	for provider, capabilities := range expected {
+		for _, capability := range capabilities {
+			n++
+			t.Run(provider+"/"+string(capability), func(t *testing.T) {
+				id, ok := ResolveScriptID(provider, capability)
+				if !ok {
+					t.Fatal("missing allowlist entry")
+				}
+				rel, ok := LookupScriptRelPath(id)
+				if !ok || !strings.HasPrefix(rel, provider+"/") {
+					t.Fatalf("invalid allowlist path %q", rel)
+				}
+				path, err := verifyScriptFile(root, rel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 {
+					t.Fatalf("unsafe script mode: %v", info.Mode())
+				}
+			})
+		}
+	}
+	if len(StaticCollectorRegistry) != n {
+		t.Fatalf("got %d allowlist entries, expected %d", len(StaticCollectorRegistry), n)
+	}
+	for catalogID, adapterID := range map[string]string{"max": "hbo-max", "apple-tv-plus": "apple-tv"} {
+		for _, capability := range []Capability{CapabilityWatchlist, CapabilityProgress} {
+			if id, ok := ResolveScriptID(catalogID, capability); !ok || id != adapterID+":"+string(capability) {
+				t.Fatalf("catalog provider %s did not resolve to the reviewed %s script: %q", catalogID, capability, id)
+			}
+		}
+	}
+}
+
+func fixtureCollectorRuntime(t *testing.T) func(string) BrowserRuntime {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is required for the offline Aside fixture runner")
+	}
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "web", "node_modules", "jsdom", "package.json")); err != nil {
+		if os.IsNotExist(err) {
+			t.Skip("run make web-install to enable the offline Aside fixture runner")
+		}
+		t.Fatal(err)
+	}
+	helper := filepath.Join(root, "web", "collectors", "fake-aside.mjs")
+	binary := writeFakeScript(t, t.TempDir(), "fake-aside", fmt.Sprintf(
+		"#!/usr/bin/env python3\nimport os, sys\nos.execv(%q, [%q, %q, *sys.argv[1:]])\n", node, node, helper), 0o755)
+	return func(scenario string) BrowserRuntime {
+		return NewHardenedBrowserRuntime(SubprocessRuntimeOptions{
+			BinaryPath: binary, BrowserProfileRef: scenario, CollectorsDir: filepath.Join(root, "collectors"),
+		})
+	}
+}
+
+func TestFixtureCollectorReconciliation(t *testing.T) {
+	fixtureRuntime := fixtureCollectorRuntime(t)
+	ctx := context.Background()
+	database, connectionID, titleID := openSyncTestDB(t)
+	dbWrite := database.Write()
+	q := database.ReadQueries()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	if _, err := dbWrite.ExecContext(ctx,
+		"UPDATE connections SET provider_id = 'prime-video', enabled_capabilities = '[\"watchlist\",\"history\"]' WHERE id = ?", connectionID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	// One matching title and two unknown history titles exercise both commit and
+	// staging. The same synthetic title appears in watchlist and viewing history.
+	if err := database.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		_, err := q.UpsertExternalID(ctx, sqlc.UpsertExternalIDParams{
+			Namespace: "prime-video", EntityType: "title", ExternalID: "B00SAMPLE01",
+			TitleID: sql.NullString{String: titleID, Valid: true},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scenario := "populated"
+	runner := ManualRunner{
+		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return fixtureRuntime(scenario)
+		},
+	}
+	run := func() []CommitSummary {
+		t.Helper()
+		summaries, err := runner.Run(ctx, connectionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return summaries
+	}
+	first := run()
+	if len(first) != 2 || first[0].Status != "partial" || first[0].WatchlistUpserted != 1 ||
+		first[1].Status != "partial" || first[1].RecordsStaged != 2 || first[1].WatchEventsInserted != 1 {
+		t.Fatalf("first collection did not stage, resolve, and reconcile: %+v", first)
+	}
+	now = now.Add(time.Minute)
+	second := run()
+	if len(second) != 2 || second[1].WatchEventsInserted != 0 || second[1].RecordsStaged != 0 || second[0].WatchlistRemoved != 0 {
+		t.Fatalf("repeated collection was not idempotent: %+v", second)
+	}
+	var count int
+	if err := database.Read().QueryRowContext(ctx, "SELECT count(*) FROM watch_events WHERE external_event_key IS NOT NULL").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("provider watch event count = %d, err = %v", count, err)
+	}
+	tests := []struct{ scenario, status, health, warning string }{
+		{"expired", "auth_required", "auth_required", ""},
+		{"broken", "failed", "degraded", "provider_selectors_changed"},
+		{"empty", "failed", "circuit_open", EmptyDOMWarning},
+	}
+	for _, tc := range tests {
+		t.Run(tc.scenario, func(t *testing.T) {
+			scenario = tc.scenario
+			now = now.Add(time.Minute)
+			summaries := run()
+			if len(summaries) != 1 || summaries[0].Status != tc.status ||
+				summaries[0].WatchlistRemoved != 0 || summaries[0].WatchlistPending != 0 {
+				t.Fatalf("unsafe result: %+v", summaries)
+			}
+			connection, err := q.GetConnection(ctx, connectionID)
+			if err != nil || connection.HealthState != tc.health {
+				t.Fatalf("connection health = %q, err = %v", connection.HealthState, err)
+			}
+			if tc.warning != "" {
+				run, err := q.GetSyncRun(ctx, summaries[0].SyncRunID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var warnings []string
+				if err := json.Unmarshal([]byte(run.WarningsJson), &warnings); err != nil || !slices.Contains(warnings, tc.warning) {
+					t.Fatalf("warnings = %v, err = %v", warnings, err)
+				}
+			}
+			if err := database.Read().QueryRowContext(ctx,
+				"SELECT count(*) FROM provider_watchlist_items WHERE removed_at IS NULL").Scan(&count); err != nil || count != 1 {
+				t.Fatalf("active watchlist count = %d, err = %v", count, err)
+			}
+		})
+	}
+}
+
+func TestFixturePopulatedWatchlistsPreserveOmittedMemberships(t *testing.T) {
+	fixtureRuntime := fixtureCollectorRuntime(t)
+	for _, tc := range []struct{ provider, scenario, externalID string }{
+		{"prime-video", "populated", "B00SAMPLE01"},
+		{"max", "hbo-populated", "00000000-0000-4000-8000-000000000501"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			ctx := context.Background()
+			database, connID, titleID := openSyncTestDB(t)
+			now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+			stamp := now.Format(time.RFC3339)
+			clock := func() time.Time { return now }
+			if _, err := database.Write().ExecContext(ctx,
+				"UPDATE connections SET provider_id = ?, enabled_capabilities = '[\"watchlist\"]' WHERE id = ?", tc.provider, connID,
+			); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Write().ExecContext(ctx,
+				"INSERT INTO media_titles (id, type, title, original_title, original_language, metadata_json, fetched_at) VALUES ('omitted', 'movie', 'Synthetic Omitted Film', 'Synthetic Omitted Film', 'en', '{}', ?)", stamp,
+			); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.WriteQueries().UpsertExternalID(ctx, sqlc.UpsertExternalIDParams{
+				ID: "mapping", Namespace: tc.provider, EntityType: "title", ExternalID: tc.externalID,
+				TitleID: nullString(titleID), Confidence: 1,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			const profileKey = "name:Profile A"
+			sink := NewLocalDBSyncSink(database, clock)
+			fence, _, err := NewLeaseManager(database, clock).Acquire(ctx, connID, "seed", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sink.Commit(ctx, fence, ValidatedBatch{
+				SyncRunID: "baseline", Capability: CapabilityWatchlist, Status: StatusPartial,
+				StartedAt: now, FinishedAt: now, ReleaseLease: true, SnapshotProfileKey: profileKey,
+				Assertion:        &PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com"},
+				ProviderProfiles: []ProviderProfileObservation{{ExternalProfileKey: profileKey, DisplayName: "Profile A"}},
+				WatchlistItems: []WatchlistObservation{
+					{ExternalProfileKey: profileKey, TitleID: titleID},
+					{ExternalProfileKey: profileKey, TitleID: "omitted"},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Minute)
+			scenario := tc.scenario
+			runner := ManualRunner{DB: database, Sink: sink, Now: clock,
+				Runtime: func(sqlc.Connection) BrowserRuntime { return fixtureRuntime(scenario) }}
+			runs, err := runner.Run(ctx, connID)
+			if err != nil || len(runs) != 1 || runs[0].Status != "partial" || runs[0].WatchlistUpserted != 1 ||
+				runs[0].WatchlistRemoved != 0 || runs[0].WatchlistPending != 0 {
+				t.Fatalf("populated grid = %+v, err = %v", runs, err)
+			}
+			var count int
+			if err := database.Read().QueryRowContext(ctx, "SELECT count(*) FROM provider_watchlist_items WHERE removed_at IS NULL").Scan(&count); err != nil || count != 2 {
+				t.Fatalf("active membership count = %d, err = %v", count, err)
+			}
+			if tc.provider == "max" {
+				now = now.Add(time.Minute)
+				scenario = "hbo-empty"
+				runs, err := runner.Run(ctx, connID)
+				if err != nil || len(runs) != 1 || runs[0].Status != "partial" || runs[0].WatchlistRemoved != 0 {
+					t.Fatalf("name-only profile used a verified empty grid to remove memberships: %+v, err = %v", runs, err)
+				}
+			}
+		})
+	}
+}
+
+func TestManualRunnerRequiresDurableProfileForHouseholdAttribution(t *testing.T) {
+	for _, profileKey := range []string{"id:fixture-profile", "name:Fixture"} {
+		t.Run(profileKey, func(t *testing.T) {
+			ctx := t.Context()
+			database, connID, titleID := openSyncTestDB(t)
+			now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+			clock := func() time.Time { return now }
+			stamp := now.Format(time.RFC3339)
+			q := database.WriteQueries()
+			if _, err := q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+				ID: connID, EnabledCapabilities: `["history","watchlist"]`,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			const localID = "household-profile"
+			if _, err := q.CreateProfile(ctx, sqlc.CreateProfileParams{
+				ID: localID, Name: "Household Member", Kind: "individual",
+				PreferencesJson: "{}", CreatedAt: stamp, UpdatedAt: stamp,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+				ID: "provider-profile", ConnectionID: connID, ExternalProfileKey: profileKey,
+				DisplayName: "Fixture", ProfileID: nullString(localID), CreatedAt: stamp, UpdatedAt: stamp,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.UpsertProviderWatchlistItem(ctx, sqlc.UpsertProviderWatchlistItemParams{
+				ID: "prior-membership", ProviderProfileID: "provider-profile", TitleID: titleID,
+				FirstSeenAt: stamp, LastSeenAt: stamp,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runner := ManualRunner{DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+				Runtime: func(sqlc.Connection) BrowserRuntime {
+					return browserRuntimeFunc(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+						result := CollectionResult{
+							Status: StatusComplete, ObservedAt: now, Records: []json.RawMessage{},
+							ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: profileKey, DisplayName: "Fixture"},
+							Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com/browse"},
+						}
+						if input.Capability == CapabilityWatchlist {
+							result.Assertion.EmptyStateSentinelSeen = true
+						} else {
+							result.Records = append(result.Records, json.RawMessage(fmt.Sprintf(
+								`{"title_id":%q,"external_event_key":"sample-event","watched_date":"2026-12-02"}`, titleID)))
+						}
+						return result, nil
+					})
+				},
+			}
+			runs, err := runner.Run(ctx, connID)
+			if err != nil || len(runs) != 2 || runs[0].WatchEventsInserted != 1 {
+				t.Fatalf("runs = %+v, err = %v", runs, err)
+			}
+			var assigned sql.NullString
+			if err := database.Read().QueryRowContext(ctx,
+				"SELECT profile_id FROM watch_events WHERE external_event_key = 'sample-event'").Scan(&assigned); err != nil {
+				t.Fatal(err)
+			}
+			if IsNameOnlyProfileKey(profileKey) {
+				if assigned.Valid || runs[1].Status != "partial" || runs[1].WatchlistRemoved != 0 || runs[1].WatchlistPending != 0 {
+					t.Fatalf("name-only profile affected household data: %+v, runs = %+v", assigned, runs)
+				}
+				inbox, err := q.ListUnmappedEvents(ctx, sqlc.ListUnmappedEventsParams{Limit: 10})
+				if err != nil || len(inbox) != 1 {
+					t.Fatalf("unmapped inbox = %+v, err = %v", inbox, err)
+				}
+				items, err := q.ListProfileProviderWatchlist(ctx, nullString(localID))
+				if err != nil || len(items) != 0 {
+					t.Fatalf("name-only watchlist leaked into household: %+v, err = %v", items, err)
+				}
+			} else if assigned != nullString(localID) || runs[1].Status != "complete" || runs[1].WatchlistRemoved != 1 {
+				t.Fatalf("durable profile did not reconcile normally: %+v, runs = %+v", assigned, runs)
+			}
+		})
+	}
+}
+
+func TestManualRunnerRefreshesPendingProgressReview(t *testing.T) {
+	ctx := t.Context()
+	database, connID, _ := openSyncTestDB(t)
+	if _, err := database.WriteQueries().SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["progress"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	now := base
+	clock := func() time.Time { return now }
+	var progress int64
+	var observedAt time.Time
+	runner := ManualRunner{DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return browserRuntimeFunc(func(_ context.Context, _ string, _ CollectInput) (CollectionResult, error) {
+				return CollectionResult{
+					Status: StatusComplete, ObservedAt: observedAt,
+					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: "name:Fixture", DisplayName: "Fixture"},
+					Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com/browse"},
+					Records: []json.RawMessage{json.RawMessage(fmt.Sprintf(
+						`{"title":"Synthetic Series","external_episode_id":"episode-fixture","progress_seconds":%d}`, progress))},
+				}, nil
+			})
+		},
+	}
+	var originalID string
+	var latest time.Time
+	for i, reading := range []struct {
+		seconds int64
+		minute  time.Duration
+	}{
+		{30, 1}, {70, 2}, {70, 3}, {40, 2},
+	} {
+		now = now.Add(time.Minute)
+		progress, observedAt = reading.seconds, base.Add(reading.minute*time.Minute)
+		runs, err := runner.Run(ctx, connID)
+		if err != nil || len(runs) != 1 || runs[0].Status != "partial" {
+			t.Fatalf("run %d = %+v, err = %v", i, runs, err)
+		}
+		rows, err := database.ReadQueries().ListPendingProgressReviews(ctx, connID)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("pending rows = %+v, err = %v", rows, err)
+		}
+		if i == 0 {
+			originalID = rows[0].ID
+		}
+		if i < 3 {
+			latest = observedAt
+		}
+		var payload collectorRecord
+		if err := json.Unmarshal([]byte(rows[0].SanitizedPayloadJson), &payload); err != nil {
+			t.Fatal(err)
+		}
+		wantProgress := progress
+		if i == 3 {
+			wantProgress = 70
+		}
+		if rows[0].ID != originalID || payload.ProgressSeconds == nil || *payload.ProgressSeconds != wantProgress ||
+			payload.ObservedAt != latest.Format(time.RFC3339Nano) {
+			t.Fatalf("run %d did not retain the latest progress on the original review: %+v", i, rows[0])
+		}
+	}
+}
