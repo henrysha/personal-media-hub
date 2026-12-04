@@ -415,6 +415,9 @@ func (s *Server) handleSyncRun(ctx context.Context, in *ConnectionPath) (*SyncRu
 }
 
 func (s *Server) handleManualSync(ctx context.Context, in *ConnectionPath) (*ManualSyncOutput, error) {
+	if s.onManualSync != nil {
+		s.onManualSync(in.ID)
+	}
 	summaries, err := s.manualSync.Run(ctx, in.ID)
 	if err != nil {
 		switch {

@@ -14,6 +14,7 @@ import (
 
 func (s *Server) registerSyncIngestRoutes() {
 	s.router.Post(syncpkg.InternalSyncResultsPath, s.handleInternalSyncResults)
+	s.router.Post(syncpkg.InternalSyncTriggerPath, s.handleInternalSyncTrigger)
 }
 
 type syncProblemResponse struct {

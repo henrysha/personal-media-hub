@@ -62,6 +62,12 @@ type ServerOptions struct {
 	SyncIngestToken string
 	SyncSink        syncpkg.SyncSink
 	SyncRuntime     syncpkg.RuntimeFactory
+	// SyncTrigger serves the HMAC-authenticated POST /api/internal/sync-trigger used by
+	// `mediahub sync --once`. When nil the endpoint answers 503.
+	SyncTrigger func(ctx context.Context, req syncpkg.OnceRequest) (syncpkg.OnceReport, error)
+	// OnManualSync is called when a user starts POST /api/connections/{id}/sync so the
+	// scheduler can reset that connection's retry backoff.
+	OnManualSync func(connectionID string)
 }
 
 // Server holds the HTTP router, Huma OpenAPI 3.1 contract, auth, and catalog services.
@@ -89,6 +95,8 @@ type Server struct {
 	syncIngestToken       string
 	syncSink              syncpkg.SyncSink
 	manualSync            syncpkg.ManualRunner
+	syncTrigger           func(ctx context.Context, req syncpkg.OnceRequest) (syncpkg.OnceReport, error)
+	onManualSync          func(connectionID string)
 }
 
 // HealthOutput is the response envelope for GET /api/health.
@@ -228,6 +236,8 @@ func NewServer(opts ServerOptions) *Server {
 		defaultTimezone:       opts.DefaultTimezone,
 		syncIngestToken:       opts.SyncIngestToken,
 		syncSink:              syncSink,
+		syncTrigger:           opts.SyncTrigger,
+		onManualSync:          opts.OnManualSync,
 	}
 
 	srv.manualSync = syncpkg.ManualRunner{DB: opts.DB, Sink: syncSink, Runtime: opts.SyncRuntime, Now: srv.clock, Timezone: opts.DefaultTimezone}

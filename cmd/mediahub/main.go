@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -115,7 +118,9 @@ func runServe(
 		}
 	}()
 
-	srv := api.NewServer(api.ServerOptions{
+	scheduler := newScheduler(database, cfg, logger)
+
+	serverOpts := api.ServerOptions{
 		SPAFS:                 spaFS,
 		DB:                    database,
 		BackupDir:             cfg.BackupDir,
@@ -133,9 +138,28 @@ func runServe(
 		DefaultTimezone:       cfg.DefaultTimezone,
 		DefaultLanguage:       cfg.DefaultLanguage,
 		SyncIngestToken:       cfg.SyncIngestToken,
-		SyncRuntime:           syncRuntime(cfg),
-	})
+		SyncRuntime:           syncRuntimeFactory(cfg),
+	}
+	if scheduler != nil {
+		serverOpts.SyncTrigger = scheduler.RunOnce
+		serverOpts.OnManualSync = scheduler.ResetBackoff
+	}
+	srv := api.NewServer(serverOpts)
 	defer srv.Close()
+
+	// The scheduler stops (and all in-flight runs drain) before the database closes.
+	schedCtx, stopScheduler := context.WithCancel(ctx)
+	schedDone := make(chan struct{})
+	go func() {
+		defer close(schedDone)
+		if scheduler != nil {
+			scheduler.Run(schedCtx)
+		}
+	}()
+	defer func() {
+		stopScheduler()
+		<-schedDone
+	}()
 
 	ln, err := net.Listen("tcp", cfg.ListenAddr())
 	if err != nil {
@@ -330,6 +354,9 @@ func printSnapshot(out io.Writer, info backup.SnapshotInfo) {
 	fmt.Fprintf(out, "%s (%d bytes, SHA-256 %s)\n", info.Path, info.SizeBytes, info.SHA256)
 }
 
+// syncRuntimeFactory builds the BrowserRuntime selector; tests replace it.
+var syncRuntimeFactory = syncRuntime
+
 func syncRuntime(cfg config.Config) syncpkg.RuntimeFactory {
 	return func(connection sqlc.Connection) syncpkg.BrowserRuntime {
 		if !cfg.SyncEnabled || cfg.BrowserRuntime != connection.Adapter || connection.BrowserProfileRef == "" {
@@ -352,18 +379,45 @@ func syncRuntime(cfg config.Config) syncpkg.RuntimeFactory {
 	}
 }
 
+func newScheduler(database *db.DB, cfg config.Config, logger *slog.Logger) *syncpkg.Scheduler {
+	if !cfg.SyncEnabled || cfg.BrowserRuntime == "disabled" {
+		return nil
+	}
+	return syncpkg.NewScheduler(syncpkg.SchedulerOptions{
+		DB: database,
+		Runner: syncpkg.ManualRunner{
+			DB: database, Sink: syncpkg.NewLocalDBSyncSink(database, time.Now), Runtime: syncRuntimeFactory(cfg),
+			Timezone: cfg.DefaultTimezone,
+		},
+		Logger: logger,
+	})
+}
+
+const (
+	syncOnceUsage         = "Usage: mediahub sync --once [--connection ID] [--capability CAP] [--force] [--timeout DUR]"
+	defaultSyncOnceTimout = 30 * time.Minute
+)
+
 func runSync(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	once := fs.Bool("once", false, "Run a single sync pass and exit")
-	connectionID := fs.String("connection", "", "Run only this connection ID")
+	connectionID := fs.String("connection", "", "Run only this connection ID (all enabled capabilities)")
+	capability := fs.String("capability", "", "Run only this capability (history, watchlist, progress, billing)")
+	force := fs.Bool("force", false, "Run every enabled connection even if it is not yet due")
+	timeout := fs.Duration("timeout", defaultSyncOnceTimout, "Overall time limit for the run (0 disables)")
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return 0
 	} else if err != nil {
 		return 2
 	}
-	if !*once || fs.NArg() > 0 {
-		fmt.Fprintln(stderr, "Usage: mediahub sync --once [--connection ID]")
+	if !*once || fs.NArg() > 0 || *timeout < 0 {
+		fmt.Fprintln(stderr, syncOnceUsage)
+		return 2
+	}
+	req := syncpkg.OnceRequest{ConnectionID: *connectionID, Capability: syncpkg.Capability(*capability), Force: *force}
+	if err := req.Validate(); err != nil {
+		fmt.Fprintf(stderr, "sync: %v\n", err)
 		return 2
 	}
 	cfg, err := config.Load(getenv, nil)
@@ -375,47 +429,126 @@ func runSync(ctx context.Context, args []string, getenv func(string) string, std
 		fmt.Fprintln(stdout, "sync --once: browser collection is disabled")
 		return 0
 	}
-	database, err := db.Open(ctx, db.Options{
-		DataDir: cfg.DataDir, DatabasePath: cfg.DatabasePath, AutoMigrate: true,
-	})
+	if *timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *timeout)
+		defer cancel()
+	}
+
+	var report syncpkg.OnceReport
+	if baseURL := daemonURL(ctx, cfg); baseURL != "" {
+		fmt.Fprintf(stderr, "sync --once: dispatching to running daemon at %s\n", baseURL)
+		report, err = dispatchToDaemon(ctx, baseURL, cfg.SyncIngestToken, req)
+	} else {
+		report, err = runSyncDirect(ctx, cfg, req)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "sync: %v\n", err)
 		return 1
 	}
+	return printOnceReport(stdout, stderr, report)
+}
+
+func runSyncDirect(ctx context.Context, cfg config.Config, req syncpkg.OnceRequest) (syncpkg.OnceReport, error) {
+	database, err := db.Open(ctx, db.Options{
+		DataDir: cfg.DataDir, DatabasePath: cfg.DatabasePath, AutoMigrate: true,
+	})
+	if err != nil {
+		return syncpkg.OnceReport{}, err
+	}
 	defer database.Close()
-	ids := []string{*connectionID}
-	if *connectionID == "" {
-		connections, err := database.ReadQueries().ListConnections(ctx)
-		if err != nil {
-			fmt.Fprintf(stderr, "sync: %v\n", err)
-			return 1
+	// ManualRunner acquires and releases the fenced SQLite lease per run via
+	// LeaseManager and commits through LocalDBSyncSink.
+	scheduler := newScheduler(database, cfg, nil)
+	return scheduler.RunOnce(ctx, req)
+}
+
+// daemonURL returns the local daemon's base URL when GET /api/health answers, else "".
+func daemonURL(ctx context.Context, cfg config.Config) string {
+	host := strings.TrimSpace(cfg.AppHost)
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	base := "http://" + net.JoinHostPort(host, strconv.Itoa(cfg.AppPort))
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(probeCtx, http.MethodGet, base+"/api/health", nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := http.DefaultClient.Do(httpReq)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Status string `json:"status"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) != nil || body.Status != "ok" {
+		return ""
+	}
+	return base
+}
+
+func dispatchToDaemon(ctx context.Context, baseURL, token string, req syncpkg.OnceRequest) (syncpkg.OnceReport, error) {
+	if strings.TrimSpace(token) == "" {
+		return syncpkg.OnceReport{}, errors.New("the mediahub daemon is running but SYNC_INGEST_TOKEN is not set; set it to dispatch sync --once to the daemon")
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return syncpkg.OnceReport{}, err
+	}
+	path := syncpkg.InternalSyncTriggerPath
+	ts, sig, err := syncpkg.SignSyncRequest(token, time.Now(), http.MethodPost, path, body)
+	if err != nil {
+		return syncpkg.OnceReport{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return syncpkg.OnceReport{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set(syncpkg.HeaderSyncTimestamp, ts)
+	httpReq.Header.Set(syncpkg.HeaderSyncSignature, sig)
+	resp, err := http.DefaultClient.Do(httpReq)
+	if err != nil {
+		return syncpkg.OnceReport{}, fmt.Errorf("dispatch to daemon: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		var problem struct {
+			Detail string `json:"detail"`
 		}
-		ids = ids[:0]
-		for _, connection := range connections {
-			if connection.Enabled != 0 {
-				ids = append(ids, connection.ID)
-			}
+		_ = json.Unmarshal(raw, &problem)
+		return syncpkg.OnceReport{}, fmt.Errorf("daemon rejected sync trigger: HTTP %d: %s", resp.StatusCode, problem.Detail)
+	}
+	var report syncpkg.OnceReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return syncpkg.OnceReport{}, fmt.Errorf("decode daemon response: %w", err)
+	}
+	return report, nil
+}
+
+func printOnceReport(stdout, stderr io.Writer, report syncpkg.OnceReport) int {
+	if len(report.Results) == 0 {
+		fmt.Fprintln(stdout, "sync --once: nothing is due")
+		return 0
+	}
+	for _, res := range report.Results {
+		line := fmt.Sprintf("sync %s %s: %s", res.ConnectionID, res.Capability, res.Status)
+		if len(res.SyncRunIDs) > 0 {
+			line += " (run " + strings.Join(res.SyncRunIDs, ", ") + ")"
+		}
+		fmt.Fprintln(stdout, line)
+		if res.Error != "" {
+			fmt.Fprintf(stderr, "sync %s %s: %s\n", res.ConnectionID, res.Capability, res.Error)
 		}
 	}
-	runner := syncpkg.ManualRunner{
-		DB: database, Sink: syncpkg.NewLocalDBSyncSink(database, time.Now), Runtime: syncRuntime(cfg),
-		Timezone: cfg.DefaultTimezone,
+	if report.Failed() {
+		return 1
 	}
-	code := 0
-	for _, id := range ids {
-		summaries, err := runner.Run(ctx, id)
-		for _, summary := range summaries {
-			fmt.Fprintf(stdout, "sync %s: %s (run %s)\n", summary.ConnectionID, summary.Status, summary.SyncRunID)
-			if summary.Status == string(syncpkg.StatusFailed) || summary.Status == string(syncpkg.StatusAuthRequired) {
-				code = 1
-			}
-		}
-		if err != nil {
-			fmt.Fprintf(stderr, "sync %s: %v\n", id, err)
-			code = 1
-		}
-	}
-	return code
+	return 0
 }
 
 func runOpenAPI(args []string, stdout, stderr io.Writer) int {
@@ -467,6 +600,7 @@ Commands:
   hash-password   Generate an Argon2id household password hash
   backup [--out <path>]        Create a consistent SQLite backup snapshot
   restore <archive.json>      Restore from a versioned JSON export bundle
-  sync --once     Run a single pass for enabled streaming connections
+  sync --once [--connection ID] [--capability CAP] [--force] [--timeout DUR]
+                  Run due syncs once (dispatches to the running daemon when reachable)
   openapi         Emit the OpenAPI 3.1 JSON specification`)
 }
