@@ -1,0 +1,246 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
+	syncpkg "github.com/henrysha/personal-media-hub/internal/sync"
+)
+
+func seedSyncConnectionForAPI(t *testing.T, srv *Server, now time.Time) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	nowStr := now.UTC().Format(time.RFC3339)
+	const connID = "conn_api_netflix"
+	const titleID = "title_api_squid"
+
+	if err := srv.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		_, err := q.CreateConnection(ctx, sqlc.CreateConnectionParams{
+			ID:                connID,
+			ProviderID:        "netflix",
+			Adapter:           "remote_push",
+			Enabled:           1,
+			BrowserProfileRef: "mac-aside",
+			LeaseToken:        0,
+			HealthState:       "unknown",
+			CreatedAt:         nowStr,
+			UpdatedAt:         nowStr,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+	if _, err := srv.db.Write().ExecContext(ctx,
+		`INSERT INTO media_titles (id, type, title, original_title, original_language, metadata_json, fetched_at) VALUES (?, 'tv', 'Squid Game', '오징어 게임', 'ko', '{}', ?)`,
+		titleID, nowStr,
+	); err != nil {
+		t.Fatalf("seed media_title: %v", err)
+	}
+	return connID, titleID
+}
+
+func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
+	const ingestToken = "test-sync-ingest-token-with-sufficient-entropy-1234"
+	currentTime := time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return currentTime }
+
+	t.Run("unconfigured SYNC_INGEST_TOKEN returns 401", func(t *testing.T) {
+		srv, _ := newTestServer(t, func(opts *ServerOptions) {
+			opts.SyncIngestToken = ""
+			opts.Now = clock
+		})
+		req := newLocalRequest(http.MethodPost, syncpkg.InternalSyncResultsPath, `{}`)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401 (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	srv, _ := newTestServer(t, func(opts *ServerOptions) {
+		opts.SyncIngestToken = ingestToken
+		opts.Now = clock
+	})
+	connID, titleID := seedSyncConnectionForAPI(t, srv, currentTime)
+
+	leases := syncpkg.NewLeaseManager(srv.db, clock)
+	fenceA, _, err := leases.Acquire(context.Background(), connID, "mac-worker-1", 60*time.Second)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+
+	makePayload := func(fence syncpkg.LeaseFence) []byte {
+		b, err := json.Marshal(syncpkg.SyncIngestRequest{
+			Fence: fence,
+			Batch: syncpkg.ValidatedBatch{
+				Capability:   syncpkg.CapabilityWatchlist,
+				StartedAt:    currentTime.Add(-10 * time.Second),
+				FinishedAt:   currentTime,
+				Status:       syncpkg.StatusComplete,
+				ReleaseLease: true,
+				ProviderProfiles: []syncpkg.ProviderProfileObservation{
+					{ExternalProfileKey: "main", DisplayName: "Main"},
+				},
+				StagedRecords: []syncpkg.StagedObservation{
+					{SourceKey: "item-1", ExternalProfileKey: "main", SanitizedPayloadJSON: json.RawMessage(`{"title":"Squid Game"}`)},
+				},
+				WatchlistItems: []syncpkg.WatchlistObservation{
+					{ExternalProfileKey: "main", TitleID: titleID, ExternalItemKey: "81040344"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		return b
+	}
+
+	t.Run("missing signature returns 401", func(t *testing.T) {
+		req := newLocalRequest(http.MethodPost, syncpkg.InternalSyncResultsPath, string(makePayload(fenceA)))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("bad signature returns 401", func(t *testing.T) {
+		body := makePayload(fenceA)
+		ts, _, _ := syncpkg.SignSyncRequest(ingestToken, currentTime, http.MethodPost, syncpkg.InternalSyncResultsPath, body)
+		req := newLocalRequest(http.MethodPost, syncpkg.InternalSyncResultsPath, string(body))
+		req.Header.Set(syncpkg.HeaderSyncTimestamp, ts)
+		req.Header.Set(syncpkg.HeaderSyncSignature, "sha256="+strings.Repeat("0", 64))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("expired timestamp returns 401", func(t *testing.T) {
+		body := makePayload(fenceA)
+		oldTS := currentTime.Add(-10 * time.Minute)
+		ts, sig, _ := syncpkg.SignSyncRequest(ingestToken, oldTS, http.MethodPost, syncpkg.InternalSyncResultsPath, body)
+		req := newLocalRequest(http.MethodPost, syncpkg.InternalSyncResultsPath, string(body))
+		req.Header.Set(syncpkg.HeaderSyncTimestamp, ts)
+		req.Header.Set(syncpkg.HeaderSyncSignature, sig)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("DNS rebinding Host header still blocked with 403", func(t *testing.T) {
+		body := makePayload(fenceA)
+		ts, sig, _ := syncpkg.SignSyncRequest(ingestToken, currentTime, http.MethodPost, syncpkg.InternalSyncResultsPath, body)
+		req := httptest.NewRequest(http.MethodPost, syncpkg.InternalSyncResultsPath, bytes.NewReader(body))
+		req.Host = "evil.example:8080"
+		req.Header.Set(syncpkg.HeaderSyncTimestamp, ts)
+		req.Header.Set(syncpkg.HeaderSyncSignature, sig)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", rec.Code)
+		}
+	})
+
+	t.Run("GET method is not exempt from session auth", func(t *testing.T) {
+		req := newLocalRequest(http.MethodGet, syncpkg.InternalSyncResultsPath, "")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("HTTPSyncSink fenced commit and sleep/wake 409 conflict", func(t *testing.T) {
+		// Use a custom RoundTripper that routes directly to srv.Handler() with Host=127.0.0.1:8080.
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				req.Host = "127.0.0.1:8080"
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, req)
+				return rec.Result(), nil
+			}),
+		}
+
+		httpSink, err := syncpkg.NewHTTPSyncSink(syncpkg.HTTPSyncSinkOptions{
+			EndpointURL: "http://127.0.0.1:8080",
+			IngestToken: ingestToken,
+			HTTPClient:  httpClient,
+			Now:         clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHTTPSyncSink: %v", err)
+		}
+
+		// Simulate sleep/wake: clock advances past fenceA TTL, worker-2 acquires token=2.
+		currentTime = currentTime.Add(120 * time.Second)
+		fenceB, _, err := leases.Acquire(context.Background(), connID, "mac-worker-2", 60*time.Second)
+		if err != nil {
+			t.Fatalf("Acquire worker-2: %v", err)
+		}
+		if fenceB.LeaseToken != 2 {
+			t.Fatalf("fenceB.LeaseToken = %d, want 2", fenceB.LeaseToken)
+		}
+
+		batch := syncpkg.ValidatedBatch{
+			Capability:   syncpkg.CapabilityWatchlist,
+			StartedAt:    currentTime.Add(-5 * time.Second),
+			FinishedAt:   currentTime,
+			Status:       syncpkg.StatusComplete,
+			ReleaseLease: true,
+			ProviderProfiles: []syncpkg.ProviderProfileObservation{
+				{ExternalProfileKey: "main", DisplayName: "Main"},
+			},
+			StagedRecords: []syncpkg.StagedObservation{
+				{SourceKey: "item-1", ExternalProfileKey: "main", SanitizedPayloadJSON: json.RawMessage(`{"title":"Squid Game"}`)},
+			},
+			WatchlistItems: []syncpkg.WatchlistObservation{
+				{ExternalProfileKey: "main", TitleID: titleID, ExternalItemKey: "81040344"},
+			},
+		}
+
+		// Stale fenceA -> 409 Conflict / ErrLeaseFenced + zero writes.
+		if _, err := httpSink.Commit(context.Background(), fenceA, batch); !errors.Is(err, syncpkg.ErrLeaseFenced) {
+			t.Fatalf("stale HTTPSyncSink.Commit err = %v, want ErrLeaseFenced", err)
+		}
+		var runCount int
+		if err := srv.db.Read().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runCount); err != nil {
+			t.Fatal(err)
+		}
+		if runCount != 0 {
+			t.Fatalf("expected 0 sync_runs after stale HTTPSyncSink commit, got %d", runCount)
+		}
+
+		// Valid fenceB -> 200 OK + persisted rows + lease released.
+		summary, err := httpSink.Commit(context.Background(), fenceB, batch)
+		if err != nil {
+			t.Fatalf("valid HTTPSyncSink.Commit err: %v", err)
+		}
+		if summary.LeaseToken != 2 || !summary.LeaseReleased || summary.WatchlistUpserted != 1 || summary.RecordsStaged != 1 {
+			t.Fatalf("unexpected summary: %+v", summary)
+		}
+		if err := srv.db.Read().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runCount); err != nil {
+			t.Fatal(err)
+		}
+		if runCount != 1 {
+			t.Fatalf("expected 1 sync_run after valid commit, got %d", runCount)
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/henrysha/personal-media-hub/internal/config"
 	"github.com/henrysha/personal-media-hub/internal/db"
 	"github.com/henrysha/personal-media-hub/internal/importers"
+	syncpkg "github.com/henrysha/personal-media-hub/internal/sync"
 	"github.com/henrysha/personal-media-hub/internal/tmdb"
 )
 
@@ -56,6 +57,10 @@ type ServerOptions struct {
 	// DefaultTimezone is the IANA zone used to project watched_date and decide
 	// whether an episode is released (settings.timezone overrides it).
 	DefaultTimezone string
+
+	// Phase 3 split-host sync ingest options.
+	SyncIngestToken string
+	SyncSink        syncpkg.SyncSink
 }
 
 // Server holds the HTTP router, Huma OpenAPI 3.1 contract, auth, and catalog services.
@@ -80,6 +85,8 @@ type Server struct {
 	now                   func() time.Time
 	defaultRegion         string
 	defaultTimezone       string
+	syncIngestToken       string
+	syncSink              syncpkg.SyncSink
 }
 
 // HealthOutput is the response envelope for GET /api/health.
@@ -193,6 +200,11 @@ func NewServer(opts ServerOptions) *Server {
 		})
 	}
 
+	syncSink := opts.SyncSink
+	if syncSink == nil && opts.DB != nil {
+		syncSink = syncpkg.NewLocalDBSyncSink(opts.DB, opts.Now)
+	}
+
 	srv := &Server{
 		db:                    opts.DB,
 		backupDir:             opts.BackupDir,
@@ -212,6 +224,8 @@ func NewServer(opts ServerOptions) *Server {
 		now:                   opts.Now,
 		defaultRegion:         opts.DefaultRegion,
 		defaultTimezone:       opts.DefaultTimezone,
+		syncIngestToken:       opts.SyncIngestToken,
+		syncSink:              syncSink,
 	}
 
 	devOrigins := opts.ExtraDevOrigins
@@ -305,4 +319,5 @@ func (s *Server) registerRoutes() {
 	s.registerImportRoutes()
 	s.registerBackupRoutes()
 	s.registerPosterRoutes()
+	s.registerSyncIngestRoutes()
 }

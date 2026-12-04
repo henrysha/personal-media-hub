@@ -117,6 +117,14 @@ func APIAuthAndCSRFMiddleware(cfg SecurityConfig) func(http.Handler) http.Handle
 				return
 			}
 
+			// Split-host sync ingest endpoint: exempt from browser session cookie and CSRF
+			// ONLY because it is strictly authenticated by HMAC-SHA256 SYNC_INGEST_TOKEN
+			// in its dedicated handler (while still guarded by HostAllowlistMiddleware).
+			if r.URL.Path == "/api/internal/sync-results" && r.Method == http.MethodPost {
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			// Every other /api/* request requires a valid session cookie.
 			if cfg.SessionManager == nil {
 				writeProblem(w, http.StatusUnauthorized, "authentication required")

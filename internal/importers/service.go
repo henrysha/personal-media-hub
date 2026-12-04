@@ -287,7 +287,7 @@ func (s *Service) commitBasicCSV(
 			payloadBytes, _ := json.Marshal(payload)
 			rec, err := q.CreateImportRecord(ctx, sqlc.CreateImportRecordParams{
 				ID:                   uuid.NewString(),
-				ImportJobID:          jobID,
+				ImportJobID:          sql.NullString{String: jobID, Valid: true},
 				TargetProfileID:      sql.NullString{String: targetProfileID, Valid: true},
 				SourceKey:            fmt.Sprintf("row:%d", row.RowNumber),
 				SanitizedPayloadJson: string(payloadBytes),
@@ -383,7 +383,7 @@ func (s *Service) commitBasicCSV(
 		payloadBytes, _ := json.Marshal(payload)
 		rec, err := q.CreateImportRecord(ctx, sqlc.CreateImportRecordParams{
 			ID:                   recID,
-			ImportJobID:          jobID,
+			ImportJobID:          sql.NullString{String: jobID, Valid: true},
 			TargetProfileID:      sql.NullString{String: targetProfileID, Valid: true},
 			SourceKey:            extKey,
 			SanitizedPayloadJson: string(payloadBytes),
@@ -579,7 +579,7 @@ func (s *Service) commitGDPRCSV(
 		payloadBytes, _ := json.Marshal(payload)
 		rec, err := q.CreateImportRecord(ctx, sqlc.CreateImportRecordParams{
 			ID:                   recID,
-			ImportJobID:          jobID,
+			ImportJobID:          sql.NullString{String: jobID, Valid: true},
 			TargetProfileID:      sql.NullString{String: mappedProfileID, Valid: mappedProfileID != ""},
 			SourceKey:            extKey,
 			SanitizedPayloadJson: string(payloadBytes),
@@ -841,7 +841,7 @@ func (s *Service) commitGenericJSON(
 		payloadBytes, _ := json.Marshal(payload)
 		rec, err := q.CreateImportRecord(ctx, sqlc.CreateImportRecordParams{
 			ID:                   recID,
-			ImportJobID:          jobID,
+			ImportJobID:          sql.NullString{String: jobID, Valid: true},
 			TargetProfileID:      sql.NullString{String: profileID, Valid: profileID != ""},
 			SourceKey:            extKey,
 			SanitizedPayloadJson: string(payloadBytes),
@@ -935,7 +935,7 @@ func (s *Service) ConfirmImport(ctx context.Context, jobID string, opts ConfirmO
 				return err
 			}
 		}
-		records, err := q.ListImportRecordsByJob(ctx, job.ID)
+		records, err := q.ListImportRecordsByJob(ctx, sql.NullString{String: job.ID, Valid: true})
 		if err != nil {
 			return fmt.Errorf("list import records: %w", err)
 		}
@@ -1375,7 +1375,7 @@ func (s *Service) GetJobDetail(ctx context.Context, jobID string, authFn Profile
 		}
 	}
 
-	records, err := q.ListImportRecordsByJob(ctx, job.ID)
+	records, err := q.ListImportRecordsByJob(ctx, sql.NullString{String: job.ID, Valid: true})
 	if err != nil {
 		return nil, err
 	}

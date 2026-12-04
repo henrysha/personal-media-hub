@@ -112,12 +112,12 @@ INSERT INTO import_records (
     resolved_at
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, import_job_id, target_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at
+RETURNING id, import_job_id, sync_run_id, target_profile_id, provider_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at
 `
 
 type CreateImportRecordParams struct {
 	ID                   string         `json:"id"`
-	ImportJobID          string         `json:"import_job_id"`
+	ImportJobID          sql.NullString `json:"import_job_id"`
 	TargetProfileID      sql.NullString `json:"target_profile_id"`
 	SourceKey            string         `json:"source_key"`
 	SanitizedPayloadJson string         `json:"sanitized_payload_json"`
@@ -147,7 +147,9 @@ func (q *Queries) CreateImportRecord(ctx context.Context, arg CreateImportRecord
 	err := row.Scan(
 		&i.ID,
 		&i.ImportJobID,
+		&i.SyncRunID,
 		&i.TargetProfileID,
+		&i.ProviderProfileID,
 		&i.SourceKey,
 		&i.SanitizedPayloadJson,
 		&i.PayloadSha256,
@@ -617,13 +619,13 @@ func (q *Queries) ListDesiredLibraryTitles(ctx context.Context) ([]ListDesiredLi
 }
 
 const listImportRecordsByJob = `-- name: ListImportRecordsByJob :many
-SELECT id, import_job_id, target_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at
+SELECT id, import_job_id, sync_run_id, target_profile_id, provider_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at
 FROM import_records
 WHERE import_job_id = ?
 ORDER BY created_at ASC, id ASC
 `
 
-func (q *Queries) ListImportRecordsByJob(ctx context.Context, importJobID string) ([]ImportRecord, error) {
+func (q *Queries) ListImportRecordsByJob(ctx context.Context, importJobID sql.NullString) ([]ImportRecord, error) {
 	rows, err := q.db.QueryContext(ctx, listImportRecordsByJob, importJobID)
 	if err != nil {
 		return nil, err
@@ -635,7 +637,9 @@ func (q *Queries) ListImportRecordsByJob(ctx context.Context, importJobID string
 		if err := rows.Scan(
 			&i.ID,
 			&i.ImportJobID,
+			&i.SyncRunID,
 			&i.TargetProfileID,
+			&i.ProviderProfileID,
 			&i.SourceKey,
 			&i.SanitizedPayloadJson,
 			&i.PayloadSha256,

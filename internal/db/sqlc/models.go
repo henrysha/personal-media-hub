@@ -20,6 +20,22 @@ type Availability struct {
 	ExpiresAt      string         `json:"expires_at"`
 }
 
+type Connection struct {
+	ID                string         `json:"id"`
+	ProviderID        string         `json:"provider_id"`
+	Adapter           string         `json:"adapter"`
+	Enabled           int64          `json:"enabled"`
+	BrowserProfileRef string         `json:"browser_profile_ref"`
+	LeaseOwner        sql.NullString `json:"lease_owner"`
+	LeaseToken        int64          `json:"lease_token"`
+	LeaseExpiresAt    sql.NullString `json:"lease_expires_at"`
+	LastSuccessAt     sql.NullString `json:"last_success_at"`
+	HealthState       string         `json:"health_state"`
+	HealthDetail      string         `json:"health_detail"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+}
+
 type Episode struct {
 	ID             string         `json:"id"`
 	TitleID        string         `json:"title_id"`
@@ -56,8 +72,10 @@ type ImportJob struct {
 
 type ImportRecord struct {
 	ID                   string         `json:"id"`
-	ImportJobID          string         `json:"import_job_id"`
+	ImportJobID          sql.NullString `json:"import_job_id"`
+	SyncRunID            sql.NullString `json:"sync_run_id"`
 	TargetProfileID      sql.NullString `json:"target_profile_id"`
+	ProviderProfileID    sql.NullString `json:"provider_profile_id"`
 	SourceKey            string         `json:"source_key"`
 	SanitizedPayloadJson string         `json:"sanitized_payload_json"`
 	PayloadSha256        string         `json:"payload_sha256"`
@@ -112,6 +130,18 @@ type MediaTitleAlias struct {
 	Source          string `json:"source"`
 }
 
+type PlaybackSnapshot struct {
+	ID                string         `json:"id"`
+	ProfileID         sql.NullString `json:"profile_id"`
+	ProviderProfileID sql.NullString `json:"provider_profile_id"`
+	TitleID           string         `json:"title_id"`
+	EpisodeID         sql.NullString `json:"episode_id"`
+	ProviderID        string         `json:"provider_id"`
+	ProgressSeconds   sql.NullInt64  `json:"progress_seconds"`
+	DurationSeconds   sql.NullInt64  `json:"duration_seconds"`
+	ObservedAt        string         `json:"observed_at"`
+}
+
 type Profile struct {
 	ID              string         `json:"id"`
 	Name            string         `json:"name"`
@@ -135,12 +165,34 @@ type Provider struct {
 	IsActive    int64          `json:"is_active"`
 }
 
+type ProviderProfile struct {
+	ID                 string         `json:"id"`
+	ConnectionID       string         `json:"connection_id"`
+	ExternalProfileKey string         `json:"external_profile_key"`
+	DisplayName        string         `json:"display_name"`
+	ProfileID          sql.NullString `json:"profile_id"`
+	IsKids             int64          `json:"is_kids"`
+	CreatedAt          string         `json:"created_at"`
+	UpdatedAt          string         `json:"updated_at"`
+}
+
 type ProviderTmdbMapping struct {
 	ProviderID       string `json:"provider_id"`
 	Region           string `json:"region"`
 	TmdbProviderID   int64  `json:"tmdb_provider_id"`
 	TierKind         string `json:"tier_kind"`
 	IncludeByDefault int64  `json:"include_by_default"`
+}
+
+type ProviderWatchlistItem struct {
+	ID                string         `json:"id"`
+	ProviderProfileID string         `json:"provider_profile_id"`
+	TitleID           string         `json:"title_id"`
+	ExternalItemKey   sql.NullString `json:"external_item_key"`
+	FirstSeenAt       string         `json:"first_seen_at"`
+	LastSeenAt        string         `json:"last_seen_at"`
+	RemovedAt         sql.NullString `json:"removed_at"`
+	LastSyncRunID     sql.NullString `json:"last_sync_run_id"`
 }
 
 type Session struct {
@@ -195,20 +247,36 @@ type SubscriptionPricePeriod struct {
 	CreatedAt       string         `json:"created_at"`
 }
 
-type WatchEvent struct {
+type SyncRun struct {
 	ID               string         `json:"id"`
-	ProfileID        sql.NullString `json:"profile_id"`
-	TitleID          string         `json:"title_id"`
-	EpisodeID        sql.NullString `json:"episode_id"`
-	ProviderID       sql.NullString `json:"provider_id"`
-	Source           string         `json:"source"`
-	ExternalEventKey sql.NullString `json:"external_event_key"`
-	WatchedDate      string         `json:"watched_date"`
-	WatchedAt        sql.NullString `json:"watched_at"`
-	ProgressSeconds  sql.NullInt64  `json:"progress_seconds"`
-	CompletionState  string         `json:"completion_state"`
-	SupersededByID   sql.NullString `json:"superseded_by_id"`
-	VoidedAt         sql.NullString `json:"voided_at"`
-	CreatedAt        string         `json:"created_at"`
-	ImportRecordID   sql.NullString `json:"import_record_id"`
+	ConnectionID     string         `json:"connection_id"`
+	LeaseToken       int64          `json:"lease_token"`
+	Capability       string         `json:"capability"`
+	StartedAt        string         `json:"started_at"`
+	FinishedAt       sql.NullString `json:"finished_at"`
+	Status           string         `json:"status"`
+	CheckpointCursor sql.NullString `json:"checkpoint_cursor"`
+	CountsJson       string         `json:"counts_json"`
+	WarningsJson     string         `json:"warnings_json"`
+	SanitizedError   sql.NullString `json:"sanitized_error"`
+}
+
+type WatchEvent struct {
+	ID                string         `json:"id"`
+	ProfileID         sql.NullString `json:"profile_id"`
+	ProviderProfileID sql.NullString `json:"provider_profile_id"`
+	TitleID           string         `json:"title_id"`
+	EpisodeID         sql.NullString `json:"episode_id"`
+	ProviderID        sql.NullString `json:"provider_id"`
+	ImportRecordID    sql.NullString `json:"import_record_id"`
+	SyncRunID         sql.NullString `json:"sync_run_id"`
+	Source            string         `json:"source"`
+	ExternalEventKey  sql.NullString `json:"external_event_key"`
+	WatchedDate       string         `json:"watched_date"`
+	WatchedAt         sql.NullString `json:"watched_at"`
+	ProgressSeconds   sql.NullInt64  `json:"progress_seconds"`
+	CompletionState   string         `json:"completion_state"`
+	SupersededByID    sql.NullString `json:"superseded_by_id"`
+	VoidedAt          sql.NullString `json:"voided_at"`
+	CreatedAt         string         `json:"created_at"`
 }

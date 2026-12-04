@@ -1,0 +1,433 @@
+package sync
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+const (
+	// DefaultMaxOutputBytes is the strict 10 MiB stdout/stderr capture ceiling
+	// per Design Doc §7.1 and Phase 0 Spike Report §2.3.
+	DefaultMaxOutputBytes = 10 << 20
+
+	// DefaultSubprocessTimeout is below Aside's 120s REPL ceiling per Phase 0 Spike Report §2.3.
+	DefaultSubprocessTimeout = 90 * time.Second
+
+	// DefaultScriptTimeoutMs is the script-side timeout injected into CollectInput.TimeoutMs.
+	DefaultScriptTimeoutMs int64 = 60_000
+
+	// ResultFramePrefix marks the single compact JSON output frame emitted by collectors.
+	ResultFramePrefix = "MEDIAHUB_RESULT:"
+
+	// DefaultAllowedPATH is the minimal PATH passed to scrubbed subprocesses.
+	DefaultAllowedPATH = "/usr/bin:/bin"
+)
+
+// RuntimeKind selects the hardened subprocess protocol.
+type RuntimeKind string
+
+const (
+	RuntimeKindAside      RuntimeKind = "aside"
+	RuntimeKindPlaywright RuntimeKind = "playwright"
+)
+
+var (
+	// ErrUnknownScriptID is returned when scriptID is not present in the static allowlist.
+	ErrUnknownScriptID = errors.New("unknown collector script ID")
+	// ErrTruncatedStdout is returned when child stdout exceeds MaxOutputBytes.
+	ErrTruncatedStdout = errors.New("truncated_stdout: collector output exceeded byte limit")
+	// ErrMissingResultFrame is returned when 0 MEDIAHUB_RESULT: frames are observed.
+	ErrMissingResultFrame = errors.New("missing_result_frame: collector emitted no MEDIAHUB_RESULT frame")
+	// ErrMultipleResultFrames is returned when >1 MEDIAHUB_RESULT: frames are observed.
+	ErrMultipleResultFrames = errors.New("ambiguous_multiple_result_frames: collector emitted multiple MEDIAHUB_RESULT frames")
+	// ErrInvalidAsideEnvelope is returned when Aside --json stdout cannot be parsed or run.error != nil.
+	ErrInvalidAsideEnvelope = errors.New("invalid aside JSON envelope")
+	// ErrCollectorFailed is returned when the subprocess exits with a non-zero exit code.
+	ErrCollectorFailed = errors.New("collector subprocess failed")
+	// ErrInvalidResultSchema is returned when CollectionResult fails fail-closed validation.
+	ErrInvalidResultSchema = errors.New("invalid CollectionResult schema")
+)
+
+// StaticCollectorRegistry maps allowlisted scriptIDs ("<provider>:<capability>")
+// strictly to reviewed relative script paths under ./collectors/.
+// Zero shell invocation and zero dynamic path interpolation are permitted.
+var StaticCollectorRegistry = map[string]string{
+	"netflix:history":       "netflix/history.js",
+	"netflix:progress":      "netflix/progress.js",
+	"netflix:watchlist":     "netflix/watchlist.js",
+	"prime-video:history":   "prime-video/history.js",
+	"prime-video:progress":  "prime-video/progress.js",
+	"prime-video:watchlist": "prime-video/watchlist.js",
+	"disney-plus:progress":  "disney-plus/progress.js",
+	"disney-plus:watchlist": "disney-plus/watchlist.js",
+	"hbo-max:progress":      "hbo-max/progress.js",
+	"hbo-max:watchlist":     "hbo-max/watchlist.js",
+	"apple-tv:progress":     "apple-tv/progress.js",
+	"apple-tv:watchlist":    "apple-tv/watchlist.js",
+}
+
+// ResolveScriptID resolves (providerID, capability) through the static allowlist.
+func ResolveScriptID(providerID string, cap Capability) (string, bool) {
+	id := strings.TrimSpace(providerID) + ":" + string(cap)
+	_, ok := StaticCollectorRegistry[id]
+	return id, ok
+}
+
+// LookupScriptRelPath returns the reviewed relative script path for an allowlisted scriptID.
+func LookupScriptRelPath(scriptID string) (string, bool) {
+	rel, ok := StaticCollectorRegistry[scriptID]
+	return rel, ok
+}
+
+// SubprocessRuntimeOptions configures HardenedBrowserRuntime.
+type SubprocessRuntimeOptions struct {
+	Kind              RuntimeKind
+	BinaryPath        string
+	CollectorsDir     string
+	BrowserProfileRef string
+	BrowserProfileDir string
+	HomeDir           string
+	TmpDir            string
+	AllowedPATH       string
+	MaxOutputBytes    int64
+	DefaultTimeout    time.Duration
+}
+
+// HardenedBrowserRuntime implements BrowserRuntime with:
+//   - Static allowlist script resolution (no shell, no dynamic JS string interpolation)
+//   - Regular-file, ownership (running UID or root), and non-group/world-writable checks
+//   - Phase 0 Aside REPL Base64-on-stdin transport amendment (or JSON stdin for Playwright)
+//   - Strict environment variable scrubbing
+//   - Bounded stdout/stderr capture with overflow detection
+//   - Strict exit-code, Aside envelope, single MEDIAHUB_RESULT: frame, and schema checks
+type HardenedBrowserRuntime struct {
+	opts SubprocessRuntimeOptions
+}
+
+// NewHardenedBrowserRuntime creates a HardenedBrowserRuntime with safe defaults.
+func NewHardenedBrowserRuntime(opts SubprocessRuntimeOptions) *HardenedBrowserRuntime {
+	if opts.Kind == "" {
+		opts.Kind = RuntimeKindAside
+	}
+	if opts.CollectorsDir == "" {
+		opts.CollectorsDir = "./collectors"
+	}
+	if opts.AllowedPATH == "" {
+		opts.AllowedPATH = DefaultAllowedPATH
+	}
+	if opts.MaxOutputBytes <= 0 {
+		opts.MaxOutputBytes = DefaultMaxOutputBytes
+	}
+	if opts.DefaultTimeout <= 0 {
+		opts.DefaultTimeout = DefaultSubprocessTimeout
+	}
+	return &HardenedBrowserRuntime{opts: opts}
+}
+
+// Run executes an allowlisted static collector script under the hardened subprocess contract.
+func (r *HardenedBrowserRuntime) Run(ctx context.Context, scriptID string, input CollectInput) (CollectionResult, error) {
+	relPath, ok := LookupScriptRelPath(scriptID)
+	if !ok {
+		return CollectionResult{}, fmt.Errorf("%w: %q", ErrUnknownScriptID, scriptID)
+	}
+	if !input.Capability.Valid() {
+		return CollectionResult{}, fmt.Errorf("invalid capability %q", input.Capability)
+	}
+
+	binPath, err := verifyExecutableFile(r.opts.BinaryPath)
+	if err != nil {
+		return CollectionResult{}, err
+	}
+	scriptPath, err := verifyScriptFile(r.opts.CollectorsDir, relPath)
+	if err != nil {
+		return CollectionResult{}, err
+	}
+
+	// Ensure a bounded Go context deadline is always active.
+	runCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		runCtx, cancel = context.WithTimeout(ctx, r.opts.DefaultTimeout)
+		defer cancel()
+	}
+
+	// Compute script-side timeoutMs shorter than the Go context deadline.
+	if input.TimeoutMs <= 0 {
+		input.TimeoutMs = computeScriptTimeoutMs(runCtx)
+	}
+
+	var args []string
+	var stdinReader io.Reader
+
+	switch r.opts.Kind {
+	case RuntimeKindAside:
+		scriptBytes, readErr := os.ReadFile(scriptPath)
+		if readErr != nil {
+			return CollectionResult{}, fmt.Errorf("read collector script: %w", readErr)
+		}
+		payload, buildErr := buildAsideReplStdin(input, scriptBytes)
+		if buildErr != nil {
+			return CollectionResult{}, buildErr
+		}
+		args = []string{"repl", "--file", "-"}
+		if ref := strings.TrimSpace(r.opts.BrowserProfileRef); ref != "" {
+			args = append(args, "--profile", ref)
+		}
+		args = append(args, "--json")
+		stdinReader = bytes.NewReader(payload)
+
+	case RuntimeKindPlaywright:
+		inputJSON, marshalErr := json.Marshal(input)
+		if marshalErr != nil {
+			return CollectionResult{}, fmt.Errorf("marshal collect input: %w", marshalErr)
+		}
+		args = []string{scriptPath}
+		if ref := strings.TrimSpace(r.opts.BrowserProfileRef); ref != "" {
+			args = append(args, "--profile", ref)
+		}
+		stdinReader = bytes.NewReader(inputJSON)
+
+	default:
+		return CollectionResult{}, fmt.Errorf("unsupported browser runtime kind %q", r.opts.Kind)
+	}
+
+	cmd := exec.CommandContext(runCtx, binPath, args...)
+	cmd.Stdin = stdinReader
+	cmd.Env = r.scrubbedEnv()
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return CollectionResult{}, fmt.Errorf("create stdout pipe: %w", err)
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return CollectionResult{}, fmt.Errorf("create stderr pipe: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		return CollectionResult{}, fmt.Errorf("start collector subprocess: %w", err)
+	}
+
+	// Read stdout and stderr concurrently with strict MaxOutputBytes+1 overflow detection.
+	type pipeResult struct {
+		data []byte
+		err  error
+	}
+	stdoutCh := make(chan pipeResult, 1)
+	stderrCh := make(chan pipeResult, 1)
+
+	maxBytes := r.opts.MaxOutputBytes
+	go func() {
+		data, readErr := io.ReadAll(io.LimitReader(stdoutPipe, maxBytes+1))
+		stdoutCh <- pipeResult{data: data, err: readErr}
+	}()
+	go func() {
+		data, readErr := io.ReadAll(io.LimitReader(stderrPipe, maxBytes+1))
+		stderrCh <- pipeResult{data: data, err: readErr}
+	}()
+
+	outRes := <-stdoutCh
+	errRes := <-stderrCh
+	waitErr := cmd.Wait()
+
+	if int64(len(outRes.data)) > maxBytes {
+		return CollectionResult{}, fmt.Errorf("%w (limit %d bytes)", ErrTruncatedStdout, maxBytes)
+	}
+	if outRes.err != nil {
+		return CollectionResult{}, fmt.Errorf("read collector stdout: %w", outRes.err)
+	}
+	if errRes.err != nil {
+		return CollectionResult{}, fmt.Errorf("read collector stderr: %w", errRes.err)
+	}
+
+	if waitErr != nil {
+		if runCtx.Err() != nil {
+			return CollectionResult{}, fmt.Errorf("%w: %w", ErrCollectorFailed, runCtx.Err())
+		}
+		stderrSnippet := sanitizeDiagnostic(string(errRes.data), 256)
+		if stderrSnippet != "" {
+			return CollectionResult{}, fmt.Errorf("%w: %v (stderr: %s)", ErrCollectorFailed, waitErr, stderrSnippet)
+		}
+		return CollectionResult{}, fmt.Errorf("%w: %v", ErrCollectorFailed, waitErr)
+	}
+
+	var resultText string
+	switch r.opts.Kind {
+	case RuntimeKindAside:
+		var parseErr error
+		resultText, parseErr = extractAsideEnvelopeText(outRes.data)
+		if parseErr != nil {
+			return CollectionResult{}, parseErr
+		}
+	case RuntimeKindPlaywright:
+		resultText = string(outRes.data)
+	}
+
+	frameJSON, err := extractSingleResultFrame(resultText)
+	if err != nil {
+		return CollectionResult{}, err
+	}
+
+	var result CollectionResult
+	dec := json.NewDecoder(strings.NewReader(frameJSON))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&result); err != nil {
+		return CollectionResult{}, fmt.Errorf("%w: decode CollectionResult: %v", ErrInvalidResultSchema, err)
+	}
+	if err := result.Validate(); err != nil {
+		return CollectionResult{}, fmt.Errorf("%w: %v", ErrInvalidResultSchema, err)
+	}
+	return result, nil
+}
+
+func (r *HardenedBrowserRuntime) scrubbedEnv() []string {
+	homeDir := strings.TrimSpace(r.opts.HomeDir)
+	if homeDir == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			homeDir = h
+		}
+	}
+	tmpDir := strings.TrimSpace(r.opts.TmpDir)
+	if tmpDir == "" {
+		tmpDir = os.TempDir()
+	}
+
+	env := []string{
+		"HOME=" + homeDir,
+		"PATH=" + r.opts.AllowedPATH,
+		"TMPDIR=" + tmpDir,
+		"CI=1",
+		"NO_UPDATE_NOTIFIER=1",
+		"NO_COLOR=1",
+	}
+	if dir := strings.TrimSpace(r.opts.BrowserProfileDir); dir != "" {
+		env = append(env, "BROWSER_PROFILE_DIR="+dir)
+	}
+	return env
+}
+
+// buildAsideReplStdin implements the Phase 0 Spike Report §2.2 formal transport amendment:
+// Base64-encode CollectInput JSON using strict RFC 4648 alphabet, validate alphabet,
+// and prepend the static preamble before the verbatim static collector script bytes.
+func buildAsideReplStdin(input CollectInput, scriptBytes []byte) ([]byte, error) {
+	rawJSON, err := json.Marshal(input)
+	if err != nil {
+		return nil, fmt.Errorf("marshal collect input: %w", err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(rawJSON)
+	if !isStrictBase64(encoded) {
+		return nil, errors.New("encoded CollectInput failed strict Base64 alphabet check")
+	}
+
+	var buf bytes.Buffer
+	buf.Grow(len(encoded) + len(scriptBytes) + 128)
+	buf.WriteString(`const COLLECT_INPUT = JSON.parse(Buffer.from("`)
+	buf.WriteString(encoded)
+	buf.WriteString(`", "base64").toString("utf8"));`)
+	buf.WriteByte('\n')
+	buf.Write(scriptBytes)
+	return buf.Bytes(), nil
+}
+
+func isStrictBase64(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '+' && c != '/' && c != '=' {
+			return false
+		}
+	}
+	return true
+}
+
+type asideEnvelope struct {
+	Run *struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		Error     any   `json:"error"`
+		ElapsedMs int64 `json:"elapsedMs"`
+	} `json:"run"`
+}
+
+func extractAsideEnvelopeText(stdout []byte) (string, error) {
+	var env asideEnvelope
+	if err := json.Unmarshal(stdout, &env); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidAsideEnvelope, err)
+	}
+	if env.Run == nil {
+		return "", fmt.Errorf("%w: missing run object", ErrInvalidAsideEnvelope)
+	}
+	if env.Run.Error != nil {
+		return "", fmt.Errorf("%w: run.error=%s", ErrInvalidAsideEnvelope, sanitizeDiagnostic(fmt.Sprint(env.Run.Error), 256))
+	}
+
+	var sb strings.Builder
+	for _, item := range env.Run.Content {
+		if item.Type == "text" {
+			if sb.Len() > 0 {
+				sb.WriteByte('\n')
+			}
+			sb.WriteString(item.Text)
+		}
+	}
+	return sb.String(), nil
+}
+
+func extractSingleResultFrame(text string) (string, error) {
+	var frames []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.HasPrefix(line, ResultFramePrefix) {
+			frames = append(frames, strings.TrimPrefix(line, ResultFramePrefix))
+		}
+	}
+	switch len(frames) {
+	case 0:
+		return "", ErrMissingResultFrame
+	case 1:
+		return frames[0], nil
+	default:
+		return "", fmt.Errorf("%w: found %d frames", ErrMultipleResultFrames, len(frames))
+	}
+}
+
+func computeScriptTimeoutMs(ctx context.Context) int64 {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return DefaultScriptTimeoutMs
+	}
+	remaining := time.Until(deadline) - 5*time.Second
+	if remaining < time.Second {
+		remaining = time.Second
+	}
+	ms := remaining.Milliseconds()
+	if ms > DefaultScriptTimeoutMs {
+		return DefaultScriptTimeoutMs
+	}
+	return ms
+}
+
+func sanitizeDiagnostic(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) > maxLen {
+		return s[:maxLen] + "..."
+	}
+	return s
+}
