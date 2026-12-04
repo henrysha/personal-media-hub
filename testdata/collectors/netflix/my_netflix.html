@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head><title>넷플릭스</title></head>
+<body>
+  <header data-uia="navigation">
+    <a data-uia="navigation+logo" href="/browse">Netflix</a>
+    <nav data-uia="navigation+group+items">
+      <a data-uia="nav-home" href="/browse">홈</a>
+      <a data-uia="nav-myProfile" href="/browse/my-list">나의 넷플릭스</a>
+    </nav>
+    <button data-uia="navigation+profile-menu+trigger" type="button">
+      <img data-uia="navigation+profile-menu+Avatar" alt="Profile A" src="/placeholder-avatar-a.png" />
+    </button>
+  </header>
+  <main data-uia="my-netflix">
+    <div data-uia="browse-page-sections">
+      <section data-uia="carousel-row-section-0">
+        <h2>시청 중인 콘텐츠</h2>
+        <div data-uia="carousel-scroller">
+          <div data-uia="card-image-focus-host">
+            <a data-uia="progress-card" aria-label="샘플 미스터리 시리즈" href="/browse?jbv=90000001"></a>
+          </div>
+          <div data-uia="card-image-focus-host">
+            <a data-uia="progress-card" aria-label="샘플 드라마 A" href="/browse?jbv=90000002"></a>
+          </div>
+        </div>
+      </section>
+      <section data-uia="carousel-row-section-1">
+        <h2>내가 찜한 리스트</h2>
+        <div data-uia="carousel-scroller">
+          <div data-uia="card-image-focus-host">
+            <a data-uia="standard-card" aria-label="샘플 요리 예능" href="/browse?jbv=90000003"></a>
+          </div>
+          <div data-uia="card-image-focus-host">
+            <a data-uia="standard-card" aria-label="샘플 범죄 시리즈" href="/browse?jbv=90000004"></a>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

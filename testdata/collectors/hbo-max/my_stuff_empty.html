@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head><title>My Stuff • HBO Max</title></head>
+<body>
+  <header data-testid="navigationMenu">
+    <a data-testid="my-stuff_button" href="/my-stuff">My Stuff</a>
+    <button data-testid="profile_button" type="button" aria-label="Profile Menu">Profile A</button>
+  </header>
+  <main>
+    <div data-testid="my-stuff-page-rail-header">
+      <h1>My Stuff</h1>
+    </div>
+    <div data-testid="my-stuff-page-rail-tab-group_tabGroup" role="tablist">
+      <button data-testid="my-list_Tab" role="tab" aria-selected="true">My List</button>
+      <button data-testid="continue-watching_Tab" role="tab" aria-selected="false">Continue Watching</button>
+      <button data-testid="my-stuff-page-rail-my-purchases-tab_Tab" role="tab" aria-selected="false">My Purchases</button>
+    </div>
+    <section class="empty-my-list">
+      <h2 data-testid="empty_my_list_tab_title">No Saved Titles</h2>
+      <p data-testid="empty_my_list_tab_text">Select to add movies, shows and more to My List. Then watch from here on all your devices.</p>
+    </section>
+    <!-- NOTE: Collectors MUST exclude this recommendation rail when parsing My List -->
+    <section data-testid="my-stuff-page-rail-for-you_rail">
+      <h2 data-testid="my-stuff-page-rail-for-you_railTitle">Recommended For You</h2>
+      <div data-testid="tileList">
+        <a data-testid="00000000-0000-4000-8000-000000000301_tile" href="/show/00000000-0000-4000-8000-000000000301" aria-label="Sample Comedy Series. 1 of 20">Sample Comedy Series</a>
+        <a data-testid="00000000-0000-4000-8000-000000000302_tile" href="/show/00000000-0000-4000-8000-000000000302" aria-label="Synthetic Drama Title. 2 of 20">Synthetic Drama Title</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
