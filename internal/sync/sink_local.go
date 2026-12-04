@@ -19,6 +19,11 @@ import (
 // ErrSyncRunConflict indicates a sync_run_id was previously used for another commit.
 var ErrSyncRunConflict = errors.New("sync_run_id already used by a different commit")
 
+type commitReceipt struct {
+	LeaseOwner string        `json:"lease_owner"`
+	Summary    CommitSummary `json:"summary"`
+}
+
 // LocalDBSyncSink commits ValidatedBatch observations directly into dbWrite
 // inside a single BEGIN IMMEDIATE transaction guarded by LeaseFence verification.
 type LocalDBSyncSink struct {
@@ -37,10 +42,9 @@ func NewLocalDBSyncSink(database *db.DB, now func() time.Time) *LocalDBSyncSink 
 	}
 }
 
-// Commit verifies fence inside BEGIN IMMEDIATE before performing any writes,
-// then atomically commits the sync_run, provider_profiles, staged import_records,
-// playback_snapshots, provider_watchlist_items, connection health, and optional lease release.
-// If fence is stale, expired, or superseded, Commit aborts with ErrLeaseFenced and zero writes.
+// Commit replays the saved summary for an exact retry of a previously committed
+// fence and batch. A new commit requires an active fence inside BEGIN IMMEDIATE
+// and writes the sync result, receipt, and optional lease release atomically.
 func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch ValidatedBatch) (CommitSummary, error) {
 	if s == nil || s.db == nil {
 		return CommitSummary{}, errors.New("sync sink database is nil")
@@ -75,24 +79,28 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 	}
 
 	err = s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
-		// Sample the clock after the write lock is held, then fence before any mutation.
+		run, runErr := q.GetSyncRun(ctx, syncRunID)
+		if runErr != nil && !errors.Is(runErr, sql.ErrNoRows) {
+			return fmt.Errorf("check existing sync run: %w", runErr)
+		}
+		if runErr == nil && run.ConnectionID == fence.ConnectionID && run.LeaseToken == fence.LeaseToken &&
+			run.CommitPayloadSha256 == fingerprint && run.CommitReceiptJson.Valid {
+			var receipt commitReceipt
+			if err := json.Unmarshal([]byte(run.CommitReceiptJson.String), &receipt); err == nil &&
+				receipt.LeaseOwner == fence.LeaseOwner {
+				summary = receipt.Summary
+				return nil
+			}
+		}
+
+		// Sample the clock after the write lock is held and enforce the active fence
+		// before handling any request that did not match a committed receipt.
 		nowStr := s.now().UTC().Truncate(time.Second).Format(time.RFC3339)
 		if err := verifyLeaseTx(ctx, q, fence, nowStr); err != nil {
 			return err
 		}
-
-		run, err := q.GetSyncRun(ctx, syncRunID)
-		switch {
-		case err == nil:
-			if run.ConnectionID != fence.ConnectionID || run.LeaseToken != fence.LeaseToken ||
-				run.Status != summary.Status || run.CommitPayloadSha256 != fingerprint {
-				return ErrSyncRunConflict
-			}
-			// Every item was written atomically, so the matching batch reproduces
-			// the original counts without reading or mutating the materialized rows.
-			return nil
-		case !errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("check existing sync run: %w", err)
+		if runErr == nil {
+			return ErrSyncRunConflict
 		}
 
 		conn, err := q.GetConnection(ctx, fence.ConnectionID)
@@ -160,6 +168,10 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			return fmt.Errorf("marshal counts: %w", err)
 		}
 
+		receiptJSON, err := json.Marshal(commitReceipt{LeaseOwner: fence.LeaseOwner, Summary: summary})
+		if err != nil {
+			return fmt.Errorf("marshal sync commit receipt: %w", err)
+		}
 		_, err = q.CreateSyncRun(ctx, sqlc.CreateSyncRunParams{
 			ID:                  syncRunID,
 			ConnectionID:        conn.ID,
@@ -173,6 +185,7 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			WarningsJson:        string(warningsJSON),
 			SanitizedError:      nullString(batch.SanitizedError),
 			CommitPayloadSha256: fingerprint,
+			CommitReceiptJson:   sql.NullString{String: string(receiptJSON), Valid: true},
 		})
 		if err != nil {
 			return fmt.Errorf("create sync run: %w", err)

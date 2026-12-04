@@ -40,7 +40,8 @@ type archiveTable struct {
 // a sync_runs row in the archive instead of an import_jobs row.
 // Active lease owners and expirations are excluded. Restore clears active leases
 // and retains the higher of the archived and local fencing counters for each
-// restored connection.
+// restored connection. Commit receipts carry the original lease owner and stay
+// local to the database that accepted the commit.
 // Fields default to TEXT, with i/r for INTEGER/REAL and ? for nullable columns.
 // Keep the allowlist explicit so migrations cannot silently export new columns.
 var archiveTables = []archiveTable{

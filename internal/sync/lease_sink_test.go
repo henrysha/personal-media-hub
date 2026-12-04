@@ -294,6 +294,43 @@ func TestLeaseManager_SleepWakeTakeoverAndLocalDBSyncSinkFencing(t *testing.T) {
 	if summary.LeaseToken != 2 || !summary.LeaseReleased || summary.ProfilesUpserted != 1 || summary.RecordsStaged != 1 || summary.SnapshotsInserted != 1 || summary.WatchlistUpserted != 1 {
 		t.Fatalf("unexpected CommitSummary: %+v", summary)
 	}
+
+	released, err := database.ReadQueries().GetConnection(ctx, connID)
+	if err != nil || released.LeaseOwner.Valid || released.LeaseExpiresAt.Valid {
+		t.Fatalf("expected released connection, got %+v, err = %v", released, err)
+	}
+	currentTime = currentTime.Add(2 * time.Minute)
+	retry, err := sink.Commit(ctx, fenceB, validBatch)
+	if err != nil || retry != summary {
+		t.Fatalf("released lease retry = %+v, %v, want %+v", retry, err, summary)
+	}
+	newRun := validBatch
+	newRun.SyncRunID = "run-after-release"
+	changedBatch := validBatch
+	changedBatch.Status = StatusPartial
+	wrongOwner := fenceB
+	wrongOwner.LeaseOwner = fenceA.LeaseOwner
+	for _, tc := range []struct {
+		name  string
+		fence LeaseFence
+		batch ValidatedBatch
+	}{
+		{"new run", fenceB, newRun},
+		{"changed payload", fenceB, changedBatch},
+		{"different owner with same token", wrongOwner, validBatch},
+		{"different token with same owner", LeaseFence{ConnectionID: connID, LeaseOwner: fenceB.LeaseOwner, LeaseToken: fenceA.LeaseToken}, validBatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := sink.Commit(ctx, tc.fence, tc.batch)
+			if !errors.Is(err, ErrLeaseFenced) || got != (CommitSummary{}) {
+				t.Fatalf("Commit = %+v, %v, want no summary and ErrLeaseFenced", got, err)
+			}
+		})
+	}
+	afterRetry, err := database.ReadQueries().GetConnection(ctx, connID)
+	if err != nil || afterRetry != released {
+		t.Fatalf("retry changed released connection from %+v to %+v, err = %v", released, afterRetry, err)
+	}
 	assertCount("sync_runs", 1)
 	assertCount("provider_profiles", 1)
 	assertCount("import_records", 1)

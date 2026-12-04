@@ -26,6 +26,8 @@ const (
 	// DefaultScriptTimeoutMs is the script-side timeout injected into CollectInput.TimeoutMs.
 	DefaultScriptTimeoutMs int64 = 60_000
 
+	maxScriptCleanupGrace = 5 * time.Second
+
 	// ResultFramePrefix marks the single compact JSON output frame emitted by collectors.
 	ResultFramePrefix = "MEDIAHUB_RESULT:"
 
@@ -165,7 +167,11 @@ func (r *HardenedBrowserRuntime) Run(ctx context.Context, scriptID string, input
 	if scriptTimeoutMs <= 0 {
 		scriptTimeoutMs = DefaultScriptTimeoutMs
 	}
-	input.TimeoutMs = min(scriptTimeoutMs, time.Until(deadline).Milliseconds())
+	remaining := time.Until(deadline)
+	// Leave room for CLI startup, tab cleanup, and emitting the result. Scale the
+	// reserve for short deadlines so most of the budget is available to collect.
+	cleanupGrace := min(maxScriptCleanupGrace, remaining/4)
+	input.TimeoutMs = min(scriptTimeoutMs, (remaining - cleanupGrace).Milliseconds())
 	if input.TimeoutMs <= 0 {
 		return CollectionResult{}, fmt.Errorf("%w: %w", ErrCollectorFailed, context.DeadlineExceeded)
 	}

@@ -150,9 +150,10 @@ INSERT INTO sync_runs (
     counts_json,
     warnings_json,
     sanitized_error,
-    commit_payload_sha256
+    commit_payload_sha256,
+    commit_receipt_json
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: GetSyncRun :one

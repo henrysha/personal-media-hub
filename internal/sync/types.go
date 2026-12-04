@@ -175,7 +175,7 @@ type WatchlistObservation struct {
 }
 
 // ValidatedBatch is the fenced payload committed atomically by SyncSink.Commit.
-// Callers must supply a unique SyncRunID and reuse it for retries with the same active lease.
+// Callers must supply a unique SyncRunID and reuse it with the original fence on retries.
 type ValidatedBatch struct {
 	SyncRunID         string                        `json:"sync_run_id"`
 	Capability        Capability                    `json:"capability"`

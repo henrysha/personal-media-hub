@@ -260,6 +260,7 @@ type SyncRun struct {
 	WarningsJson        string         `json:"warnings_json"`
 	SanitizedError      sql.NullString `json:"sanitized_error"`
 	CommitPayloadSha256 sql.NullString `json:"commit_payload_sha256"`
+	CommitReceiptJson   sql.NullString `json:"commit_receipt_json"`
 }
 
 type WatchEvent struct {

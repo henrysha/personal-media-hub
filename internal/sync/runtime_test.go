@@ -63,10 +63,65 @@ func TestHardenedBrowserRuntime_CapsChildAndScriptTimeouts(t *testing.T) {
 			if err := json.Unmarshal(data, &input); err != nil {
 				t.Fatal(err)
 			}
-			if input.TimeoutMs <= 0 || input.TimeoutMs > tc.want.Milliseconds() {
-				t.Fatalf("script timeout = %dms, want (0, %d]ms", input.TimeoutMs, tc.want.Milliseconds())
+			scriptCap := tc.want - tc.want/4
+			if input.TimeoutMs <= 0 || input.TimeoutMs > scriptCap.Milliseconds() {
+				t.Fatalf("script timeout = %dms, want (0, %d]ms with cleanup headroom", input.TimeoutMs, scriptCap.Milliseconds())
 			}
 		})
+	}
+}
+
+func TestHardenedBrowserRuntime_AsideFinallyFinishesInsideProcessBudget(t *testing.T) {
+	tmp := t.TempDir()
+	writeFakeScript(t, tmp, "netflix/history.js", "// collector\n", 0o644)
+	bin := writeFakeScript(t, tmp, "aside-with-cleanup", `#!/usr/bin/env python3
+import base64, json, os, re, sys, time
+
+time.sleep(0.05)  # Simulate CLI startup before the collector's timer begins.
+source = sys.stdin.read()
+encoded = re.search(r'Buffer\.from\("([A-Za-z0-9+/=]+)", "base64"\)', source).group(1)
+timeout_ms = json.loads(base64.b64decode(encoded))["timeoutMs"]
+try:
+    time.sleep(timeout_ms / 1000)
+finally:
+    time.sleep(0.10)  # Simulate awaiting tab closure.
+    with open(os.path.join(os.environ["TMPDIR"], "cleanup-complete"), "w") as marker:
+        marker.write("tab closed")
+
+result = {
+    "status": "partial",
+    "records": [{"timeout_ms": timeout_ms}],
+    "observed_at": "2026-12-03T12:00:00Z",
+    "assertion": {"authenticated_marker_seen": True, "observed_url": "https://www.netflix.com"}
+}
+frame = "MEDIAHUB_RESULT:" + json.dumps(result)
+print(json.dumps({"run": {"content": [{"type": "text", "text": frame}], "error": None}}))
+`, 0o755)
+	const processBudget = 2 * time.Second
+	rt := NewHardenedBrowserRuntime(SubprocessRuntimeOptions{
+		Kind: RuntimeKindAside, BinaryPath: bin, CollectorsDir: tmp, TmpDir: tmp, DefaultTimeout: processBudget,
+	})
+	result, err := rt.Run(context.Background(), "netflix:history", CollectInput{
+		Capability: CapabilityHistory, TimeoutMs: processBudget.Milliseconds(),
+	})
+	if err != nil {
+		t.Fatalf("Run failed before script cleanup and exit: %v", err)
+	}
+	if result.Status != StatusPartial || len(result.Records) != 1 {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	var record struct {
+		TimeoutMs int64 `json:"timeout_ms"`
+	}
+	if err := json.Unmarshal(result.Records[0], &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.TimeoutMs <= 0 || record.TimeoutMs > (processBudget*3/4).Milliseconds() {
+		t.Fatalf("script timeout = %dms, want headroom inside %v", record.TimeoutMs, processBudget)
+	}
+	marker, err := os.ReadFile(filepath.Join(tmp, "cleanup-complete"))
+	if err != nil || string(marker) != "tab closed" {
+		t.Fatalf("finally marker = %q, err = %v", marker, err)
 	}
 }
 

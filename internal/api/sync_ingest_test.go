@@ -164,12 +164,18 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 	})
 
 	t.Run("HTTPSyncSink retries and sleep/wake fencing", func(t *testing.T) {
+		dropSuccess := false
+		errResponseLost := errors.New("sync commit response lost")
 		// Use a custom RoundTripper that routes directly to srv.Handler() with Host=127.0.0.1:8080.
 		httpClient := &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				req.Host = "127.0.0.1:8080"
 				rec := httptest.NewRecorder()
 				srv.Handler().ServeHTTP(rec, req)
+				if dropSuccess && rec.Code == http.StatusOK {
+					dropSuccess = false
+					return nil, errResponseLost
+				}
 				return rec.Result(), nil
 			}),
 		}
@@ -195,11 +201,12 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 		}
 
 		batch := syncpkg.ValidatedBatch{
-			SyncRunID:  "api-run",
-			Capability: syncpkg.CapabilityWatchlist,
-			StartedAt:  currentTime.Add(-5 * time.Second),
-			FinishedAt: currentTime,
-			Status:     syncpkg.StatusComplete,
+			SyncRunID:    "api-run",
+			Capability:   syncpkg.CapabilityWatchlist,
+			StartedAt:    currentTime.Add(-5 * time.Second),
+			FinishedAt:   currentTime,
+			Status:       syncpkg.StatusComplete,
+			ReleaseLease: true,
 			ProviderProfiles: []syncpkg.ProviderProfileObservation{
 				{ExternalProfileKey: "main", DisplayName: "Main"},
 			},
@@ -226,22 +233,47 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 			t.Fatalf("expected 0 sync_runs after stale HTTPSyncSink commit, got %d", runCount)
 		}
 
-		// A valid fence can commit once and replay the same run with the same summary.
+		// Drop the first successful response after the server commits and releases.
+		dropSuccess = true
+		if _, err := httpSink.Commit(context.Background(), fenceB, batch); !errors.Is(err, errResponseLost) {
+			t.Fatalf("first HTTPSyncSink commit error = %v, want %v", err, errResponseLost)
+		}
+		currentTime = currentTime.Add(2 * time.Minute)
 		summary, err := httpSink.Commit(context.Background(), fenceB, batch)
 		if err != nil {
-			t.Fatalf("valid HTTPSyncSink.Commit err: %v", err)
+			t.Fatalf("HTTPSyncSink retry after release: %v", err)
 		}
-		if summary.LeaseToken != 2 || summary.LeaseReleased || summary.WatchlistUpserted != 1 ||
+		if summary.SyncRunID != batch.SyncRunID || summary.LeaseToken != 2 || !summary.LeaseReleased || summary.WatchlistUpserted != 1 ||
 			summary.RecordsStaged != 1 || summary.SnapshotsInserted != 1 {
 			t.Fatalf("unexpected summary: %+v", summary)
 		}
-		retry, err := httpSink.Commit(context.Background(), fenceB, batch)
-		if err != nil || retry != summary {
-			t.Fatalf("HTTPSyncSink retry = %+v, %v, want %+v", retry, err, summary)
+		newRun := batch
+		newRun.SyncRunID = "api-run-after-release"
+		changedBatch := batch
+		changedBatch.Status = syncpkg.StatusPartial
+		wrongOwner := fenceB
+		wrongOwner.LeaseOwner = fenceA.LeaseOwner
+		for _, tc := range []struct {
+			name  string
+			fence syncpkg.LeaseFence
+			batch syncpkg.ValidatedBatch
+		}{
+			{"new run", fenceB, newRun},
+			{"changed payload", fenceB, changedBatch},
+			{"mismatched owner", wrongOwner, batch},
+			{"stale token", fenceA, batch},
+		} {
+			got, err := httpSink.Commit(context.Background(), tc.fence, tc.batch)
+			if !errors.Is(err, syncpkg.ErrLeaseFenced) || got != (syncpkg.CommitSummary{}) {
+				t.Errorf("%s: HTTPSyncSink.Commit = %+v, %v, want no summary and ErrLeaseFenced", tc.name, got, err)
+			}
 		}
-		batch.Status = syncpkg.StatusPartial
-		if _, err := httpSink.Commit(context.Background(), fenceB, batch); !errors.Is(err, syncpkg.ErrSyncRunConflict) {
-			t.Fatalf("modified batch commit err = %v, want ErrSyncRunConflict", err)
+		newFence, _, err := leases.Acquire(context.Background(), connID, fenceB.LeaseOwner, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := httpSink.Commit(context.Background(), newFence, batch); !errors.Is(err, syncpkg.ErrSyncRunConflict) {
+			t.Fatalf("same run with new active fence err = %v, want ErrSyncRunConflict", err)
 		}
 		for _, table := range []string{"sync_runs", "import_records", "playback_snapshots"} {
 			var count int
