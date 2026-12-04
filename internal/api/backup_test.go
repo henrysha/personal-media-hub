@@ -115,7 +115,15 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	}
 
 	var manual backup.SnapshotInfo
+	const readBackupID = "SELECT json_extract(value_json, '$') FROM settings WHERE key = 'backup_instance_id'"
+	var sourceBackupID string
+	if err := source.srv.db.Read().QueryRowContext(ctx, readBackupID).Scan(&sourceBackupID); err != nil || sourceBackupID == "" {
+		t.Fatalf("read source backup identity: %v", err)
+	}
 	source.must("POST", "/api/backups", "", 201, &manual)
+	if !strings.HasSuffix(manual.Filename, "-"+sourceBackupID+".sqlite") {
+		t.Fatalf("manual snapshot used the wrong backup identity: %s", manual.Filename)
+	}
 	var list struct {
 		backup.ScheduleStatus
 		Snapshots []backup.SnapshotInfo `json:"snapshots"`
@@ -147,7 +155,7 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 			t.Errorf("fixture did not populate %s", name)
 		}
 	}
-	for _, excluded := range []string{`"sessions"`, `"pin_hash"`, `"token_hash"`, `"availability"`, `"lease_owner"`, `"lease_expires_at"`, fence.LeaseOwner, testAuthSecret, source.cookie.Value} {
+	for _, excluded := range []string{`"sessions"`, `"pin_hash"`, `"token_hash"`, `"availability"`, `"lease_owner"`, `"lease_expires_at"`, fence.LeaseOwner, testAuthSecret, source.cookie.Value, "backup_instance_id", sourceBackupID} {
 		if strings.Contains(exported.Body.String(), excluded) {
 			t.Errorf("export contains excluded value %q", excluded)
 		}
@@ -162,11 +170,19 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	}
 
 	dest := newLibHarness(t)
+	var destinationBackupID string
+	if err := dest.srv.db.Read().QueryRowContext(ctx, readBackupID).Scan(&destinationBackupID); err != nil || destinationBackupID == "" || destinationBackupID == sourceBackupID {
+		t.Fatalf("read unique destination backup identity: %v", err)
+	}
 	var output RestoreOutput
 	dest.must("POST", "/api/restore", exported.Body.String(), 200, &output)
 	snapshot := output.PreRestoreBackup
-	if !strings.HasPrefix(snapshot.Filename, "pre-restore-") || snapshot.SHA256 == "" {
+	if !strings.HasPrefix(snapshot.Filename, "pre-restore-") || !strings.HasSuffix(snapshot.Filename, "-"+destinationBackupID+".sqlite") || snapshot.SHA256 == "" {
 		t.Fatalf("unexpected pre-restore backup metadata: %+v", snapshot)
+	}
+	var restoredBackupID string
+	if err := dest.srv.db.Read().QueryRowContext(ctx, readBackupID).Scan(&restoredBackupID); err != nil || restoredBackupID != destinationBackupID {
+		t.Fatalf("HTTP restore changed the destination backup identity: %v", err)
 	}
 	path := filepath.Join(dest.srv.snapshotsDirectory(), snapshot.Filename)
 	st, err := os.Stat(path)

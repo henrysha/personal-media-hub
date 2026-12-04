@@ -161,58 +161,156 @@ func TestOverdueBackupPreservesPreRestoreRollback(t *testing.T) {
 	}
 }
 
-func TestSchedulersIsolateSharedBackupDirectory(t *testing.T) {
+func TestSchedulersIsolateInstallationsAtSameDatabasePath(t *testing.T) {
 	ctx := t.Context()
-	first, second := backupTestDB(t), backupTestDB(t)
-	dir := t.TempDir()
+	root, dir := t.TempDir(), t.TempDir()
+	mount := filepath.Join(root, "mount")
+	databasePath := filepath.Join(mount, "db", "media.sqlite")
 	now := time.Now().UTC()
-	legacy, err := snapshotAt(ctx, first.Read(), dir, "", "", routineSeries, nil, now.Add(-time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
 	options := ScheduleOptions{Enabled: true, JSONExport: true, Retention: Retention{Count: 1, Days: 1}}
-	start := func(database *db.DB) *Scheduler {
-		t.Helper()
-		s := NewScheduler(ctx, database, dir, options, nil)
-		s.now = func() time.Time { return now }
-		if status := s.Status(); status.LastBackupAt != nil || status.LastStatus != "" {
-			t.Fatalf("scheduler credited a foreign or legacy backup: %+v", status)
-		}
-		s.check(ctx)
-		return s
+	var portable []byte
+	var sourceID string
+	type installation struct {
+		id, sqlite, exported, rollback string
 	}
-	a, b := start(first), start(second)
-	if a.scope == b.scope {
-		t.Fatal("different database paths use the same backup scope")
-	}
+	installations := map[string]installation{}
+	legacy := routineSeries.filename("", now.Add(-time.Second))
 
-	expectFiles := func(s *Scheduler, created time.Time) {
+	openInstallation := func(name string, run func(*db.DB)) {
 		t.Helper()
-		files, err := s.List()
+		parked := filepath.Join(root, name)
+		if err := os.Rename(parked, mount); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		database, err := db.Open(ctx, db.Options{DataDir: mount, DatabasePath: databasePath, AutoMigrate: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got []string
-		for _, file := range files {
-			got = append(got, file.Filename)
-		}
-		want := []string{legacy.Filename, routineSeries.filename(s.scope, created), exportSeries.filename(s.scope, created)}
-		slices.Sort(got)
-		slices.Sort(want)
-		if !slices.Equal(got, want) {
-			t.Fatalf("visible files for scope %s = %v, want %v", s.scope, got, want)
-		}
+		defer func() {
+			if err := database.Close(); err != nil {
+				t.Error(err)
+			}
+			if err := os.Rename(mount, parked); err != nil {
+				t.Error(err)
+			}
+		}()
+		run(database)
 	}
-	before := now
-	expectFiles(a, before)
-	expectFiles(b, before)
+
+	for _, name := range []string{"first", "second"} {
+		openInstallation(name, func(database *db.DB) {
+			s := NewScheduler(ctx, database, dir, options, nil)
+			s.now = func() time.Time { return now }
+			if status := s.Status(); status.LastBackupAt != nil || status.LastStatus != "" {
+				t.Fatalf("%s credited another installation's backup: %+v", name, status)
+			}
+			if !validInstanceID(s.scope) || s.scope == sourceID {
+				t.Fatalf("%s initialized with an invalid or duplicate instance ID", name)
+			}
+			s.check(ctx)
+			if status := s.Status(); status.LastBackupAt == nil || !status.LastBackupAt.Equal(now) || status.LastStatus != "ok" {
+				t.Fatalf("%s did not take its own backup: %+v", name, status)
+			}
+			if name == "first" {
+				sourceID = s.scope
+				if _, err := database.Write().ExecContext(ctx, `INSERT INTO settings VALUES ('timezone', '"Asia/Seoul"', '2026-01-01T00:00:00Z')`); err != nil {
+					t.Fatal(err)
+				}
+				archive, err := Export(ctx, database.Read(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				portable, err = json.Marshal(archive)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(portable), instanceIDKey) || strings.Contains(string(portable), sourceID) {
+					t.Fatal("portable JSON contains the local backup identity")
+				}
+				if _, err := snapshotAt(ctx, database.Read(), dir, "", "", routineSeries, nil, now.Add(-time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			payload := portable
+			if name == "second" {
+				// A supplied local setting must not replace the target ID,
+				// even if someone inserts it into the bundle manually.
+				var edited Archive
+				if err := json.Unmarshal(portable, &edited); err != nil {
+					t.Fatal(err)
+				}
+				edited.Tables["settings"] = append(edited.Tables["settings"], map[string]any{
+					"key": instanceIDKey, "value_json": `"` + sourceID + `"`, "updated_at": "2026-01-01T00:00:00Z",
+				})
+				var err error
+				payload, err = json.Marshal(edited)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			prepared, err := PrepareRestore(ctx, payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rollback, err := s.Restore(ctx, prepared, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id, err := readInstanceID(ctx, database.ReadQueries()); err != nil || id != s.scope || rollback.scope != id {
+				t.Fatalf("%s changed identity after portable restore: %v", name, err)
+			}
+			var timezone string
+			if err := database.Read().QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key = 'timezone'").Scan(&timezone); err != nil || timezone != `"Asia/Seoul"` {
+				t.Fatalf("%s did not restore portable settings: %s, %v", name, timezone, err)
+			}
+			installations[name] = installation{s.scope, routineSeries.filename(s.scope, now), exportSeries.filename(s.scope, now), rollback.Filename}
+		})
+	}
+
 	now = now.Add(2 * backupInterval)
-	a.check(ctx)
-	expectFiles(a, now)
-	expectFiles(b, before)
-	b.check(ctx)
-	expectFiles(a, now)
-	expectFiles(b, now)
+	for _, name := range []string{"first", "second"} {
+		openInstallation(name, func(database *db.DB) {
+			s := NewScheduler(ctx, database, dir, options, nil)
+			s.now = func() time.Time { return now }
+			old := installations[name]
+			if s.scope != old.id || s.Status().LastBackupAt == nil {
+				t.Fatalf("%s did not reload its persisted backup identity and timestamp", name)
+			}
+			s.check(ctx)
+			if status := s.Status(); status.LastStatus != "ok" || status.LastBackupAt == nil || !status.LastBackupAt.Equal(now) {
+				t.Fatalf("%s did not run its overdue backup: %+v", name, status)
+			}
+			for _, filename := range []string{old.sqlite, old.exported} {
+				if _, err := os.Stat(filepath.Join(dir, filename)); !os.IsNotExist(err) {
+					t.Fatalf("%s did not prune its old backup %s: %v", name, filename, err)
+				}
+			}
+			installations[name] = installation{s.scope, routineSeries.filename(s.scope, now), exportSeries.filename(s.scope, now), old.rollback}
+			for _, install := range installations {
+				for _, filename := range []string{install.sqlite, install.exported, install.rollback} {
+					if _, err := os.Stat(filepath.Join(dir, filename)); err != nil {
+						t.Fatalf("%s pruned a backup it should have kept: %s, %v", name, filename, err)
+					}
+				}
+			}
+			files, err := s.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, file := range files {
+				got = append(got, file.Filename)
+			}
+			own := installations[name]
+			want := []string{legacy, own.sqlite, own.exported, own.rollback}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("%s sees %v, want %v", name, got, want)
+			}
+		})
+	}
 }
 
 func TestSchedulerStartupIgnoresCorruptBackups(t *testing.T) {

@@ -41,13 +41,13 @@ type ScheduleStatus struct {
 type Scheduler struct {
 	database *db.DB
 	dir      string
-	scope    string
 	options  ScheduleOptions
 	logger   *slog.Logger
 	now      func() time.Time
 	gate     chan struct{}
 
 	mu         sync.Mutex
+	scope      string
 	lastSQLite time.Time
 	lastJSON   time.Time
 	lastStatus string
@@ -60,41 +60,62 @@ func NewScheduler(ctx context.Context, database *db.DB, dir string, options Sche
 		logger = slog.Default()
 	}
 	s := &Scheduler{
-		database: database, dir: dir, scope: databaseScope(database.Path()),
+		database: database, dir: dir,
 		options: options, logger: logger, now: time.Now, gate: make(chan struct{}, 1),
 	}
-	snapshots, err := List(dir)
-	if err != nil {
-		s.fail("Could not inspect the backup directory.")
-	}
-	for _, snapshot := range snapshots {
-		if ctx.Err() != nil || (!s.lastSQLite.IsZero() && (!options.JSONExport || !s.lastJSON.IsZero())) {
-			break
-		}
-		if snapshot.scope != s.scope {
-			continue
-		}
-		switch {
-		case snapshot.series == routineSeries && s.lastSQLite.IsZero():
-			if validBackup(ctx, dir, snapshot) {
-				s.lastSQLite = snapshot.CreatedAt
-			}
-		case options.JSONExport && snapshot.series == exportSeries && s.lastJSON.IsZero():
-			if validBackup(ctx, dir, snapshot) {
-				s.lastJSON = snapshot.CreatedAt
-			}
-		}
-	}
-	if !s.lastSQLite.IsZero() && (!options.JSONExport || !s.lastJSON.IsZero()) {
-		s.lastStatus = "ok"
-	}
+	_ = s.initialize(ctx)
 	return s
 }
 
+// initialize runs before publication or while holding the operation gate.
+func (s *Scheduler) initialize(ctx context.Context) error {
+	if s.scope != "" {
+		return nil
+	}
+	scope, err := instanceID(ctx, s.database)
+	if err != nil {
+		s.failIfActive(ctx, "Could not initialize the backup instance ID.")
+		return err
+	}
+	snapshots, err := List(s.dir)
+	if err != nil {
+		s.fail("Could not inspect the backup directory.")
+	}
+	var lastSQLite, lastJSON time.Time
+	for _, snapshot := range snapshots {
+		if ctx.Err() != nil || (!lastSQLite.IsZero() && (!s.options.JSONExport || !lastJSON.IsZero())) {
+			break
+		}
+		if snapshot.scope != scope {
+			continue
+		}
+		switch {
+		case snapshot.series == routineSeries && lastSQLite.IsZero():
+			if validBackup(ctx, s.dir, snapshot) {
+				lastSQLite = snapshot.CreatedAt
+			}
+		case s.options.JSONExport && snapshot.series == exportSeries && lastJSON.IsZero():
+			if validBackup(ctx, s.dir, snapshot) {
+				lastJSON = snapshot.CreatedAt
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scope, s.lastSQLite, s.lastJSON = scope, lastSQLite, lastJSON
+	if !lastSQLite.IsZero() && (!s.options.JSONExport || !lastJSON.IsZero()) {
+		s.lastStatus = "ok"
+	}
+	return nil
+}
+
 func (s *Scheduler) List() ([]SnapshotInfo, error) {
+	s.mu.Lock()
+	scope := s.scope
+	s.mu.Unlock()
 	snapshots, err := List(s.dir)
 	return slices.DeleteFunc(snapshots, func(info SnapshotInfo) bool {
-		return info.scope != "" && info.scope != s.scope
+		return info.scope != "" && info.scope != scope
 	}), err
 }
 
@@ -150,11 +171,17 @@ func (s *Scheduler) check(ctx context.Context) {
 	}
 	defer s.unlock()
 	s.mu.Lock()
+	throttled := s.now().UTC().Before(s.retryAt)
+	s.mu.Unlock()
+	if throttled || s.initialize(ctx) != nil {
+		return
+	}
+	s.mu.Lock()
 	now := s.now().UTC()
 	sqliteDue := !now.Before(s.lastSQLite.Add(backupInterval))
 	jsonDue := s.options.JSONExport && !now.Before(s.lastJSON.Add(backupInterval))
 	retry := !s.retryAt.IsZero()
-	throttled := now.Before(s.retryAt)
+	throttled = now.Before(s.retryAt)
 	s.mu.Unlock()
 	if throttled || (!sqliteDue && !jsonDue && !retry) {
 		return
@@ -186,6 +213,9 @@ func (s *Scheduler) Create(ctx context.Context, authorize Authorize) (SnapshotIn
 		return SnapshotInfo{}, ctx.Err()
 	}
 	defer s.unlock()
+	if err := s.initialize(ctx); err != nil {
+		return SnapshotInfo{}, err
+	}
 	info, err := snapshotAt(ctx, s.database.Read(), s.dir, "", s.scope, routineSeries, authorize, s.now().UTC())
 	if err != nil {
 		return SnapshotInfo{}, err
@@ -200,6 +230,9 @@ func (s *Scheduler) Restore(ctx context.Context, prepared *PreparedRestore, auth
 		return SnapshotInfo{}, ctx.Err()
 	}
 	defer s.unlock()
+	if err := s.initialize(ctx); err != nil {
+		return SnapshotInfo{}, err
+	}
 	return prepared.Apply(ctx, s.database, s.dir, authorize)
 }
 

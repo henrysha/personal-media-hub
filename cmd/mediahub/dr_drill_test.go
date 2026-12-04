@@ -215,7 +215,11 @@ func drillSession(t *testing.T, database *db.DB, dataDir string) func(string, st
 
 func drillRows(t *testing.T, database *sql.DB, table string) []string {
 	t.Helper()
-	rows, err := database.QueryContext(t.Context(), "SELECT * FROM "+table)
+	query := "SELECT * FROM " + table
+	if table == "settings" {
+		query += " WHERE key <> 'backup_instance_id'"
+	}
+	rows, err := database.QueryContext(t.Context(), query)
 	if err != nil {
 		t.Fatal(err)
 	}

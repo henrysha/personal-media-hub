@@ -102,7 +102,10 @@ func TestRetentionPreservesOlderValidBackup(t *testing.T) {
 	database := backupTestDB(t)
 	dir := t.TempDir()
 	now := time.Now().UTC()
-	scope := databaseScope(database.Path())
+	scope, err := instanceID(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
 	older, err := snapshotAt(t.Context(), database.Read(), dir, "", scope, routineSeries, nil, now.AddDate(0, 0, -10))
 	if err != nil {
 		t.Fatal(err)

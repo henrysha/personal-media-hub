@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +15,9 @@ import (
 	"time"
 
 	"modernc.org/sqlite"
+
+	"github.com/henrysha/personal-media-hub/internal/db"
+	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
 )
 
 const snapshotLayout = "20060102T150405.000000000Z"
@@ -44,16 +46,6 @@ func (s backupSeries) filename(scope string, now time.Time) string {
 	return string(s) + stamp + suffix
 }
 
-// databaseScope takes an absolute database path. Resolve symlinks when the
-// database is present so two names for the same path share a backup series.
-func databaseScope(path string) string {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
-	hash := sha256.Sum256([]byte(path))
-	return hex.EncodeToString(hash[:16])
-}
-
 type SnapshotKind string
 
 const (
@@ -80,11 +72,19 @@ type Authorize func(context.Context, *sql.Tx) error
 func Snapshot(ctx context.Context, source *sql.DB, databasePath, dir, out string, authorize Authorize) (SnapshotInfo, error) {
 	var scope string
 	if out == "" {
-		path, err := filepath.Abs(databasePath)
+		var err error
+		scope, err = readInstanceID(ctx, sqlc.New(source))
+		if errors.Is(err, sql.ErrNoRows) {
+			live, openErr := db.Open(ctx, db.Options{DatabasePath: databasePath})
+			if openErr != nil {
+				return SnapshotInfo{}, openErr
+			}
+			defer live.Close()
+			scope, err = instanceID(ctx, live)
+		}
 		if err != nil {
 			return SnapshotInfo{}, err
 		}
-		scope = databaseScope(path)
 	}
 	return snapshotAt(ctx, source, dir, out, scope, routineSeries, authorize, time.Now().UTC())
 }
@@ -277,10 +277,8 @@ func managedSnapshot(name string) SnapshotInfo {
 		stamp, suffixed := strings.CutSuffix(stamp, suffix)
 		if prefixed && suffixed {
 			stamp, scope, tagged := strings.Cut(stamp, "-")
-			if tagged {
-				if _, err := hex.DecodeString(scope); err != nil || len(scope) != 32 || scope != strings.ToLower(scope) {
-					return SnapshotInfo{}
-				}
+			if tagged && !validInstanceID(scope) {
+				return SnapshotInfo{}
 			}
 			created, err := time.Parse(snapshotLayout, stamp)
 			if err == nil && created.Format(snapshotLayout) == stamp {

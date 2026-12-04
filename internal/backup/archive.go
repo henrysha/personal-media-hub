@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -110,7 +111,13 @@ func Export(ctx context.Context, source *sql.DB, authorize Authorize) (Archive, 
 func exportTable(ctx context.Context, tx *sql.Tx, table archiveTable) ([]map[string]any, error) {
 	columns := table.columns()
 	names := strings.Join(columns, ", ")
-	rows, err := tx.QueryContext(ctx, "SELECT "+names+" FROM "+table.name+" ORDER BY "+names)
+	query := "SELECT " + names + " FROM " + table.name
+	var args []any
+	if table.name == "settings" {
+		query += " WHERE key <> ?"
+		args = append(args, instanceIDKey)
+	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY "+names, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -183,9 +190,12 @@ func clearAvailabilityFreshness(archive Archive) error {
 // Apply locks out competing writers until authorization, backup and replacement
 // have finished.
 func (p *PreparedRestore) Apply(ctx context.Context, live *db.DB, dir string, authorize Authorize) (SnapshotInfo, error) {
-	scope := databaseScope(live.Path())
+	scope, err := instanceID(ctx, live)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
 	var info SnapshotInfo
-	err := live.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err = live.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if authorize != nil {
 			if err := authorize(ctx, tx); err != nil {
 				return err
@@ -290,6 +300,10 @@ func decodeArchive(payload []byte) (Archive, error) {
 	if knownTables != len(archive.Tables) {
 		return Archive{}, errors.New("archive contains unknown tables")
 	}
+	// The archive cannot supply an identity for the installation accepting it.
+	archive.Tables["settings"] = slices.DeleteFunc(archive.Tables["settings"], func(row map[string]any) bool {
+		return row["key"] == instanceIDKey
+	})
 	for i, row := range archive.Tables["providers"] {
 		for _, column := range []string{"home_url", "account_url"} {
 			if value, ok := row[column].(string); ok {
@@ -453,7 +467,14 @@ func replaceTables(ctx context.Context, tx *sql.Tx, archive Archive, profiles ma
 		}
 	}
 	for i := len(archiveTables) - 1; i >= 0; i-- {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+archiveTables[i].name); err != nil {
+		table := archiveTables[i].name
+		query := "DELETE FROM " + table
+		var args []any
+		if table == "settings" {
+			query += " WHERE key <> ?"
+			args = append(args, instanceIDKey)
+		}
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
 	}
