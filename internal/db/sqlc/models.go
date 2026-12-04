@@ -21,19 +21,21 @@ type Availability struct {
 }
 
 type Connection struct {
-	ID                string         `json:"id"`
-	ProviderID        string         `json:"provider_id"`
-	Adapter           string         `json:"adapter"`
-	Enabled           int64          `json:"enabled"`
-	BrowserProfileRef string         `json:"browser_profile_ref"`
-	LeaseOwner        sql.NullString `json:"lease_owner"`
-	LeaseToken        int64          `json:"lease_token"`
-	LeaseExpiresAt    sql.NullString `json:"lease_expires_at"`
-	LastSuccessAt     sql.NullString `json:"last_success_at"`
-	HealthState       string         `json:"health_state"`
-	HealthDetail      string         `json:"health_detail"`
-	CreatedAt         string         `json:"created_at"`
-	UpdatedAt         string         `json:"updated_at"`
+	ID                  string         `json:"id"`
+	ProviderID          string         `json:"provider_id"`
+	Adapter             string         `json:"adapter"`
+	Enabled             int64          `json:"enabled"`
+	BrowserProfileRef   string         `json:"browser_profile_ref"`
+	LeaseOwner          sql.NullString `json:"lease_owner"`
+	LeaseToken          int64          `json:"lease_token"`
+	LeaseExpiresAt      sql.NullString `json:"lease_expires_at"`
+	LastSuccessAt       sql.NullString `json:"last_success_at"`
+	HealthState         string         `json:"health_state"`
+	HealthDetail        string         `json:"health_detail"`
+	CreatedAt           string         `json:"created_at"`
+	UpdatedAt           string         `json:"updated_at"`
+	EnabledCapabilities string         `json:"enabled_capabilities"`
+	PendingRemovalRunID sql.NullString `json:"pending_removal_run_id"`
 }
 
 type Episode struct {
@@ -166,14 +168,18 @@ type Provider struct {
 }
 
 type ProviderProfile struct {
-	ID                 string         `json:"id"`
-	ConnectionID       string         `json:"connection_id"`
-	ExternalProfileKey string         `json:"external_profile_key"`
-	DisplayName        string         `json:"display_name"`
-	ProfileID          sql.NullString `json:"profile_id"`
-	IsKids             int64          `json:"is_kids"`
-	CreatedAt          string         `json:"created_at"`
-	UpdatedAt          string         `json:"updated_at"`
+	ID                              string         `json:"id"`
+	ConnectionID                    string         `json:"connection_id"`
+	ExternalProfileKey              string         `json:"external_profile_key"`
+	DisplayName                     string         `json:"display_name"`
+	ProfileID                       sql.NullString `json:"profile_id"`
+	IsKids                          int64          `json:"is_kids"`
+	CreatedAt                       string         `json:"created_at"`
+	UpdatedAt                       string         `json:"updated_at"`
+	IsShared                        int64          `json:"is_shared"`
+	LastCompleteWatchlistAt         sql.NullString `json:"last_complete_watchlist_at"`
+	LastCompleteWatchlistLeaseToken sql.NullInt64  `json:"last_complete_watchlist_lease_token"`
+	LastCompleteWatchlistCommitSeq  sql.NullInt64  `json:"last_complete_watchlist_commit_seq"`
 }
 
 type ProviderTmdbMapping struct {
@@ -247,20 +253,27 @@ type SubscriptionPricePeriod struct {
 	CreatedAt       string         `json:"created_at"`
 }
 
+type SyncCommitSequence struct {
+	ID        int64 `json:"id"`
+	LastValue int64 `json:"last_value"`
+}
+
 type SyncRun struct {
-	ID                  string         `json:"id"`
-	ConnectionID        string         `json:"connection_id"`
-	LeaseToken          int64          `json:"lease_token"`
-	Capability          string         `json:"capability"`
-	StartedAt           string         `json:"started_at"`
-	FinishedAt          sql.NullString `json:"finished_at"`
-	Status              string         `json:"status"`
-	CheckpointCursor    sql.NullString `json:"checkpoint_cursor"`
-	CountsJson          string         `json:"counts_json"`
-	WarningsJson        string         `json:"warnings_json"`
-	SanitizedError      sql.NullString `json:"sanitized_error"`
-	CommitPayloadSha256 sql.NullString `json:"commit_payload_sha256"`
-	CommitReceiptJson   sql.NullString `json:"commit_receipt_json"`
+	ID                   string         `json:"id"`
+	ConnectionID         string         `json:"connection_id"`
+	LeaseToken           int64          `json:"lease_token"`
+	Capability           string         `json:"capability"`
+	StartedAt            string         `json:"started_at"`
+	FinishedAt           sql.NullString `json:"finished_at"`
+	Status               string         `json:"status"`
+	CheckpointCursor     sql.NullString `json:"checkpoint_cursor"`
+	CountsJson           string         `json:"counts_json"`
+	WarningsJson         string         `json:"warnings_json"`
+	SanitizedError       sql.NullString `json:"sanitized_error"`
+	CommitPayloadSha256  sql.NullString `json:"commit_payload_sha256"`
+	CommitReceiptJson    sql.NullString `json:"commit_receipt_json"`
+	ProposedRemovalsJson string         `json:"proposed_removals_json"`
+	CommitSeq            sql.NullInt64  `json:"commit_seq"`
 }
 
 type WatchEvent struct {

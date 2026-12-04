@@ -34,6 +34,11 @@ func seedSyncConnectionForAPI(t *testing.T, srv *Server, now time.Time) (string,
 			CreatedAt:         nowStr,
 			UpdatedAt:         nowStr,
 		})
+		if err == nil {
+			_, err = q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+				ID: connID, EnabledCapabilities: `["watchlist","progress"]`,
+			})
+		}
 		return err
 	}); err != nil {
 		t.Fatalf("seed connection: %v", err)
@@ -86,6 +91,7 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 				StartedAt:    currentTime.Add(-10 * time.Second),
 				FinishedAt:   currentTime,
 				Status:       syncpkg.StatusComplete,
+				Assertion:    &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/list"},
 				ReleaseLease: true,
 				ProviderProfiles: []syncpkg.ProviderProfileObservation{
 					{ExternalProfileKey: "main", DisplayName: "Main"},
@@ -163,6 +169,52 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 		}
 	})
 
+	t.Run("signed disabled and mixed capabilities are rejected without writes", func(t *testing.T) {
+		ctx := context.Background()
+		before, err := srv.db.ReadQueries().GetConnection(ctx, connID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			capability syncpkg.Capability
+			status     int
+		}{
+			{syncpkg.CapabilityHistory, http.StatusConflict},
+			{syncpkg.CapabilityProgress, http.StatusUnprocessableEntity},
+		} {
+			var payload syncpkg.SyncIngestRequest
+			if err := json.Unmarshal(makePayload(fenceA), &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload.Batch.Capability = tc.capability
+			body, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ts, sig, err := syncpkg.SignSyncRequest(ingestToken, currentTime, http.MethodPost, syncpkg.InternalSyncResultsPath, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := newLocalRequest(http.MethodPost, syncpkg.InternalSyncResultsPath, string(body))
+			req.Header.Set(syncpkg.HeaderSyncTimestamp, ts)
+			req.Header.Set(syncpkg.HeaderSyncSignature, sig)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("%s: status %d want %d (%s)", tc.capability, rec.Code, tc.status, rec.Body.String())
+			}
+		}
+		var written int
+		if err := srv.db.Read().QueryRowContext(ctx, `SELECT
+			(SELECT COUNT(*) FROM sync_runs) + (SELECT COUNT(*) FROM import_records) +
+			(SELECT COUNT(*) FROM provider_profiles) + (SELECT COUNT(*) FROM provider_watchlist_items)`).Scan(&written); err != nil || written != 0 {
+			t.Fatalf("rejected writes: %d, %v", written, err)
+		}
+		if after, err := srv.db.ReadQueries().GetConnection(ctx, connID); err != nil || after != before {
+			t.Fatalf("rejected batches changed connection: %+v, %v", after, err)
+		}
+	})
+
 	t.Run("HTTPSyncSink retries and sleep/wake fencing", func(t *testing.T) {
 		dropSuccess := false
 		errResponseLost := errors.New("sync commit response lost")
@@ -206,15 +258,13 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 			StartedAt:    currentTime.Add(-5 * time.Second),
 			FinishedAt:   currentTime,
 			Status:       syncpkg.StatusComplete,
+			Assertion:    &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/list"},
 			ReleaseLease: true,
 			ProviderProfiles: []syncpkg.ProviderProfileObservation{
 				{ExternalProfileKey: "main", DisplayName: "Main"},
 			},
 			StagedRecords: []syncpkg.StagedObservation{
 				{SourceKey: "item-1", ExternalProfileKey: "main", SanitizedPayloadJSON: json.RawMessage(`{"title":"Squid Game"}`)},
-			},
-			PlaybackSnapshots: []syncpkg.PlaybackSnapshotObservation{
-				{ExternalProfileKey: "main", TitleID: titleID},
 			},
 			WatchlistItems: []syncpkg.WatchlistObservation{
 				{ExternalProfileKey: "main", TitleID: titleID, ExternalItemKey: "81040344"},
@@ -244,7 +294,7 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 			t.Fatalf("HTTPSyncSink retry after release: %v", err)
 		}
 		if summary.SyncRunID != batch.SyncRunID || summary.LeaseToken != 2 || !summary.LeaseReleased || summary.WatchlistUpserted != 1 ||
-			summary.RecordsStaged != 1 || summary.SnapshotsInserted != 1 {
+			summary.RecordsStaged != 1 || summary.SnapshotsInserted != 0 {
 			t.Fatalf("unexpected summary: %+v", summary)
 		}
 		newRun := batch
@@ -275,7 +325,7 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 		if _, err := httpSink.Commit(context.Background(), newFence, batch); !errors.Is(err, syncpkg.ErrSyncRunConflict) {
 			t.Fatalf("same run with new active fence err = %v, want ErrSyncRunConflict", err)
 		}
-		for _, table := range []string{"sync_runs", "import_records", "playback_snapshots"} {
+		for _, table := range []string{"sync_runs", "import_records", "provider_watchlist_items"} {
 			var count int
 			if err := srv.db.Read().QueryRowContext(context.Background(), "SELECT COUNT(*) FROM "+table).Scan(&count); err != nil || count != 1 {
 				t.Fatalf("%s count after retry = %d, err = %v, want 1", table, count, err)

@@ -62,12 +62,30 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	const runID = "archive-sync-run"
 	sink := syncpkg.NewLocalDBSyncSink(source.srv.db, clock)
 	if _, err := sink.Commit(ctx, fence, syncpkg.ValidatedBatch{
+		SyncRunID: "archive-complete-watchlist", Capability: syncpkg.CapabilityWatchlist,
+		StartedAt: now, FinishedAt: now, Status: syncpkg.StatusComplete, SnapshotProfileKey: "main",
+		Assertion: &syncpkg.PageAssertion{
+			AuthenticatedMarkerSeen: true, EmptyStateSentinelSeen: true, ObservedURL: "https://example.com/list",
+		},
+		ProviderProfiles: []syncpkg.ProviderProfileObservation{{ExternalProfileKey: "main"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sink.Commit(ctx, fence, syncpkg.ValidatedBatch{
 		SyncRunID: runID, Capability: syncpkg.CapabilityWatchlist,
 		StartedAt: now, FinishedAt: now, Status: syncpkg.StatusComplete,
-		ProviderProfiles:  []syncpkg.ProviderProfileObservation{{ExternalProfileKey: "main"}},
-		StagedRecords:     []syncpkg.StagedObservation{{SourceKey: "item", ExternalProfileKey: "main", SanitizedPayloadJSON: json.RawMessage(`{"item":true}`)}},
+		Assertion:        &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/list"},
+		ProviderProfiles: []syncpkg.ProviderProfileObservation{{ExternalProfileKey: "main"}},
+		StagedRecords:    []syncpkg.StagedObservation{{SourceKey: "item", ExternalProfileKey: "main", SanitizedPayloadJSON: json.RawMessage(`{"item":true}`)}},
+		WatchlistItems:   []syncpkg.WatchlistObservation{{ExternalProfileKey: "main", TitleID: titleID}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sink.Commit(ctx, fence, syncpkg.ValidatedBatch{
+		SyncRunID: "archive-progress-run", Capability: syncpkg.CapabilityProgress,
+		StartedAt: now, FinishedAt: now, Status: syncpkg.StatusComplete,
+		Assertion:         &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/progress"},
 		PlaybackSnapshots: []syncpkg.PlaybackSnapshotObservation{{ExternalProfileKey: "main", TitleID: titleID}},
-		WatchlistItems:    []syncpkg.WatchlistObservation{{ExternalProfileKey: "main", TitleID: titleID}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +93,24 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 		INSERT INTO watch_events (id, provider_profile_id, title_id, provider_id, import_record_id, sync_run_id, source, watched_date, created_at)
 		SELECT 'sync-event', provider_profile_id, ?, 'netflix', id, sync_run_id, 'sync', '2026-12-03', created_at
 		FROM import_records WHERE sync_run_id = ?`, titleID, runID); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.srv.db.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE provider_profiles SET is_shared = 1 WHERE connection_id = ?", connID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sync_runs SET status = 'partial', proposed_removals_json = (
+				SELECT json_group_array(json_object('id', id, 'previous_run_id', last_sync_run_id))
+				FROM provider_watchlist_items WHERE last_sync_run_id = ?
+			) WHERE id = ?`, runID, runID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			UPDATE connections SET enabled_capabilities = '["watchlist"]', pending_removal_run_id = ?,
+				health_state = 'circuit_open' WHERE id = ?`, runID, connID)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -109,6 +145,11 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 		if strings.Contains(exported.Body.String(), excluded) {
 			t.Errorf("export contains excluded value %q", excluded)
 		}
+	}
+	if !bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_at":"2026-12-03T12:00:00Z"`)) ||
+		!bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_lease_token":1`)) ||
+		!bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_commit_seq":1`)) {
+		t.Fatal("archive omitted the authoritative watchlist ordering")
 	}
 	if !bytes.Contains(archive.Tables["subscription_price_periods"], []byte("9007199254740993")) {
 		t.Fatal("amount_minor lost integer precision")
@@ -145,6 +186,10 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 			t.Errorf("round-trip %s differs\nsource: %s\nrestore: %s", table, rows, restored.Tables[table])
 		}
 	}
+	var lastSequence int64
+	if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT last_value FROM sync_commit_sequence").Scan(&lastSequence); err != nil || lastSequence != 3 {
+		t.Fatalf("restored sync sequence = %d, %v, want 3", lastSequence, err)
+	}
 	var sessions int
 	if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM sessions").Scan(&sessions); err != nil || sessions != 1 {
 		t.Fatalf("destination sessions: count %d, error %v", sessions, err)
@@ -154,7 +199,8 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 		t.Fatalf("post-restore foreign_key_check rows = %d, error %v", orphanCount, err)
 	}
 	conn, err := dest.srv.db.ReadQueries().GetConnection(ctx, connID)
-	if err != nil || conn.LeaseOwner.Valid || conn.LeaseExpiresAt.Valid || conn.LeaseToken != fence.LeaseToken {
+	if err != nil || conn.LeaseOwner.Valid || conn.LeaseExpiresAt.Valid || conn.LeaseToken != fence.LeaseToken ||
+		conn.PendingRemovalRunID.String != runID || conn.EnabledCapabilities != `["watchlist"]` {
 		t.Fatalf("restored connection lease state = %+v, err = %v", conn, err)
 	}
 	for _, terms := range []string{"Squid Game", "오징어 게임"} {
@@ -166,6 +212,9 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 
 	// Restore the older v1 shape over a DB that already has sync rows.
 	dest.must("POST", "/api/restore", string(legacyJSON), 200, &output)
+	if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT last_value FROM sync_commit_sequence").Scan(&lastSequence); err != nil || lastSequence != 3 {
+		t.Fatalf("in-place restore rewound sync sequence to %d, %v", lastSequence, err)
+	}
 	for _, table := range syncArchiveTableNames {
 		if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("legacy restore %s count = %d, err = %v, want 0", table, count, err)

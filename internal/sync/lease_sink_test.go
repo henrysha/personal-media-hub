@@ -43,6 +43,11 @@ func openSyncTestDB(t *testing.T) (*db.DB, string, string) {
 			CreatedAt:         now,
 			UpdatedAt:         now,
 		})
+		if err == nil {
+			_, err = q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+				ID: connID, EnabledCapabilities: `["history","progress","watchlist"]`,
+			})
+		}
 		return err
 	}); err != nil {
 		t.Fatalf("seed connection: %v", err)
@@ -123,6 +128,7 @@ func TestLocalDBSyncSink_CommitRetry(t *testing.T) {
 	batch := ValidatedBatch{
 		SyncRunID: "stable-run", Capability: CapabilityProgress,
 		StartedAt: now, FinishedAt: now, Status: StatusComplete,
+		Assertion:         &PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/list"},
 		ProviderProfiles:  []ProviderProfileObservation{{ExternalProfileKey: "main"}},
 		StagedRecords:     []StagedObservation{{SourceKey: "item", SanitizedPayloadJSON: json.RawMessage(`{"item":true}`)}},
 		PlaybackSnapshots: []PlaybackSnapshotObservation{{ExternalProfileKey: "main", TitleID: titleID}},
@@ -166,6 +172,14 @@ func TestLocalDBSyncSink_CommitRetry(t *testing.T) {
 		t.Fatalf("other connection error = %v, want ErrSyncRunConflict", err)
 	}
 	assertSyncTableCounts(t, database, 1)
+
+	repeatedObservation := batch
+	repeatedObservation.SyncRunID = "resampled-run"
+	repeatedObservation.StagedRecords = nil
+	resampled, err := sink.Commit(ctx, fence, repeatedObservation)
+	if err != nil || resampled.SnapshotsInserted != 0 {
+		t.Fatalf("repeated playback observation inserted a duplicate: %+v, %v", resampled, err)
+	}
 }
 
 func assertSyncTableCounts(t *testing.T, database *db.DB, want int) {
@@ -229,6 +243,7 @@ func TestLeaseManager_SleepWakeTakeoverAndLocalDBSyncSinkFencing(t *testing.T) {
 		StartedAt:    currentTime.Add(-2 * time.Minute),
 		FinishedAt:   currentTime,
 		Status:       StatusComplete,
+		Assertion:    &PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/list"},
 		ReleaseLease: true,
 		ProviderProfiles: []ProviderProfileObservation{
 			{ExternalProfileKey: "prof-stale", DisplayName: "Stale Profile"},
@@ -280,9 +295,7 @@ func TestLeaseManager_SleepWakeTakeoverAndLocalDBSyncSinkFencing(t *testing.T) {
 	validBatch.StagedRecords = []StagedObservation{
 		{SourceKey: "live-1", ExternalProfileKey: "prof-live", SanitizedPayloadJSON: json.RawMessage(`{"title":"Squid Game"}`), MatchStatus: "matched", MatchedTitleID: titleID},
 	}
-	validBatch.PlaybackSnapshots = []PlaybackSnapshotObservation{
-		{ExternalProfileKey: "prof-live", TitleID: titleID, ProgressSeconds: &progress, DurationSeconds: &duration, ObservedAt: currentTime},
-	}
+	validBatch.PlaybackSnapshots = nil
 	validBatch.WatchlistItems = []WatchlistObservation{
 		{ExternalProfileKey: "prof-live", TitleID: titleID, ExternalItemKey: "81040344"},
 	}
@@ -291,7 +304,7 @@ func TestLeaseManager_SleepWakeTakeoverAndLocalDBSyncSinkFencing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid Commit err: %v", err)
 	}
-	if summary.LeaseToken != 2 || !summary.LeaseReleased || summary.ProfilesUpserted != 1 || summary.RecordsStaged != 1 || summary.SnapshotsInserted != 1 || summary.WatchlistUpserted != 1 {
+	if summary.LeaseToken != 2 || !summary.LeaseReleased || summary.ProfilesUpserted != 1 || summary.RecordsStaged != 1 || summary.SnapshotsInserted != 0 || summary.WatchlistUpserted != 1 {
 		t.Fatalf("unexpected CommitSummary: %+v", summary)
 	}
 
@@ -334,7 +347,7 @@ func TestLeaseManager_SleepWakeTakeoverAndLocalDBSyncSinkFencing(t *testing.T) {
 	assertCount("sync_runs", 1)
 	assertCount("provider_profiles", 1)
 	assertCount("import_records", 1)
-	assertCount("playback_snapshots", 1)
+	assertCount("playback_snapshots", 0)
 	assertCount("provider_watchlist_items", 1)
 
 	// 7. Next acquire after release must monotonically advance token to 3.

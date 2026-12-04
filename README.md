@@ -27,6 +27,14 @@ Self-hosted personal and household web/PWA application for discovering movies an
 - By default, `mediahub serve` binds strictly to loopback (`127.0.0.1:8080`), requires `AUTH_SECRET` and a valid Argon2id PHC `HOUSEHOLD_PASSWORD_HASH` before starting, and refuses non-loopback binding unless `APP_ORIGIN` (`https://...`) and `TRUSTED_PROXIES` are also explicitly configured and valid.
 - Mutable runtime state—SQLite database (`./data/db/media.sqlite`), cached poster thumbnails (`./data/posters/`), hot backups (`./data/backups/`), optional browser profiles (`./data/browser-profiles/`), and diagnostics (`./data/debug/`)—lives under `data/`, which is gitignored.
 
+## Provider integrations
+
+Use **Settings → Integrations** to add a connection, enable capabilities, and map provider profiles to local profiles. Local collection requires `SYNC_ENABLED=true`, a dedicated browser profile ID on the connection, and reviewed scripts under `collectors/` at the paths declared in the runtime registry. Set `BROWSER_RUNTIME=aside` and an absolute `ASIDE_CLI_PATH` for Aside, or `BROWSER_RUNTIME=playwright` and an absolute `PLAYWRIGHT_RUNNER_PATH` for a Playwright runner that implements the collector protocol. The HTML fixtures under `testdata/collectors/` are parser references. [Runtime registry](internal/sync/runtime.go)
+
+After **Sync now**, check the connection card for the result. A mass-drop warning preserves the proposed removals for review. Choose **Confirm removals** to apply the pending proposal or **Discard removals and reset** to leave the provider list intact and resume collection. Assign or dismiss shared and unmapped viewings in **History → Unmapped inbox**. Promote provider titles from **Library → Provider watchlists** to add them to the local watchlist.
+
+Use **Collector review** in History or Settings to match unresolved provider observations to catalog titles and episodes, or skip them. Unlock the affected local profiles before reviewing protected observations or confirming their removals.
+
 ## Backups & Restore
 
 Settings can create and list SQLite snapshots, download a versioned household JSON archive, and restore an archive up to 10 MiB. Unlock every PIN-protected profile in the current session before creating a snapshot, exporting, or restoring. JSON archives exclude profile PIN hashes, sessions, application secrets, and transient availability.

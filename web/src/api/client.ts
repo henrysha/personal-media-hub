@@ -833,3 +833,81 @@ export async function confirmImport(
     },
   );
 }
+
+export type Connection = components['schemas']['ConnectionDTO'];
+export type CreateConnectionBody = components['schemas']['CreateConnectionInputBody'];
+export type PatchConnectionBody = components['schemas']['PatchConnectionInputBody'];
+export type ProviderProfile = components['schemas']['ProviderProfileDTO'];
+export type ProviderProfileMapping = components['schemas']['PatchProviderProfileInputBody'];
+export type SyncRun = components['schemas']['SyncRunDTO'];
+export type ResolveUnmappedBody = components['schemas']['ResolveUnmappedEventInputBody'];
+export type UnmappedEvent = components['schemas']['UnmappedEventDTO'];
+export type ProviderWatchlistItem = components['schemas']['ProviderWatchlistItemDTO'];
+
+function connectionPath(id: string) {
+  return `/api/connections/${encodeURIComponent(id)}`;
+}
+
+export async function listConnections(signal?: AbortSignal): Promise<Connection[]> {
+  const result = await apiRequest<components['schemas']['ConnectionsOutputBody']>('/api/connections', { method: 'GET', signal });
+  return result.connections ?? [];
+}
+
+export function createConnection(body: CreateConnectionBody): Promise<Connection> {
+  return apiRequest('/api/connections', { method: 'POST', body });
+}
+
+export function updateConnection(id: string, body: PatchConnectionBody): Promise<Connection> {
+  return apiRequest(connectionPath(id), { method: 'PATCH', body });
+}
+
+export async function listConnectionProfiles(id: string, signal?: AbortSignal): Promise<ProviderProfile[]> {
+  const result = await apiRequest<components['schemas']['ConnectionProfilesOutputBody']>(`${connectionPath(id)}/profiles`, { method: 'GET', signal });
+  return result.profiles ?? [];
+}
+
+export function updateConnectionProfile(id: string, profileId: string, body: ProviderProfileMapping): Promise<ProviderProfile> {
+  return apiRequest(`${connectionPath(id)}/profiles/${encodeURIComponent(profileId)}`, { method: 'PATCH', body });
+}
+
+export async function triggerConnectionSync(id: string): Promise<SyncRun[]> {
+  const result = await apiRequest<components['schemas']['ManualSyncOutputBody']>(`${connectionPath(id)}/sync`, { method: 'POST' });
+  return result.runs ?? [];
+}
+
+export function getSyncRun(id: string, signal?: AbortSignal): Promise<SyncRun> {
+  return apiRequest(`/api/sync-runs/${encodeURIComponent(id)}`, { method: 'GET', signal });
+}
+
+export function listUnmappedHistory(offset: number, signal?: AbortSignal): Promise<components['schemas']['ListUnmappedHistoryOutputBody']> {
+  return apiRequest(`/api/history/unmapped?limit=25&offset=${offset}`, { method: 'GET', signal });
+}
+
+export function resolveUnmappedEvent(id: string, body: ResolveUnmappedBody): Promise<void> {
+  return apiRequest(`/api/history/unmapped/${encodeURIComponent(id)}/assign`, { method: 'POST', body });
+}
+
+export async function listProviderWatchlist(profileId: string, signal?: AbortSignal): Promise<ProviderWatchlistItem[]> {
+  const result = await apiRequest<components['schemas']['ProviderWatchlistOutputBody']>(
+    `/api/profiles/${encodeURIComponent(profileId)}/provider-watchlist`, { method: 'GET', signal },
+  );
+  return result.items ?? [];
+}
+
+export function promoteProviderWatchlistItem(profileId: string, itemId: string): Promise<void> {
+  return apiRequest(
+    `/api/profiles/${encodeURIComponent(profileId)}/provider-watchlist/${encodeURIComponent(itemId)}/promote`,
+    { method: 'POST' },
+  );
+}
+
+export type SyncReviewItem = components['schemas']['SyncReviewItem'];
+export type ResolveSyncReviewBody = components['schemas']['ResolveSyncReviewInputBody'];
+
+export function listSyncReview(signal?: AbortSignal): Promise<components['schemas']['SyncReviewOutputBody']> {
+  return apiRequest('/api/sync/review', { method: 'GET', signal });
+}
+
+export function resolveSyncReview(id: string, body: ResolveSyncReviewBody): Promise<void> {
+  return apiRequest(`/api/sync/review/${encodeURIComponent(id)}/resolve`, { method: 'POST', body });
+}

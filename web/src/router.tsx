@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { lazy, useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Link,
@@ -28,6 +28,7 @@ import {
 } from './offline/cache';
 import { isOffline, OFFLINE_MESSAGE, setHostUnavailable, useOffline } from './offline/connection';
 import { DiscoverPage } from './components/DiscoverPage';
+import { ViewSwitcher } from './components/ViewSwitcher';
 import { HistoryPage } from './components/HistoryPage';
 import { HomePage } from './components/HomePage';
 import { ImportsPage } from './components/ImportsPage';
@@ -37,6 +38,11 @@ import { SignInScreen } from './components/SignInScreen';
 import { SubscriptionsPage } from './components/SubscriptionsPage';
 import { TitleDetailPage } from './components/TitleDetailPage';
 import { ActiveProfileContext } from './hooks/useLibrary';
+
+const IntegrationsPanel = lazy(() => import('./components/IntegrationsPanel').then((m) => ({ default: m.IntegrationsPanel })));
+const UnmappedHistory = lazy(() => import('./components/UnmappedHistory').then((m) => ({ default: m.UnmappedHistory })));
+const ProviderWatchlist = lazy(() => import('./components/ProviderWatchlist').then((m) => ({ default: m.ProviderWatchlist })));
+const SyncReview = lazy(() => import("./components/SyncReview").then((m) => ({ default: m.SyncReview })));
 
 const navItems = [
   { to: '/', label: 'Home' },
@@ -445,13 +451,13 @@ const titleDetailRoute = createRoute({
 const libraryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/library',
-  component: LibraryPage,
+  component: () => <ViewSwitcher label="Library views" views={[["My library", <LibraryPage />], ["Provider watchlists", <ProviderWatchlist />]]} />,
 });
 
 const historyRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/history',
-  component: HistoryPage,
+  component: () => <ViewSwitcher label="History views" views={[["Profile history", <HistoryPage />], ["Unmapped inbox", <UnmappedHistory />], ["Collector review", <SyncReview />]]} />,
 });
 
 const subscriptionsRoute = createRoute({
@@ -463,7 +469,7 @@ const subscriptionsRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings',
-  component: ImportsPage,
+  component: () => <ViewSwitcher label="Settings views" views={[["Backups and imports", <ImportsPage />], ["Integrations", <IntegrationsPanel />], ["Collector review", <SyncReview />]]} />,
 });
 
 const routeTree = rootRoute.addChildren([

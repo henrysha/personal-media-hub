@@ -13,6 +13,8 @@ type Querier interface {
 	// Fenced lease queries (must be executed inside BEGIN IMMEDIATE on dbWrite).
 	AcquireConnectionLease(ctx context.Context, arg AcquireConnectionLeaseParams) (AcquireConnectionLeaseRow, error)
 	AddProfileMember(ctx context.Context, arg AddProfileMemberParams) error
+	ApplyProviderWatchlistRemoval(ctx context.Context, arg ApplyProviderWatchlistRemovalParams) (int64, error)
+	AssignUnmappedEvent(ctx context.Context, arg AssignUnmappedEventParams) (int64, error)
 	ClearActiveProfileForOtherSessions(ctx context.Context, arg ClearActiveProfileForOtherSessionsParams) error
 	ClearProfileMembers(ctx context.Context, householdProfileID string) error
 	CloseSubscriptionPricePeriod(ctx context.Context, arg CloseSubscriptionPricePeriodParams) (SubscriptionPricePeriod, error)
@@ -23,7 +25,6 @@ type Querier interface {
 	CreateImportJob(ctx context.Context, arg CreateImportJobParams) (ImportJob, error)
 	CreateImportRecord(ctx context.Context, arg CreateImportRecordParams) (ImportRecord, error)
 	CreateImportedWatchEvent(ctx context.Context, arg CreateImportedWatchEventParams) (WatchEvent, error)
-	// Playback snapshots
 	CreatePlaybackSnapshot(ctx context.Context, arg CreatePlaybackSnapshotParams) (PlaybackSnapshot, error)
 	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
@@ -45,6 +46,8 @@ type Querier interface {
 	DeleteSubscription(ctx context.Context, id string) error
 	DeleteSubscriptionEntitlementsBySubscription(ctx context.Context, subscriptionID string) error
 	EnsureLibraryEntry(ctx context.Context, arg EnsureLibraryEntryParams) error
+	FinalizeSyncCommit(ctx context.Context, arg FinalizeSyncCommitParams) error
+	FindCollectorTitleByAlias(ctx context.Context, normalizedAlias string) ([]string, error)
 	FindWatchEventByExternalKey(ctx context.Context, arg FindWatchEventByExternalKeyParams) (FindWatchEventByExternalKeyRow, error)
 	FindWatchEventByExternalKeyNullProvider(ctx context.Context, arg FindWatchEventByExternalKeyNullProviderParams) (FindWatchEventByExternalKeyNullProviderRow, error)
 	GetConnection(ctx context.Context, id string) (Connection, error)
@@ -59,6 +62,7 @@ type Querier interface {
 	GetMediaTitleByTMDB(ctx context.Context, arg GetMediaTitleByTMDBParams) (MediaTitle, error)
 	GetProfile(ctx context.Context, id string) (Profile, error)
 	GetProfileByName(ctx context.Context, name string) (Profile, error)
+	GetProfileProviderWatchlistItem(ctx context.Context, arg GetProfileProviderWatchlistItemParams) (string, error)
 	GetProvider(ctx context.Context, id string) (Provider, error)
 	GetProviderProfile(ctx context.Context, id string) (ProviderProfile, error)
 	GetProviderProfileByExternalKey(ctx context.Context, arg GetProviderProfileByExternalKeyParams) (ProviderProfile, error)
@@ -66,8 +70,12 @@ type Querier interface {
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (Session, error)
 	GetSetting(ctx context.Context, key string) (Setting, error)
 	GetSubscription(ctx context.Context, id string) (Subscription, error)
+	GetSyncReviewRecord(ctx context.Context, id string) (ImportRecord, error)
 	GetSyncRun(ctx context.Context, id string) (SyncRun, error)
+	GetUnmappedEvent(ctx context.Context, id string) (WatchEvent, error)
 	GetWatchEvent(ctx context.Context, id string) (WatchEvent, error)
+	InsertProviderWatchEvent(ctx context.Context, arg InsertProviderWatchEventParams) (int64, error)
+	InsertReviewedWatchlistItem(ctx context.Context, arg InsertReviewedWatchlistItemParams) error
 	ListActiveProviderWatchlistItems(ctx context.Context, providerProfileID string) ([]ProviderWatchlistItem, error)
 	ListActiveWatchEventsByProfile(ctx context.Context, profileID sql.NullString) ([]WatchEvent, error)
 	ListActiveWatchEventsByProfileTitle(ctx context.Context, arg ListActiveWatchEventsByProfileTitleParams) ([]WatchEvent, error)
@@ -92,8 +100,10 @@ type Querier interface {
 	ListLibraryEntriesByProfile(ctx context.Context, profileID string) ([]LibraryEntry, error)
 	ListLibraryRowsByProfile(ctx context.Context, profileID string) ([]ListLibraryRowsByProfileRow, error)
 	ListMediaTitles(ctx context.Context) ([]MediaTitle, error)
+	ListPendingRemovalItems(ctx context.Context, arg ListPendingRemovalItemsParams) ([]ListPendingRemovalItemsRow, error)
 	ListPlaybackSnapshotsByProviderProfile(ctx context.Context, arg ListPlaybackSnapshotsByProviderProfileParams) ([]PlaybackSnapshot, error)
 	ListProfileMembers(ctx context.Context, householdProfileID string) ([]Profile, error)
+	ListProfileProviderWatchlist(ctx context.Context, profileID sql.NullString) ([]ListProfileProviderWatchlistRow, error)
 	ListProfiles(ctx context.Context) ([]Profile, error)
 	ListProviderProfilesByConnection(ctx context.Context, connectionID string) ([]ProviderProfile, error)
 	ListProviderTMDBMappings(ctx context.Context, region string) ([]ProviderTmdbMapping, error)
@@ -103,14 +113,26 @@ type Querier interface {
 	ListSubscriptionEntitlements(ctx context.Context, subscriptionID string) ([]SubscriptionEntitlement, error)
 	ListSubscriptionPricePeriods(ctx context.Context, subscriptionID string) ([]SubscriptionPricePeriod, error)
 	ListSubscriptions(ctx context.Context) ([]Subscription, error)
+	ListSyncReviewRecords(ctx context.Context) ([]ListSyncReviewRecordsRow, error)
 	ListSyncRunsByConnection(ctx context.Context, arg ListSyncRunsByConnectionParams) ([]SyncRun, error)
+	ListUnmappedEvents(ctx context.Context, arg ListUnmappedEventsParams) ([]ListUnmappedEventsRow, error)
 	MapProviderProfile(ctx context.Context, arg MapProviderProfileParams) (ProviderProfile, error)
 	MarkProviderWatchlistItemRemoved(ctx context.Context, arg MarkProviderWatchlistItemRemovedParams) (int64, error)
+	// Playback snapshots
+	PlaybackSnapshotExists(ctx context.Context, arg PlaybackSnapshotExistsParams) (int64, error)
+	PromoteProviderWatchlistItem(ctx context.Context, arg PromoteProviderWatchlistItemParams) error
+	ProviderWatchEventExists(ctx context.Context, arg ProviderWatchEventExistsParams) (int64, error)
 	ReleaseConnectionLease(ctx context.Context, arg ReleaseConnectionLeaseParams) (int64, error)
 	RemoveProfileMember(ctx context.Context, arg RemoveProfileMemberParams) error
 	RenewConnectionLease(ctx context.Context, arg RenewConnectionLeaseParams) (RenewConnectionLeaseRow, error)
 	SearchMediaTitlesFTS(ctx context.Context, arg SearchMediaTitlesFTSParams) ([]SearchMediaTitlesFTSRow, error)
 	SearchMediaTitlesPrefix(ctx context.Context, arg SearchMediaTitlesPrefixParams) ([]SearchMediaTitlesPrefixRow, error)
+	SetConnectionCapabilities(ctx context.Context, arg SetConnectionCapabilitiesParams) (Connection, error)
+	SetConnectionPendingRemoval(ctx context.Context, arg SetConnectionPendingRemovalParams) error
+	SetProviderProfileMapping(ctx context.Context, arg SetProviderProfileMappingParams) (ProviderProfile, error)
+	SetProviderWatchlistComplete(ctx context.Context, arg SetProviderWatchlistCompleteParams) error
+	SetRunProposedRemovals(ctx context.Context, arg SetRunProposedRemovalsParams) error
+	SetSyncReviewResolution(ctx context.Context, arg SetSyncReviewResolutionParams) (int64, error)
 	SupersedeWatchEvent(ctx context.Context, arg SupersedeWatchEventParams) error
 	TouchLibraryEntry(ctx context.Context, arg TouchLibraryEntryParams) error
 	UpdateConnectionConfig(ctx context.Context, arg UpdateConnectionConfigParams) (Connection, error)
