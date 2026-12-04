@@ -136,11 +136,16 @@ func runServe(
 	defer ln.Close()
 
 	scheduler := newScheduler(database, cfg, logger)
+	backups := backup.NewScheduler(ctx, database, cfg.BackupDir, backup.ScheduleOptions{
+		Enabled: cfg.BackupScheduleEnabled, JSONExport: cfg.BackupJSONExportEnabled,
+		Retention: backup.Retention{Days: cfg.BackupRetentionDays, Count: cfg.BackupMaxCount},
+	}, logger)
 
 	serverOpts := api.ServerOptions{
 		SPAFS:                 spaFS,
 		DB:                    database,
 		BackupDir:             cfg.BackupDir,
+		Backups:               backups,
 		AppHost:               cfg.AppHost,
 		AppPort:               cfg.AppPort,
 		AppOrigin:             cfg.AppOrigin,
@@ -166,9 +171,10 @@ func runServe(
 	srv := api.NewServer(serverOpts)
 	defer srv.Close()
 
-	// The scheduler stops (and all in-flight runs drain) before the database closes.
+	// Cancel and join both schedulers before the database closes.
 	schedCtx, stopScheduler := context.WithCancel(ctx)
 	schedDone := make(chan struct{})
+	backupDone := make(chan struct{})
 	go func() {
 		defer close(schedDone)
 		// Automatic background collection is opt-in; manual runs only need SYNC_ENABLED.
@@ -176,9 +182,14 @@ func runServe(
 			scheduler.Run(schedCtx)
 		}
 	}()
+	go func() {
+		defer close(backupDone)
+		backups.Run(schedCtx)
+	}()
 	defer func() {
 		stopScheduler()
 		<-schedDone
+		<-backupDone
 	}()
 
 	httpServer := &http.Server{
@@ -186,6 +197,7 @@ func runServe(
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	defer httpServer.Close()
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -301,7 +313,7 @@ func runBackup(ctx context.Context, args []string, getenv func(string) string, s
 		return 1
 	}
 	defer source.Close()
-	info, err := backup.Snapshot(ctx, source, cfg.BackupDir, *out, nil)
+	info, err := backup.Snapshot(ctx, source, cfg.DatabasePath, cfg.BackupDir, *out, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "backup: %v\n", err)
 		return 1

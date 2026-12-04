@@ -59,8 +59,12 @@ func TestCLIBackupAndRestore(t *testing.T) {
 		}
 		return out.String()
 	}
-	if output := runCLI(dir, 0, "backup"); !strings.Contains(output, "backups") || !strings.Contains(output, "bytes, SHA-256") {
-		t.Fatalf("unexpected backup CLI output: %s", output)
+	const readBackupID = "SELECT json_extract(value_json, '$') FROM settings WHERE key = 'backup_instance_id'"
+	output := runCLI(dir, 0, "backup")
+	var backupID string
+	if err := live.Read().QueryRowContext(ctx, readBackupID).Scan(&backupID); err != nil || backupID == "" ||
+		!strings.Contains(output, "-"+backupID+".sqlite") || !strings.Contains(output, "bytes, SHA-256") {
+		t.Fatalf("unexpected managed backup CLI output: %s, error %v", output, err)
 	}
 	outPath := filepath.Join(t.TempDir(), "manual backup.sqlite")
 	if output := runCLI(dir, 0, "backup", "--out", outPath); !strings.Contains(output, outPath) {
@@ -71,7 +75,7 @@ func TestCLIBackupAndRestore(t *testing.T) {
 		t.Fatalf("custom snapshot mode: %v, error %v", stat, err)
 	}
 	runCLI(dir, 1, "backup", "--out", outPath)
-	if _, err := live.Write().ExecContext(ctx, `UPDATE settings SET value_json = '"UTC"'`); err != nil {
+	if _, err := live.Write().ExecContext(ctx, `UPDATE settings SET value_json = '"UTC"' WHERE key = 'timezone'`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -86,9 +90,14 @@ func TestCLIBackupAndRestore(t *testing.T) {
 		}
 		var zone string
 		err = read.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key = 'timezone'").Scan(&zone)
-		_ = read.Close()
 		if err != nil || zone != `"Asia/Seoul"` {
 			t.Fatalf("CLI restore zone = %q, error %v", zone, err)
+		}
+		var restoredID string
+		err = read.QueryRowContext(ctx, readBackupID).Scan(&restoredID)
+		_ = read.Close()
+		if err != nil || restoredID == "" || (restoredID == backupID) != (target == dir) || !strings.Contains(output, "-"+restoredID+".sqlite") {
+			t.Fatalf("CLI restore used the wrong backup identity: %s, error %v", output, err)
 		}
 	}
 }

@@ -64,7 +64,7 @@ func (s *Server) handleInternalSyncTrigger(w http.ResponseWriter, r *http.Reques
 		writeSyncProblem(w, http.StatusServiceUnavailable, "sync scheduler is not running")
 		return
 	}
-	ctx, done := s.beginSync(r.Context())
+	ctx, done := s.beginOperation(r.Context())
 	defer done()
 	report, err := s.syncTrigger(ctx, req)
 	if err != nil {

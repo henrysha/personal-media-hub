@@ -83,7 +83,7 @@ func TestOnlineSnapshotWithWALReadersAndWriters(t *testing.T) {
 			writerDone <- tx.Rollback()
 		}
 	}()
-	info, err := Snapshot(ctx, live.Read(), filepath.Join(dir, "backups"), "", func(ctx context.Context, view *sql.Tx) error {
+	info, err := Snapshot(ctx, live.Read(), live.Path(), filepath.Join(dir, "backups"), "", func(ctx context.Context, view *sql.Tx) error {
 		if err := view.QueryRowContext(ctx, "SELECT count(*) FROM generations").Scan(&count); err != nil {
 			return err
 		}

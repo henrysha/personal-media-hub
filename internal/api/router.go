@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/henrysha/personal-media-hub/internal/auth"
+	"github.com/henrysha/personal-media-hub/internal/backup"
 	"github.com/henrysha/personal-media-hub/internal/config"
 	"github.com/henrysha/personal-media-hub/internal/db"
 	"github.com/henrysha/personal-media-hub/internal/importers"
@@ -30,6 +31,7 @@ type ServerOptions struct {
 	SPAFS                 fs.FS
 	DB                    *db.DB
 	BackupDir             string
+	Backups               *backup.Scheduler
 	AppHost               string
 	AppPort               int
 	AppOrigin             string
@@ -69,8 +71,8 @@ type ServerOptions struct {
 	// OnManualSync is called when a user starts POST /api/connections/{id}/sync so the
 	// scheduler can reset that connection's retry backoff.
 	OnManualSync func(connectionID string)
-	// Context is the server lifecycle: cancelling it (or calling Close) cancels in-flight
-	// HTTP-triggered syncs, and Close waits for them to finish their lease cleanup.
+	// Context is the server lifecycle. Close cancels and drains HTTP-triggered
+	// sync and backup operations.
 	// Defaults to context.Background().
 	Context context.Context
 }
@@ -81,6 +83,7 @@ type Server struct {
 	api                   huma.API
 	db                    *db.DB
 	backupDir             string
+	backups               *backup.Scheduler
 	sessions              *auth.SessionManager
 	trustedProxies        *auth.TrustedProxyList
 	loginLimiter          *auth.LoginRateLimiter
@@ -103,11 +106,11 @@ type Server struct {
 	syncTrigger           func(ctx context.Context, req syncpkg.OnceRequest) (syncpkg.OnceReport, error)
 	onManualSync          func(connectionID string)
 
-	lifecycle       context.Context
-	cancelLifecycle context.CancelFunc
-	syncMu          sync.Mutex
-	syncClosed      bool
-	syncWG          sync.WaitGroup
+	lifecycle        context.Context
+	cancelLifecycle  context.CancelFunc
+	operationMu      sync.Mutex
+	operationsClosed bool
+	operationWG      sync.WaitGroup
 }
 
 // HealthOutput is the response envelope for GET /api/health.
@@ -237,6 +240,7 @@ func NewServer(opts ServerOptions) *Server {
 		cancelLifecycle:       cancelLifecycle,
 		db:                    opts.DB,
 		backupDir:             opts.BackupDir,
+		backups:               opts.Backups,
 		sessions:              sessions,
 		trustedProxies:        trustedProxies,
 		loginLimiter:          loginLimiter,
@@ -292,6 +296,9 @@ func NewServer(opts ServerOptions) *Server {
 	humaAPI := humachi.New(r, cfg)
 	srv.router = r
 	srv.api = humaAPI
+	if srv.backups == nil && srv.db != nil {
+		srv.backups = backup.NewScheduler(lifecycle, srv.db, srv.snapshotsDirectory(), backup.ScheduleOptions{}, nil)
+	}
 	srv.registerRoutes()
 
 	r.NotFound(newFallbackHandler(opts.SPAFS))
@@ -309,13 +316,13 @@ func (s *Server) Close() {
 	if s == nil {
 		return
 	}
-	s.syncMu.Lock()
-	s.syncClosed = true
-	s.syncMu.Unlock()
+	s.operationMu.Lock()
+	s.operationsClosed = true
+	s.operationMu.Unlock()
 	if s.cancelLifecycle != nil {
 		s.cancelLifecycle()
 	}
-	s.syncWG.Wait()
+	s.operationWG.Wait()
 	if s.ownsPosterPrefetcher && s.posterPrefetcher != nil {
 		s.posterPrefetcher.Stop()
 	}
@@ -324,24 +331,23 @@ func (s *Server) Close() {
 	}
 }
 
-// beginSync derives a context for an HTTP-triggered sync from the request and the server
-// lifecycle and registers it so Close can cancel and drain it. The returned func must be called
-// when the sync (including its deferred lease release) has finished.
-func (s *Server) beginSync(parent context.Context) (context.Context, func()) {
+// beginOperation registers work so Close can cancel and drain it. Call the
+// returned function after the operation and its cleanup finish.
+func (s *Server) beginOperation(parent context.Context) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
-	s.syncMu.Lock()
-	if s.syncClosed || s.lifecycle == nil || s.lifecycle.Err() != nil {
-		s.syncMu.Unlock()
+	s.operationMu.Lock()
+	if s.operationsClosed || s.lifecycle == nil || s.lifecycle.Err() != nil {
+		s.operationMu.Unlock()
 		cancel()
 		return ctx, func() {}
 	}
-	s.syncWG.Add(1)
-	s.syncMu.Unlock()
+	s.operationWG.Add(1)
+	s.operationMu.Unlock()
 	stop := context.AfterFunc(s.lifecycle, cancel)
 	return ctx, func() {
 		stop()
 		cancel()
-		s.syncWG.Done()
+		s.operationWG.Done()
 	}
 }
 

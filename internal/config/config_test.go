@@ -42,6 +42,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.BackupDir != DefaultBackupDir {
 		t.Errorf("BackupDir = %q, want %q", cfg.BackupDir, DefaultBackupDir)
 	}
+	if !cfg.BackupScheduleEnabled || cfg.BackupJSONExportEnabled || cfg.BackupRetentionDays != 30 || cfg.BackupMaxCount != 30 {
+		t.Fatal("unexpected backup schedule or retention defaults")
+	}
 	if cfg.LogLevel != DefaultLogLevel {
 		t.Errorf("LogLevel = %q, want %q", cfg.LogLevel, DefaultLogLevel)
 	}
@@ -59,6 +62,27 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.SyncEnabled {
 		t.Error("SyncEnabled = true, want false")
+	}
+}
+
+func TestLoadBackupOverrides(t *testing.T) {
+	env := map[string]string{
+		"BACKUP_SCHEDULE_ENABLED":    "false",
+		"BACKUP_JSON_EXPORT_ENABLED": "true",
+		"BACKUP_RETENTION_DAYS":      "14",
+		"BACKUP_MAX_COUNT":           "0",
+	}
+	cfg, err := Load(mapGetenv(env), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BackupScheduleEnabled || !cfg.BackupJSONExportEnabled || cfg.BackupRetentionDays != 14 || cfg.BackupMaxCount != 0 {
+		t.Fatal("backup schedule or retention override was ignored")
+	}
+	for key := range env {
+		if _, err := Load(mapGetenv(map[string]string{key: "-1"}), nil); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("expected a validation error for %s, got %v", key, err)
+		}
 	}
 }
 

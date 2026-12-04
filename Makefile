@@ -1,4 +1,4 @@
-.PHONY: help openapi openapi-check sqlc sqlc-check collectors-check web-install web-build web-test web-dev go-dev build test test-e2e clean
+.PHONY: help openapi openapi-check sqlc sqlc-check collectors-check web-install web-build web-test web-dev go-dev build test test-e2e dr-drill clean
 
 BINARY := bin/mediahub
 SQLC_VERSION := v1.29.0
@@ -17,6 +17,7 @@ help:
 	@echo "  make build         Build web/dist and compile CGO_ENABLED=0 ./cmd/mediahub -> $(BINARY)"
 	@echo "  make test          Run OpenAPI freshness check, web build/tests, and go test -race ./..."
 	@echo "  make test-e2e      Build mediahub and run Playwright against the embedded PWA"
+	@echo "  make dr-drill      Verify clean recovery from a hot snapshot and JSON archive"
 	@echo "  make clean         Remove build artifacts"
 
 openapi:
@@ -63,6 +64,9 @@ test: openapi-check collectors-check web-build web-test
 
 test-e2e: build
 	cd web && npm run test:e2e
+
+dr-drill:
+	go test -tags dev -race -count=1 -run '^TestDisasterRecoveryDrill$$' -v ./cmd/mediahub
 
 clean:
 	rm -rf bin/ mediahub web/dist/

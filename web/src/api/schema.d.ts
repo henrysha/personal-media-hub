@@ -71,7 +71,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List SQLite snapshots */
+        /** List recent backups and their schedule status */
         get: operations["list-backups"];
         put?: never;
         /** Create a hot SQLite snapshot */
@@ -1272,7 +1272,20 @@ export interface components {
             watched_episodes: number;
         };
         ListBackupsOutputBody: {
+            enabled: boolean;
+            /** Format: date-time */
+            last_backup_at?: string;
+            last_error?: string;
+            /** @enum {string} */
+            last_status?: "ok" | "failed";
+            /** Format: date-time */
+            next_backup_at?: string;
+            /** Format: int64 */
+            retention_count: number;
+            /** Format: int64 */
+            retention_days: number;
             snapshots: components["schemas"]["SnapshotInfo"][];
+            snapshots_error?: string;
         };
         ListHistoryOutputBody: {
             items: components["schemas"]["WatchEventDTO"][] | null;
@@ -1703,6 +1716,8 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             filename: string;
+            /** @enum {string} */
+            kind: "sqlite" | "json";
             sha256?: string;
             /** Format: int64 */
             size_bytes: number;
@@ -2099,6 +2114,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {

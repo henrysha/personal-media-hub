@@ -18,8 +18,11 @@ import (
 )
 
 type ListBackupsOutput struct {
-	Body struct {
-		Snapshots []backup.SnapshotInfo `json:"snapshots" nullable:"false"`
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		backup.ScheduleStatus
+		Snapshots      []backup.SnapshotInfo `json:"snapshots" nullable:"false"`
+		SnapshotsError string                `json:"snapshots_error,omitempty"`
 	}
 }
 
@@ -38,7 +41,7 @@ type RestoreOutput struct {
 func (s *Server) registerBackupRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "list-backups", Method: http.MethodGet, Path: "/api/backups",
-		Summary: "List SQLite snapshots", Tags: []string{"Backups"},
+		Summary: "List recent backups and their schedule status", Tags: []string{"Backups"},
 		Errors: []int{401, 500},
 	}, s.handleListBackups)
 	huma.Register(s.api, huma.Operation{
@@ -150,12 +153,15 @@ func (s *Server) handleListBackups(_ context.Context, _ *struct{}) (*ListBackups
 	if s.db == nil {
 		return nil, huma.Error500InternalServerError("database is not initialized")
 	}
-	snapshots, err := backup.List(s.snapshotsDirectory())
+	out := &ListBackupsOutput{CacheControl: "no-store"}
+	out.Body.ScheduleStatus = s.backups.Status()
+	snapshots, err := s.backups.List()
 	if err != nil {
-		return nil, huma.Error500InternalServerError("could not list SQLite snapshots")
+		out.Body.SnapshotsError = "Could not list saved backups."
+		out.Body.Snapshots = []backup.SnapshotInfo{}
+	} else {
+		out.Body.Snapshots = snapshots[:min(len(snapshots), 50)]
 	}
-	out := &ListBackupsOutput{}
-	out.Body.Snapshots = snapshots
 	return out, nil
 }
 
@@ -163,7 +169,9 @@ func (s *Server) handleCreateBackup(ctx context.Context, _ *CreateBackupInput) (
 	if s.db == nil {
 		return nil, huma.Error500InternalServerError("database is not initialized")
 	}
-	info, err := backup.Snapshot(ctx, s.db.Read(), s.snapshotsDirectory(), "", authorizeHouseholdBackup)
+	ctx, done := s.beginOperation(ctx)
+	defer done()
+	info, err := s.backups.Create(ctx, authorizeHouseholdBackup)
 	if err != nil {
 		var status huma.StatusError
 		if errors.As(err, &status) {
@@ -201,7 +209,8 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "database is not initialized")
 		return
 	}
-	ctx := r.Context()
+	ctx, done := s.beginOperation(r.Context())
+	defer done()
 	tx, err := s.db.Read().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err == nil {
 		err = authorizeHouseholdBackup(ctx, tx)
@@ -238,7 +247,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		writeBackupError(w, err, "could not validate restore archive")
 		return
 	}
-	info, err := prepared.Apply(ctx, s.db, s.snapshotsDirectory(), authorizeHouseholdBackup)
+	info, err := s.backups.Restore(ctx, prepared, authorizeHouseholdBackup)
 	if err != nil {
 		writeBackupError(w, err, "restore failed; household data was not replaced")
 		return
