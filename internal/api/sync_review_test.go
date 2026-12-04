@@ -215,14 +215,17 @@ func TestCollectorReviewUsesVerifiedBatchProfileScope(t *testing.T) {
 
 func TestCollectorReviewDoesNotOverrideNewerCompleteWatchlist(t *testing.T) {
 	t.Run("later timestamp", func(t *testing.T) {
-		testCollectorReviewDoesNotOverrideCompleteWatchlist(t, 3*time.Millisecond)
+		testCollectorReviewDoesNotOverrideCompleteWatchlist(t, 3*time.Millisecond, false)
 	})
 	t.Run("equal timestamp and later lease", func(t *testing.T) {
-		testCollectorReviewDoesNotOverrideCompleteWatchlist(t, 0)
+		testCollectorReviewDoesNotOverrideCompleteWatchlist(t, 0, false)
+	})
+	t.Run("equal timestamp within one lease", func(t *testing.T) {
+		testCollectorReviewDoesNotOverrideCompleteWatchlist(t, 0, true)
 	})
 }
 
-func testCollectorReviewDoesNotOverrideCompleteWatchlist(t *testing.T, snapshotDelay time.Duration) {
+func testCollectorReviewDoesNotOverrideCompleteWatchlist(t *testing.T, snapshotDelay time.Duration, sameLease bool) {
 	t.Helper()
 	h := newLibHarness(t)
 	now := h.srv.clock()
@@ -231,6 +234,29 @@ func testCollectorReviewDoesNotOverrideCompleteWatchlist(t *testing.T, snapshotD
 	other := seedReviewProviderProfile(t, h, connID, "other-profile")
 	h.seedTitle("omitted-title", "movie", "Omitted title", "", false)
 	h.seedTitle("still-reviewable-title", "movie", "Still reviewable title", "", false)
+	commit := func(batch collect.ValidatedBatch) collect.CommitSummary {
+		return commitReviewBatch(t, h, connID, batch)
+	}
+	if sameLease {
+		ctx := context.Background()
+		leases := collect.NewLeaseManager(h.srv.db, h.srv.clock)
+		fence, _, err := leases.Acquire(ctx, connID, "same-lease-fixture", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := leases.Release(ctx, fence); err != nil {
+				t.Error(err)
+			}
+		})
+		commit = func(batch collect.ValidatedBatch) collect.CommitSummary {
+			summary, err := h.srv.syncSink.Commit(ctx, fence, batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return summary
+		}
+	}
 
 	batch := collect.ValidatedBatch{
 		SyncRunID: "older-staged-watchlist", Capability: collect.CapabilityWatchlist,
@@ -251,11 +277,11 @@ func testCollectorReviewDoesNotOverrideCompleteWatchlist(t *testing.T, snapshotD
 	earlier.Status = collect.StatusComplete
 	earlier.StagedRecords = nil
 	earlier.Assertion = emptyAssertion
-	if summary := commitReviewBatch(t, h, connID, earlier); summary.Status != "complete" {
+	if summary := commit(earlier); summary.Status != "complete" {
 		t.Fatalf("earlier same-time snapshot was not authoritative: %+v", summary)
 	}
 
-	if summary := commitReviewBatch(t, h, connID, batch); summary.RecordsStaged != 3 {
+	if summary := commit(batch); summary.RecordsStaged != 3 {
 		t.Fatalf("staged watchlist batch: %+v", summary)
 	}
 	rows, err := h.srv.db.ReadQueries().ListImportRecordsBySyncRun(context.Background(), nullableIntegrationString(batch.SyncRunID))
@@ -291,12 +317,12 @@ func testCollectorReviewDoesNotOverrideCompleteWatchlist(t *testing.T, snapshotD
 	newer.SyncRunID = "complete-other-profile"
 	newer.SnapshotProfileKey = other.ExternalProfileKey
 	newer.Status = collect.StatusComplete
-	commitReviewBatch(t, h, connID, newer)
+	commit(newer)
 	newer.FinishedAt = now.Add(2 * time.Millisecond)
 	newer.SyncRunID = "partial-source-profile"
 	newer.SnapshotProfileKey = source.ExternalProfileKey
 	newer.Status = collect.StatusPartial
-	commitReviewBatch(t, h, connID, newer)
+	commit(newer)
 
 	resolve("still-reviewable", "still-reviewable-title")
 	if !active("still-reviewable-title") {
@@ -307,7 +333,7 @@ func testCollectorReviewDoesNotOverrideCompleteWatchlist(t *testing.T, snapshotD
 	newer.SyncRunID = "complete-source-profile"
 	newer.Status = collect.StatusComplete
 	newer.WatchlistItems = []collect.WatchlistObservation{{ExternalProfileKey: source.ExternalProfileKey, TitleID: "still-reviewable-title"}}
-	if summary := commitReviewBatch(t, h, connID, newer); summary.Status != "complete" {
+	if summary := commit(newer); summary.Status != "complete" {
 		t.Fatalf("same-profile snapshot was not authoritative: %+v", summary)
 	}
 	resolve("omitted", "omitted-title")

@@ -179,6 +179,7 @@ type ProviderProfile struct {
 	IsShared                        int64          `json:"is_shared"`
 	LastCompleteWatchlistAt         sql.NullString `json:"last_complete_watchlist_at"`
 	LastCompleteWatchlistLeaseToken sql.NullInt64  `json:"last_complete_watchlist_lease_token"`
+	LastCompleteWatchlistCommitSeq  sql.NullInt64  `json:"last_complete_watchlist_commit_seq"`
 }
 
 type ProviderTmdbMapping struct {
@@ -252,6 +253,11 @@ type SubscriptionPricePeriod struct {
 	CreatedAt       string         `json:"created_at"`
 }
 
+type SyncCommitSequence struct {
+	ID        int64 `json:"id"`
+	LastValue int64 `json:"last_value"`
+}
+
 type SyncRun struct {
 	ID                   string         `json:"id"`
 	ConnectionID         string         `json:"connection_id"`
@@ -267,6 +273,7 @@ type SyncRun struct {
 	CommitPayloadSha256  sql.NullString `json:"commit_payload_sha256"`
 	CommitReceiptJson    sql.NullString `json:"commit_receipt_json"`
 	ProposedRemovalsJson string         `json:"proposed_removals_json"`
+	CommitSeq            sql.NullInt64  `json:"commit_seq"`
 }
 
 type WatchEvent struct {

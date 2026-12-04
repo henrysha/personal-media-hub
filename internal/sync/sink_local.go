@@ -197,7 +197,7 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			return fmt.Errorf("marshal warnings: %w", err)
 		}
 
-		_, err = q.CreateSyncRun(ctx, sqlc.CreateSyncRunParams{
+		committedRun, err := q.CreateSyncRun(ctx, sqlc.CreateSyncRunParams{
 			ID:                  syncRunID,
 			ConnectionID:        conn.ID,
 			LeaseToken:          fence.LeaseToken,
@@ -303,7 +303,7 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			return err
 		}
 		if batch.Status == StatusComplete {
-			if err := recordCompleteWatchlists(ctx, q, seen, profileMap, batch.FinishedAt, fence.LeaseToken); err != nil {
+			if err := recordCompleteWatchlists(ctx, q, seen, profileMap, batch.FinishedAt, committedRun); err != nil {
 				return fmt.Errorf("record authoritative watchlist: %w", err)
 			}
 		}

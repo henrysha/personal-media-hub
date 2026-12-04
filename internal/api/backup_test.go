@@ -147,7 +147,8 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 		}
 	}
 	if !bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_at":"2026-12-03T12:00:00Z"`)) ||
-		!bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_lease_token":1`)) {
+		!bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_lease_token":1`)) ||
+		!bytes.Contains(archive.Tables["provider_profiles"], []byte(`"last_complete_watchlist_commit_seq":1`)) {
 		t.Fatal("archive omitted the authoritative watchlist ordering")
 	}
 	if !bytes.Contains(archive.Tables["subscription_price_periods"], []byte("9007199254740993")) {
@@ -185,6 +186,10 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 			t.Errorf("round-trip %s differs\nsource: %s\nrestore: %s", table, rows, restored.Tables[table])
 		}
 	}
+	var lastSequence int64
+	if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT last_value FROM sync_commit_sequence").Scan(&lastSequence); err != nil || lastSequence != 3 {
+		t.Fatalf("restored sync sequence = %d, %v, want 3", lastSequence, err)
+	}
 	var sessions int
 	if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM sessions").Scan(&sessions); err != nil || sessions != 1 {
 		t.Fatalf("destination sessions: count %d, error %v", sessions, err)
@@ -207,6 +212,9 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 
 	// Restore the older v1 shape over a DB that already has sync rows.
 	dest.must("POST", "/api/restore", string(legacyJSON), 200, &output)
+	if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT last_value FROM sync_commit_sequence").Scan(&lastSequence); err != nil || lastSequence != 3 {
+		t.Fatalf("in-place restore rewound sync sequence to %d, %v", lastSequence, err)
+	}
 	for _, table := range syncArchiveTableNames {
 		if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("legacy restore %s count = %d, err = %v, want 0", table, count, err)

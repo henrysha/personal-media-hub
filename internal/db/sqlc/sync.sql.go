@@ -320,10 +320,11 @@ INSERT INTO sync_runs (
     warnings_json,
     sanitized_error,
     commit_payload_sha256,
-    commit_receipt_json
+    commit_receipt_json,
+    commit_seq
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256, commit_receipt_json, proposed_removals_json
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT last_value + 1 FROM sync_commit_sequence WHERE id = 1))
+RETURNING id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256, commit_receipt_json, proposed_removals_json, commit_seq
 `
 
 type CreateSyncRunParams struct {
@@ -375,6 +376,7 @@ func (q *Queries) CreateSyncRun(ctx context.Context, arg CreateSyncRunParams) (S
 		&i.CommitPayloadSha256,
 		&i.CommitReceiptJson,
 		&i.ProposedRemovalsJson,
+		&i.CommitSeq,
 	)
 	return i, err
 }
@@ -470,7 +472,7 @@ func (q *Queries) GetProfileProviderWatchlistItem(ctx context.Context, arg GetPr
 }
 
 const getProviderProfile = `-- name: GetProviderProfile :one
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
 FROM provider_profiles
 WHERE id = ?
 `
@@ -490,12 +492,13 @@ func (q *Queries) GetProviderProfile(ctx context.Context, id string) (ProviderPr
 		&i.IsShared,
 		&i.LastCompleteWatchlistAt,
 		&i.LastCompleteWatchlistLeaseToken,
+		&i.LastCompleteWatchlistCommitSeq,
 	)
 	return i, err
 }
 
 const getProviderProfileByExternalKey = `-- name: GetProviderProfileByExternalKey :one
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
 FROM provider_profiles
 WHERE connection_id = ? AND external_profile_key = ?
 `
@@ -520,6 +523,7 @@ func (q *Queries) GetProviderProfileByExternalKey(ctx context.Context, arg GetPr
 		&i.IsShared,
 		&i.LastCompleteWatchlistAt,
 		&i.LastCompleteWatchlistLeaseToken,
+		&i.LastCompleteWatchlistCommitSeq,
 	)
 	return i, err
 }
@@ -550,7 +554,7 @@ func (q *Queries) GetSyncReviewRecord(ctx context.Context, id string) (ImportRec
 }
 
 const getSyncRun = `-- name: GetSyncRun :one
-SELECT id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256, commit_receipt_json, proposed_removals_json
+SELECT id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256, commit_receipt_json, proposed_removals_json, commit_seq
 FROM sync_runs
 WHERE id = ?
 `
@@ -573,6 +577,7 @@ func (q *Queries) GetSyncRun(ctx context.Context, id string) (SyncRun, error) {
 		&i.CommitPayloadSha256,
 		&i.CommitReceiptJson,
 		&i.ProposedRemovalsJson,
+		&i.CommitSeq,
 	)
 	return i, err
 }
@@ -988,7 +993,7 @@ func (q *Queries) ListProfileProviderWatchlist(ctx context.Context, profileID sq
 }
 
 const listProviderProfilesByConnection = `-- name: ListProviderProfilesByConnection :many
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
 FROM provider_profiles
 WHERE connection_id = ?
 ORDER BY display_name ASC, id ASC
@@ -1015,6 +1020,7 @@ func (q *Queries) ListProviderProfilesByConnection(ctx context.Context, connecti
 			&i.IsShared,
 			&i.LastCompleteWatchlistAt,
 			&i.LastCompleteWatchlistLeaseToken,
+			&i.LastCompleteWatchlistCommitSeq,
 		); err != nil {
 			return nil, err
 		}
@@ -1091,7 +1097,7 @@ func (q *Queries) ListSyncReviewRecords(ctx context.Context) ([]ListSyncReviewRe
 }
 
 const listSyncRunsByConnection = `-- name: ListSyncRunsByConnection :many
-SELECT id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256, commit_receipt_json, proposed_removals_json
+SELECT id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256, commit_receipt_json, proposed_removals_json, commit_seq
 FROM sync_runs
 WHERE connection_id = ?
 ORDER BY started_at DESC, id DESC
@@ -1128,6 +1134,7 @@ func (q *Queries) ListSyncRunsByConnection(ctx context.Context, arg ListSyncRuns
 			&i.CommitPayloadSha256,
 			&i.CommitReceiptJson,
 			&i.ProposedRemovalsJson,
+			&i.CommitSeq,
 		); err != nil {
 			return nil, err
 		}
@@ -1210,7 +1217,7 @@ UPDATE provider_profiles
 SET profile_id = ?,
     updated_at = ?
 WHERE id = ?
-RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
+RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
 `
 
 type MapProviderProfileParams struct {
@@ -1234,6 +1241,7 @@ func (q *Queries) MapProviderProfile(ctx context.Context, arg MapProviderProfile
 		&i.IsShared,
 		&i.LastCompleteWatchlistAt,
 		&i.LastCompleteWatchlistLeaseToken,
+		&i.LastCompleteWatchlistCommitSeq,
 	)
 	return i, err
 }
@@ -1468,7 +1476,7 @@ func (q *Queries) SetConnectionPendingRemoval(ctx context.Context, arg SetConnec
 
 const setProviderProfileMapping = `-- name: SetProviderProfileMapping :one
 UPDATE provider_profiles SET profile_id = ?, is_shared = ?, updated_at = ?
-WHERE id = ? AND connection_id = ? RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
+WHERE id = ? AND connection_id = ? RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
 `
 
 type SetProviderProfileMappingParams struct {
@@ -1500,24 +1508,31 @@ func (q *Queries) SetProviderProfileMapping(ctx context.Context, arg SetProvider
 		&i.IsShared,
 		&i.LastCompleteWatchlistAt,
 		&i.LastCompleteWatchlistLeaseToken,
+		&i.LastCompleteWatchlistCommitSeq,
 	)
 	return i, err
 }
 
 const setProviderWatchlistComplete = `-- name: SetProviderWatchlistComplete :exec
 UPDATE provider_profiles
-SET last_complete_watchlist_at = ?, last_complete_watchlist_lease_token = ?
+SET last_complete_watchlist_at = ?, last_complete_watchlist_lease_token = ?, last_complete_watchlist_commit_seq = ?
 WHERE id = ?
 `
 
 type SetProviderWatchlistCompleteParams struct {
 	LastCompleteWatchlistAt         sql.NullString `json:"last_complete_watchlist_at"`
 	LastCompleteWatchlistLeaseToken sql.NullInt64  `json:"last_complete_watchlist_lease_token"`
+	LastCompleteWatchlistCommitSeq  sql.NullInt64  `json:"last_complete_watchlist_commit_seq"`
 	ID                              string         `json:"id"`
 }
 
 func (q *Queries) SetProviderWatchlistComplete(ctx context.Context, arg SetProviderWatchlistCompleteParams) error {
-	_, err := q.db.ExecContext(ctx, setProviderWatchlistComplete, arg.LastCompleteWatchlistAt, arg.LastCompleteWatchlistLeaseToken, arg.ID)
+	_, err := q.db.ExecContext(ctx, setProviderWatchlistComplete,
+		arg.LastCompleteWatchlistAt,
+		arg.LastCompleteWatchlistLeaseToken,
+		arg.LastCompleteWatchlistCommitSeq,
+		arg.ID,
+	)
 	return err
 }
 
@@ -1665,7 +1680,7 @@ SET finished_at = ?,
     warnings_json = ?,
     sanitized_error = ?
 WHERE id = ?
-RETURNING id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256, commit_receipt_json, proposed_removals_json
+RETURNING id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256, commit_receipt_json, proposed_removals_json, commit_seq
 `
 
 type UpdateSyncRunParams struct {
@@ -1704,6 +1719,7 @@ func (q *Queries) UpdateSyncRun(ctx context.Context, arg UpdateSyncRunParams) (S
 		&i.CommitPayloadSha256,
 		&i.CommitReceiptJson,
 		&i.ProposedRemovalsJson,
+		&i.CommitSeq,
 	)
 	return i, err
 }
@@ -1725,7 +1741,7 @@ ON CONFLICT(connection_id, external_profile_key) DO UPDATE SET
     display_name = excluded.display_name,
     is_kids = excluded.is_kids,
     updated_at = excluded.updated_at
-RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token
+RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
 `
 
 type UpsertProviderProfileParams struct {
@@ -1764,6 +1780,7 @@ func (q *Queries) UpsertProviderProfile(ctx context.Context, arg UpsertProviderP
 		&i.IsShared,
 		&i.LastCompleteWatchlistAt,
 		&i.LastCompleteWatchlistLeaseToken,
+		&i.LastCompleteWatchlistCommitSeq,
 	)
 	return i, err
 }

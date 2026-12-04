@@ -89,7 +89,7 @@ func MaterializeReviewMatch(ctx context.Context, q *sqlc.Queries, record sqlc.Im
 	case CapabilityHistory:
 		_, err = insertWatchObservation(ctx, q, connection.ProviderID, run.ID, profile, batch.WatchEvents[0], now.UTC().Format(time.RFC3339), record.ID)
 	case CapabilityWatchlist:
-		order, err := compareCompleteWatchlist(profile, finishedAt, run.LeaseToken)
+		order, err := compareCompleteWatchlist(profile, finishedAt, run)
 		if err != nil {
 			return err
 		}

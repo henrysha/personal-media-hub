@@ -151,9 +151,10 @@ INSERT INTO sync_runs (
     warnings_json,
     sanitized_error,
     commit_payload_sha256,
-    commit_receipt_json
+    commit_receipt_json,
+    commit_seq
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT last_value + 1 FROM sync_commit_sequence WHERE id = 1))
 RETURNING *;
 
 -- name: GetSyncRun :one
@@ -387,7 +388,7 @@ SELECT * FROM import_records WHERE id = ? AND sync_run_id IS NOT NULL AND provid
 
 -- name: SetProviderWatchlistComplete :exec
 UPDATE provider_profiles
-SET last_complete_watchlist_at = ?, last_complete_watchlist_lease_token = ?
+SET last_complete_watchlist_at = ?, last_complete_watchlist_lease_token = ?, last_complete_watchlist_commit_seq = ?
 WHERE id = ?;
 
 -- name: SetSyncReviewResolution :execrows

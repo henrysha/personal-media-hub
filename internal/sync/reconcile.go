@@ -305,8 +305,8 @@ func planWatchlistRemovals(ctx context.Context, q *sqlc.Queries, seen map[string
 }
 
 // compareCompleteWatchlist compares the stored complete snapshot to a run
-// on the same connection. The lease token breaks ties in reported time.
-func compareCompleteWatchlist(profile sqlc.ProviderProfile, finished time.Time, leaseToken int64) (int, error) {
+// on the same connection. The commit sequence breaks ties within a lease.
+func compareCompleteWatchlist(profile sqlc.ProviderProfile, finished time.Time, run sqlc.SyncRun) (int, error) {
 	if !profile.LastCompleteWatchlistAt.Valid {
 		return -1, nil
 	}
@@ -317,13 +317,16 @@ func compareCompleteWatchlist(profile sqlc.ProviderProfile, finished time.Time, 
 	if order := previous.Compare(finished); order != 0 {
 		return order, nil
 	}
-	return cmp.Compare(profile.LastCompleteWatchlistLeaseToken.Int64, leaseToken), nil
+	if order := cmp.Compare(profile.LastCompleteWatchlistLeaseToken.Int64, run.LeaseToken); order != 0 {
+		return order, nil
+	}
+	return cmp.Compare(profile.LastCompleteWatchlistCommitSeq.Int64, run.CommitSeq.Int64), nil
 }
 
-func recordCompleteWatchlists(ctx context.Context, q *sqlc.Queries, seen map[string]map[string]bool, profiles map[string]sqlc.ProviderProfile, finished time.Time, leaseToken int64) error {
+func recordCompleteWatchlists(ctx context.Context, q *sqlc.Queries, seen map[string]map[string]bool, profiles map[string]sqlc.ProviderProfile, finished time.Time, run sqlc.SyncRun) error {
 	for key := range seen {
 		profile := profiles[key]
-		order, err := compareCompleteWatchlist(profile, finished, leaseToken)
+		order, err := compareCompleteWatchlist(profile, finished, run)
 		if err != nil {
 			return err
 		}
@@ -333,7 +336,8 @@ func recordCompleteWatchlists(ctx context.Context, q *sqlc.Queries, seen map[str
 		if err := q.SetProviderWatchlistComplete(ctx, sqlc.SetProviderWatchlistCompleteParams{
 			ID:                              profile.ID,
 			LastCompleteWatchlistAt:         nullString(finished.UTC().Format(time.RFC3339Nano)),
-			LastCompleteWatchlistLeaseToken: sql.NullInt64{Int64: leaseToken, Valid: true},
+			LastCompleteWatchlistLeaseToken: sql.NullInt64{Int64: run.LeaseToken, Valid: true},
+			LastCompleteWatchlistCommitSeq:  run.CommitSeq,
 		}); err != nil {
 			return err
 		}
