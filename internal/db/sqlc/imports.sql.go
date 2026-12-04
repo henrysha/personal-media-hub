@@ -30,7 +30,7 @@ INSERT INTO watch_events (
     created_at
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, profile_id, title_id, episode_id, provider_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at, import_record_id
+RETURNING id, profile_id, provider_profile_id, title_id, episode_id, provider_id, import_record_id, sync_run_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at
 `
 
 type CreateImportedWatchEventParams struct {
@@ -73,9 +73,12 @@ func (q *Queries) CreateImportedWatchEvent(ctx context.Context, arg CreateImport
 	err := row.Scan(
 		&i.ID,
 		&i.ProfileID,
+		&i.ProviderProfileID,
 		&i.TitleID,
 		&i.EpisodeID,
 		&i.ProviderID,
+		&i.ImportRecordID,
+		&i.SyncRunID,
 		&i.Source,
 		&i.ExternalEventKey,
 		&i.WatchedDate,
@@ -85,7 +88,6 @@ func (q *Queries) CreateImportedWatchEvent(ctx context.Context, arg CreateImport
 		&i.SupersededByID,
 		&i.VoidedAt,
 		&i.CreatedAt,
-		&i.ImportRecordID,
 	)
 	return i, err
 }
@@ -155,7 +157,7 @@ func (q *Queries) FindWatchEventByExternalKeyNullProvider(ctx context.Context, a
 }
 
 const getImportRecord = `-- name: GetImportRecord :one
-SELECT id, import_job_id, target_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at
+SELECT id, import_job_id, sync_run_id, target_profile_id, provider_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at
 FROM import_records
 WHERE id = ?
 `
@@ -166,7 +168,9 @@ func (q *Queries) GetImportRecord(ctx context.Context, id string) (ImportRecord,
 	err := row.Scan(
 		&i.ID,
 		&i.ImportJobID,
+		&i.SyncRunID,
 		&i.TargetProfileID,
+		&i.ProviderProfileID,
 		&i.SourceKey,
 		&i.SanitizedPayloadJson,
 		&i.PayloadSha256,
@@ -317,15 +321,15 @@ func (q *Queries) ListImportJobs(ctx context.Context, arg ListImportJobsParams) 
 }
 
 const listImportRecordsByJobAndStatus = `-- name: ListImportRecordsByJobAndStatus :many
-SELECT id, import_job_id, target_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at
+SELECT id, import_job_id, sync_run_id, target_profile_id, provider_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at
 FROM import_records
 WHERE import_job_id = ? AND match_status = ?
 ORDER BY created_at ASC, id ASC
 `
 
 type ListImportRecordsByJobAndStatusParams struct {
-	ImportJobID string `json:"import_job_id"`
-	MatchStatus string `json:"match_status"`
+	ImportJobID sql.NullString `json:"import_job_id"`
+	MatchStatus string         `json:"match_status"`
 }
 
 func (q *Queries) ListImportRecordsByJobAndStatus(ctx context.Context, arg ListImportRecordsByJobAndStatusParams) ([]ImportRecord, error) {
@@ -340,7 +344,9 @@ func (q *Queries) ListImportRecordsByJobAndStatus(ctx context.Context, arg ListI
 		if err := rows.Scan(
 			&i.ID,
 			&i.ImportJobID,
+			&i.SyncRunID,
 			&i.TargetProfileID,
+			&i.ProviderProfileID,
 			&i.SourceKey,
 			&i.SanitizedPayloadJson,
 			&i.PayloadSha256,
@@ -418,7 +424,7 @@ SET target_profile_id = ?,
     matched_episode_id = ?,
     resolved_at = ?
 WHERE id = ?
-RETURNING id, import_job_id, target_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at
+RETURNING id, import_job_id, sync_run_id, target_profile_id, provider_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at
 `
 
 type UpdateImportRecordParams struct {
@@ -447,7 +453,9 @@ func (q *Queries) UpdateImportRecord(ctx context.Context, arg UpdateImportRecord
 	err := row.Scan(
 		&i.ID,
 		&i.ImportJobID,
+		&i.SyncRunID,
 		&i.TargetProfileID,
+		&i.ProviderProfileID,
 		&i.SourceKey,
 		&i.SanitizedPayloadJson,
 		&i.PayloadSha256,

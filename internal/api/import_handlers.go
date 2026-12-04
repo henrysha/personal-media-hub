@@ -625,7 +625,7 @@ func importJobDetailToDTO(detail *importers.JobDetail, statusFilter string) Impo
 		}
 		dto.Records = append(dto.Records, ImportRecordDTO{
 			ID:                  rv.Record.ID,
-			ImportJobID:         rv.Record.ImportJobID,
+			ImportJobID:         rv.Record.ImportJobID.String,
 			TargetProfileID:     nullStr(rv.Record.TargetProfileID),
 			MatchStatus:         rv.Record.MatchStatus,
 			MatchedTitleID:      nullStr(rv.Record.MatchedTitleID),

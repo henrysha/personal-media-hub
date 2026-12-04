@@ -130,6 +130,7 @@ func runServe(
 		DefaultRegion:         cfg.DefaultRegion,
 		DefaultTimezone:       cfg.DefaultTimezone,
 		DefaultLanguage:       cfg.DefaultLanguage,
+		SyncIngestToken:       cfg.SyncIngestToken,
 	})
 	defer srv.Close()
 

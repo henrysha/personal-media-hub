@@ -48,7 +48,7 @@ INSERT INTO watch_events (
     created_at
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, profile_id, title_id, episode_id, provider_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at, import_record_id
+RETURNING id, profile_id, provider_profile_id, title_id, episode_id, provider_id, import_record_id, sync_run_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at
 `
 
 type CreateWatchEventParams struct {
@@ -89,9 +89,12 @@ func (q *Queries) CreateWatchEvent(ctx context.Context, arg CreateWatchEventPara
 	err := row.Scan(
 		&i.ID,
 		&i.ProfileID,
+		&i.ProviderProfileID,
 		&i.TitleID,
 		&i.EpisodeID,
 		&i.ProviderID,
+		&i.ImportRecordID,
+		&i.SyncRunID,
 		&i.Source,
 		&i.ExternalEventKey,
 		&i.WatchedDate,
@@ -101,7 +104,6 @@ func (q *Queries) CreateWatchEvent(ctx context.Context, arg CreateWatchEventPara
 		&i.SupersededByID,
 		&i.VoidedAt,
 		&i.CreatedAt,
-		&i.ImportRecordID,
 	)
 	return i, err
 }
@@ -343,7 +345,7 @@ func (q *Queries) GetLibraryRow(ctx context.Context, arg GetLibraryRowParams) (G
 }
 
 const getWatchEvent = `-- name: GetWatchEvent :one
-SELECT id, profile_id, title_id, episode_id, provider_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at, import_record_id
+SELECT id, profile_id, provider_profile_id, title_id, episode_id, provider_id, import_record_id, sync_run_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at
 FROM watch_events
 WHERE id = ?
 `
@@ -354,9 +356,12 @@ func (q *Queries) GetWatchEvent(ctx context.Context, id string) (WatchEvent, err
 	err := row.Scan(
 		&i.ID,
 		&i.ProfileID,
+		&i.ProviderProfileID,
 		&i.TitleID,
 		&i.EpisodeID,
 		&i.ProviderID,
+		&i.ImportRecordID,
+		&i.SyncRunID,
 		&i.Source,
 		&i.ExternalEventKey,
 		&i.WatchedDate,
@@ -366,13 +371,12 @@ func (q *Queries) GetWatchEvent(ctx context.Context, id string) (WatchEvent, err
 		&i.SupersededByID,
 		&i.VoidedAt,
 		&i.CreatedAt,
-		&i.ImportRecordID,
 	)
 	return i, err
 }
 
 const listActiveWatchEventsByProfile = `-- name: ListActiveWatchEventsByProfile :many
-SELECT id, profile_id, title_id, episode_id, provider_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at, import_record_id
+SELECT id, profile_id, provider_profile_id, title_id, episode_id, provider_id, import_record_id, sync_run_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at
 FROM watch_events
 WHERE profile_id = ?
   AND voided_at IS NULL
@@ -392,9 +396,12 @@ func (q *Queries) ListActiveWatchEventsByProfile(ctx context.Context, profileID 
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProfileID,
+			&i.ProviderProfileID,
 			&i.TitleID,
 			&i.EpisodeID,
 			&i.ProviderID,
+			&i.ImportRecordID,
+			&i.SyncRunID,
 			&i.Source,
 			&i.ExternalEventKey,
 			&i.WatchedDate,
@@ -404,7 +411,6 @@ func (q *Queries) ListActiveWatchEventsByProfile(ctx context.Context, profileID 
 			&i.SupersededByID,
 			&i.VoidedAt,
 			&i.CreatedAt,
-			&i.ImportRecordID,
 		); err != nil {
 			return nil, err
 		}
@@ -420,7 +426,7 @@ func (q *Queries) ListActiveWatchEventsByProfile(ctx context.Context, profileID 
 }
 
 const listActiveWatchEventsByProfileTitle = `-- name: ListActiveWatchEventsByProfileTitle :many
-SELECT id, profile_id, title_id, episode_id, provider_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at, import_record_id
+SELECT id, profile_id, provider_profile_id, title_id, episode_id, provider_id, import_record_id, sync_run_id, source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, superseded_by_id, voided_at, created_at
 FROM watch_events
 WHERE profile_id = ?
   AND title_id = ?
@@ -446,9 +452,12 @@ func (q *Queries) ListActiveWatchEventsByProfileTitle(ctx context.Context, arg L
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProfileID,
+			&i.ProviderProfileID,
 			&i.TitleID,
 			&i.EpisodeID,
 			&i.ProviderID,
+			&i.ImportRecordID,
+			&i.SyncRunID,
 			&i.Source,
 			&i.ExternalEventKey,
 			&i.WatchedDate,
@@ -458,7 +467,6 @@ func (q *Queries) ListActiveWatchEventsByProfileTitle(ctx context.Context, arg L
 			&i.SupersededByID,
 			&i.VoidedAt,
 			&i.CreatedAt,
-			&i.ImportRecordID,
 		); err != nil {
 			return nil, err
 		}

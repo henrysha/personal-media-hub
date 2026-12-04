@@ -157,7 +157,7 @@ func TestPhase1ToPhase2UpgradeAll18TablesAndForeignKeyCheck(t *testing.T) {
 			return fmt.Errorf("CreateImportJob: %w", err)
 		}
 		if _, err := q.CreateImportRecord(ctx, sqlc.CreateImportRecordParams{
-			ID: "rec_1", ImportJobID: "job_1", TargetProfileID: sql.NullString{String: "p1", Valid: true},
+			ID: "rec_1", ImportJobID: sql.NullString{String: "job_1", Valid: true}, TargetProfileID: sql.NullString{String: "p1", Valid: true},
 			SourceKey: "row_0", SanitizedPayloadJson: `{"title":"Fight Club"}`, PayloadSha256: "def456",
 			MatchStatus: "matched", MatchedTitleID: sql.NullString{String: "t1", Valid: true},
 			CreatedAt: now, ResolvedAt: sql.NullString{String: now, Valid: true},
