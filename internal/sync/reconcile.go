@@ -1,0 +1,310 @@
+package sync
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
+)
+
+const (
+	MassDropWarning = "mass_drop_circuit_breaker"
+	EmptyDOMWarning = "empty_dom_circuit_breaker"
+)
+
+var ErrRemovalProposalChanged = errors.New("the pending removal proposal has changed")
+
+type proposedRemoval struct {
+	ID            string  `json:"id"`
+	PreviousRunID *string `json:"previous_run_id,omitempty"`
+}
+
+func failBatch(batch *ValidatedBatch, state, code, detail string) {
+	batch.Status = StatusFailed
+	batch.HealthState = state
+	batch.HealthDetail = detail
+	batch.SanitizedError = detail
+	batch.Warnings = append(append([]string(nil), batch.Warnings...), code)
+}
+
+func prepareBatch(ctx context.Context, q *sqlc.Queries, batch *ValidatedBatch, known map[string]sqlc.ProviderProfile) error {
+	switch batch.Status {
+	case StatusAuthRequired:
+		batch.HealthState = "auth_required"
+		if batch.HealthDetail == "" {
+			batch.HealthDetail = "Sign in to the provider in the configured browser profile."
+		}
+	case StatusFailed:
+		if batch.HealthState != "circuit_open" {
+			batch.HealthState = "degraded"
+		}
+		if batch.HealthDetail == "" {
+			batch.HealthDetail = "The provider collector failed."
+		}
+	case StatusComplete, StatusPartial:
+		recordCount := len(batch.StagedRecords) + len(batch.WatchEvents) + len(batch.PlaybackSnapshots) + len(batch.WatchlistItems)
+		assertion := batch.Assertion
+		if batch.Status == StatusComplete && recordCount == 0 &&
+			(assertion == nil || !assertion.AuthenticatedMarkerSeen || !assertion.EmptyStateSentinelSeen) {
+			failBatch(batch, "circuit_open", EmptyDOMWarning, "Empty snapshot without both the authenticated marker and the empty-state sentinel.")
+			break
+		}
+		if assertion == nil || !assertion.AuthenticatedMarkerSeen {
+			failBatch(batch, "degraded", "invalid_page_assertion", "Snapshot lacks an authenticated page marker.")
+			break
+		}
+		probe := CollectionResult{Status: batch.Status, ObservedAt: batch.FinishedAt, Assertion: *assertion, Records: []json.RawMessage{}}
+		if err := probe.Validate(); err != nil {
+			failBatch(batch, "degraded", "invalid_page_assertion", "Snapshot has an invalid observed page URL.")
+			break
+		}
+		valid, err := validObservations(ctx, q, *batch, known)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			failBatch(batch, "degraded", "invalid_observations", "Snapshot records have invalid fields, profile references, or catalog references.")
+		} else if batch.Capability == CapabilityWatchlist && batch.Status == StatusComplete &&
+			!completeWatchlist(*batch, recordCount) {
+			batch.Status = StatusPartial
+			batch.Warnings = append(append([]string(nil), batch.Warnings...), "incomplete_watchlist_snapshot")
+		}
+	}
+
+	if batch.Status != StatusComplete && batch.Status != StatusPartial {
+		batch.CheckpointCursor = ""
+		batch.ProviderProfiles = nil
+		batch.StagedRecords = nil
+		batch.PlaybackSnapshots = nil
+		batch.WatchlistItems = nil
+		batch.WatchEvents = nil
+	}
+	return nil
+}
+
+func completeWatchlist(batch ValidatedBatch, recordCount int) bool {
+	if batch.CheckpointCursor != "" || (recordCount > 0 && len(batch.WatchlistItems) == 0) {
+		return false
+	}
+	seen := make(map[[2]string]bool, len(batch.WatchlistItems))
+	for _, item := range batch.WatchlistItems {
+		seen[[2]string{strings.TrimSpace(item.ExternalProfileKey), item.TitleID}] = true
+	}
+	for _, record := range batch.StagedRecords {
+		key := strings.TrimSpace(record.ExternalProfileKey)
+		if key == "" {
+			key = strings.TrimSpace(batch.SnapshotProfileKey)
+		}
+		if strings.TrimSpace(record.MatchStatus) != "matched" || !seen[[2]string{key, record.MatchedTitleID}] {
+			return false
+		}
+	}
+	return true
+}
+
+func validObservations(ctx context.Context, q *sqlc.Queries, batch ValidatedBatch, known map[string]sqlc.ProviderProfile) (bool, error) {
+	keys := make(map[string]bool, len(known)+len(batch.ProviderProfiles))
+	for key := range known {
+		keys[key] = true
+	}
+	for _, profile := range batch.ProviderProfiles {
+		key := strings.TrimSpace(profile.ExternalProfileKey)
+		if key == "" {
+			return false, nil
+		}
+		keys[key] = true
+	}
+	scope := strings.TrimSpace(batch.SnapshotProfileKey)
+	if scope != "" && !keys[scope] {
+		return false, nil
+	}
+	inScope := func(key string) bool {
+		key = strings.TrimSpace(key)
+		return keys[key] && (scope == "" || key == scope)
+	}
+	// A provider record whose title is unresolved may still be staged, but it
+	// cannot provide evidence about missing watchlist memberships.
+	for _, record := range batch.StagedRecords {
+		if strings.TrimSpace(record.SourceKey) == "" ||
+			(len(record.SanitizedPayloadJSON) != 0 && !json.Valid(record.SanitizedPayloadJSON)) ||
+			(record.ExternalProfileKey != "" && !inScope(record.ExternalProfileKey)) {
+			return false, nil
+		}
+		switch strings.TrimSpace(record.MatchStatus) {
+		case "", "pending", "matched", "needs_review", "skipped", "failed":
+		default:
+			return false, nil
+		}
+		if record.MatchedTitleID != "" || record.MatchedEpisodeID != "" {
+			valid, err := validCatalogReference(ctx, q, record.MatchedTitleID, record.MatchedEpisodeID)
+			if err != nil || !valid {
+				return valid, err
+			}
+		}
+	}
+	for _, item := range batch.WatchlistItems {
+		if !inScope(item.ExternalProfileKey) {
+			return false, nil
+		}
+		valid, err := validCatalogReference(ctx, q, item.TitleID, "")
+		if err != nil || !valid {
+			return valid, err
+		}
+	}
+	for _, snap := range batch.PlaybackSnapshots {
+		if !inScope(snap.ExternalProfileKey) || negative(snap.ProgressSeconds) || negative(snap.DurationSeconds) {
+			return false, nil
+		}
+		valid, err := validCatalogReference(ctx, q, snap.TitleID, snap.EpisodeID)
+		if err != nil || !valid {
+			return valid, err
+		}
+	}
+	for _, event := range batch.WatchEvents {
+		if !inScope(event.ExternalProfileKey) || strings.TrimSpace(event.ExternalEventKey) == "" || negative(event.ProgressSeconds) {
+			return false, nil
+		}
+		if _, err := time.Parse(time.DateOnly, event.WatchedDate); err != nil {
+			return false, nil
+		}
+		if event.WatchedAt != "" {
+			if _, err := time.Parse(time.RFC3339, event.WatchedAt); err != nil {
+				return false, nil
+			}
+		}
+		switch event.CompletionState {
+		case "", "started", "in_progress", "completed":
+		default:
+			return false, nil
+		}
+		valid, err := validCatalogReference(ctx, q, event.TitleID, event.EpisodeID)
+		if err != nil || !valid {
+			return valid, err
+		}
+	}
+	return true, nil
+}
+
+func negative(value *int64) bool {
+	return value != nil && *value < 0
+}
+
+func validCatalogReference(ctx context.Context, q *sqlc.Queries, titleID, episodeID string) (bool, error) {
+	_, err := q.GetMediaTitle(ctx, titleID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if episodeID == "" {
+		return true, nil
+	}
+	episode, err := q.GetEpisode(ctx, episodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && episode.TitleID == titleID, err
+}
+
+func localProfile(profile sqlc.ProviderProfile) sql.NullString {
+	if profile.IsShared != 0 {
+		return sql.NullString{}
+	}
+	return profile.ProfileID
+}
+
+func planWatchlistRemovals(ctx context.Context, q *sqlc.Queries, batch ValidatedBatch, profiles map[string]sqlc.ProviderProfile) ([]proposedRemoval, bool, error) {
+	if batch.Capability != CapabilityWatchlist || batch.Status != StatusComplete {
+		return nil, false, nil
+	}
+	seen := make(map[string]map[string]bool)
+	if scope := strings.TrimSpace(batch.SnapshotProfileKey); scope != "" {
+		seen[scope] = make(map[string]bool)
+	}
+	for _, item := range batch.WatchlistItems {
+		key := strings.TrimSpace(item.ExternalProfileKey)
+		if seen[key] == nil {
+			seen[key] = make(map[string]bool)
+		}
+		seen[key][item.TitleID] = true
+	}
+	var missing []proposedRemoval
+	massDrop := false
+	for key, titles := range seen {
+		active, err := q.ListActiveProviderWatchlistItems(ctx, profiles[key].ID)
+		if err != nil {
+			return nil, false, err
+		}
+		before := len(missing)
+		for _, item := range active {
+			if titles[item.TitleID] {
+				continue
+			}
+			removal := proposedRemoval{ID: item.ID}
+			if item.LastSyncRunID.Valid {
+				removal.PreviousRunID = &item.LastSyncRunID.String
+			}
+			missing = append(missing, removal)
+		}
+		if len(active) >= 5 && len(missing)-before > len(active)/2 {
+			massDrop = true
+		}
+	}
+	return missing, massDrop, nil
+}
+
+func applyWatchlistRemovals(ctx context.Context, q *sqlc.Queries, connectionID, runID, now string, removals []proposedRemoval) (int, error) {
+	var count int
+	for _, removal := range removals {
+		var previous sql.NullString
+		if removal.PreviousRunID != nil {
+			previous = nullString(*removal.PreviousRunID)
+		}
+		changed, err := q.ApplyProviderWatchlistRemoval(ctx, sqlc.ApplyProviderWatchlistRemovalParams{
+			ID: removal.ID, ConnectionID: connectionID, RunID: nullString(runID),
+			RemovedAt: nullString(now), PreviousRunID: previous,
+		})
+		if err != nil {
+			return 0, err
+		}
+		count += int(changed)
+	}
+	return count, nil
+}
+
+// ResolveCircuitBreaker must run under the same write transaction as the
+// connection update. Confirmation applies only the reviewed proposal.
+func ResolveCircuitBreaker(ctx context.Context, q *sqlc.Queries, conn sqlc.Connection, action, runID, now string) error {
+	if action == "confirm" {
+		if runID == "" || runID != conn.PendingRemovalRunID.String {
+			return ErrRemovalProposalChanged
+		}
+		run, err := q.GetSyncRun(ctx, runID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && run.ConnectionID != conn.ID) {
+			return ErrRemovalProposalChanged
+		}
+		if err != nil {
+			return err
+		}
+		var removals []proposedRemoval
+		if err := json.Unmarshal([]byte(run.ProposedRemovalsJson), &removals); err != nil {
+			return fmt.Errorf("decode proposed removals: %w", err)
+		}
+		if _, err := applyWatchlistRemovals(ctx, q, conn.ID, runID, now, removals); err != nil {
+			return err
+		}
+	}
+	if err := q.SetConnectionPendingRemoval(ctx, sqlc.SetConnectionPendingRemovalParams{ID: conn.ID}); err != nil {
+		return err
+	}
+	_, err := q.UpdateConnectionHealth(ctx, sqlc.UpdateConnectionHealthParams{
+		ID: conn.ID, HealthState: "unknown", UpdatedAt: now,
+	})
+	return err
+}

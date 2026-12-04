@@ -58,9 +58,9 @@ var archiveTables = []archiveTable{
 	{"subscription_price_periods", "id subscription_id currency amount_minor:i reporting_fx_rate:r effective_from effective_to? created_at"},
 	{"subscription_entitlements", "subscription_id provider_id plan_tier? cost_weight:r"},
 	{"import_jobs", "id profile_id? format source_sha256 date_order? status counts_json error_message? created_at completed_at?"},
-	{"connections", "id provider_id adapter enabled:i browser_profile_ref lease_token:i last_success_at? health_state health_detail created_at updated_at"},
-	{"provider_profiles", "id connection_id external_profile_key display_name profile_id? is_kids:i created_at updated_at"},
-	{"sync_runs", "id connection_id lease_token:i capability started_at finished_at? status checkpoint_cursor? counts_json warnings_json sanitized_error? commit_payload_sha256?"},
+	{"connections", "id provider_id adapter enabled:i browser_profile_ref enabled_capabilities pending_removal_run_id? lease_token:i last_success_at? health_state health_detail created_at updated_at"},
+	{"provider_profiles", "id connection_id external_profile_key display_name profile_id? is_kids:i is_shared:i created_at updated_at"},
+	{"sync_runs", "id connection_id lease_token:i capability started_at finished_at? status checkpoint_cursor? counts_json warnings_json sanitized_error? commit_payload_sha256? proposed_removals_json"},
 	{"playback_snapshots", "id profile_id? provider_profile_id? title_id episode_id? provider_id progress_seconds:i? duration_seconds:i? observed_at"},
 	{"provider_watchlist_items", "id provider_profile_id title_id external_item_key? first_seen_at last_seen_at removed_at? last_sync_run_id?"},
 	{"import_records", "id import_job_id? sync_run_id? provider_profile_id? target_profile_id? source_key sanitized_payload_json payload_sha256 match_status matched_title_id? matched_episode_id? created_at resolved_at?"},
@@ -257,6 +257,19 @@ func decodeArchive(payload []byte) (Archive, error) {
 					(column == "provider_profile_id" || column == "sync_run_id") {
 					row[column] = nil
 					continue
+				}
+				if !exists {
+					switch column {
+					case "enabled_capabilities", "proposed_removals_json":
+						row[column] = "[]"
+						continue
+					case "is_shared":
+						row[column] = int64(0)
+						continue
+					case "pending_removal_run_id":
+						row[column] = nil
+						continue
+					}
 				}
 				if exists && value == nil && nullable {
 					continue

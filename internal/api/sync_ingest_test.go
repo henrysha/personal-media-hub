@@ -86,6 +86,7 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 				StartedAt:    currentTime.Add(-10 * time.Second),
 				FinishedAt:   currentTime,
 				Status:       syncpkg.StatusComplete,
+				Assertion:    &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/list"},
 				ReleaseLease: true,
 				ProviderProfiles: []syncpkg.ProviderProfileObservation{
 					{ExternalProfileKey: "main", DisplayName: "Main"},
@@ -206,6 +207,7 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 			StartedAt:    currentTime.Add(-5 * time.Second),
 			FinishedAt:   currentTime,
 			Status:       syncpkg.StatusComplete,
+			Assertion:    &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/list"},
 			ReleaseLease: true,
 			ProviderProfiles: []syncpkg.ProviderProfileObservation{
 				{ExternalProfileKey: "main", DisplayName: "Main"},

@@ -67,15 +67,10 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 	finishedStr := batch.FinishedAt.UTC().Format(time.RFC3339)
 	syncRunID := batch.SyncRunID
 	summary := CommitSummary{
-		SyncRunID:         syncRunID,
-		ConnectionID:      fence.ConnectionID,
-		LeaseToken:        fence.LeaseToken,
-		Status:            string(batch.Status),
-		ProfilesUpserted:  len(batch.ProviderProfiles),
-		RecordsStaged:     len(batch.StagedRecords),
-		SnapshotsInserted: len(batch.PlaybackSnapshots),
-		WatchlistUpserted: len(batch.WatchlistItems),
-		LeaseReleased:     batch.ReleaseLease,
+		SyncRunID:     syncRunID,
+		ConnectionID:  fence.ConnectionID,
+		LeaseToken:    fence.LeaseToken,
+		LeaseReleased: batch.ReleaseLease,
 	}
 
 	err = s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
@@ -107,6 +102,9 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 		if err != nil {
 			return fmt.Errorf("load connection %s: %w", fence.ConnectionID, err)
 		}
+		if conn.Enabled == 0 {
+			return ErrConnectionDisabled
+		}
 
 		// 2. Upsert observed provider profiles and index them by external_profile_key.
 		profileMap := make(map[string]sqlc.ProviderProfile)
@@ -117,6 +115,13 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 		for _, pp := range existingProfiles {
 			profileMap[pp.ExternalProfileKey] = pp
 		}
+
+		if err := prepareBatch(ctx, q, &batch, profileMap); err != nil {
+			return err
+		}
+		summary.ProfilesUpserted = len(batch.ProviderProfiles)
+		summary.RecordsStaged = len(batch.StagedRecords)
+		summary.WatchlistUpserted = len(batch.WatchlistItems)
 
 		for _, obs := range batch.ProviderProfiles {
 			key := strings.TrimSpace(obs.ExternalProfileKey)
@@ -147,6 +152,29 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			profileMap[pp.ExternalProfileKey] = pp
 		}
 
+		removals, massDrop, err := planWatchlistRemovals(ctx, q, batch, profileMap)
+		if err != nil {
+			return err
+		}
+		var proposal []proposedRemoval
+		switch {
+		case (conn.PendingRemovalRunID.Valid || conn.HealthState == "circuit_open") && batch.Capability == CapabilityWatchlist && batch.Status == StatusComplete:
+			batch.Status = StatusPartial
+			batch.Warnings = append(append([]string(nil), batch.Warnings...), "circuit_breaker_pending")
+			removals = nil
+		case massDrop:
+			batch.Status = StatusPartial
+			batch.HealthState = "circuit_open"
+			batch.HealthDetail = "More than half of a provider profile watchlist disappeared. Review the proposed removals."
+			batch.Warnings = append(append([]string(nil), batch.Warnings...), MassDropWarning)
+			proposal, removals = removals, nil
+		}
+		if batch.Status == StatusPartial {
+			batch.CheckpointCursor = ""
+		}
+		summary.Status = string(batch.Status)
+		summary.WatchlistPending = len(proposal)
+
 		// 3. Record sync_run row.
 		warnings := batch.Warnings
 		if warnings == nil {
@@ -157,21 +185,6 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			return fmt.Errorf("marshal warnings: %w", err)
 		}
 
-		countsPayload := map[string]int{
-			"profiles_upserted":  summary.ProfilesUpserted,
-			"records_staged":     summary.RecordsStaged,
-			"snapshots_inserted": summary.SnapshotsInserted,
-			"watchlist_upserted": summary.WatchlistUpserted,
-		}
-		countsJSON, err := json.Marshal(countsPayload)
-		if err != nil {
-			return fmt.Errorf("marshal counts: %w", err)
-		}
-
-		receiptJSON, err := json.Marshal(commitReceipt{LeaseOwner: fence.LeaseOwner, Summary: summary})
-		if err != nil {
-			return fmt.Errorf("marshal sync commit receipt: %w", err)
-		}
 		_, err = q.CreateSyncRun(ctx, sqlc.CreateSyncRunParams{
 			ID:                  syncRunID,
 			ConnectionID:        conn.ID,
@@ -181,11 +194,10 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			FinishedAt:          sql.NullString{String: finishedStr, Valid: true},
 			Status:              string(batch.Status),
 			CheckpointCursor:    nullString(batch.CheckpointCursor),
-			CountsJson:          string(countsJSON),
+			CountsJson:          "{}",
 			WarningsJson:        string(warningsJSON),
 			SanitizedError:      nullString(batch.SanitizedError),
 			CommitPayloadSha256: fingerprint,
-			CommitReceiptJson:   sql.NullString{String: string(receiptJSON), Valid: true},
 		})
 		if err != nil {
 			return fmt.Errorf("create sync run: %w", err)
@@ -207,7 +219,7 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			if key := strings.TrimSpace(rec.ExternalProfileKey); key != "" {
 				if pp, ok := profileMap[key]; ok {
 					ppID = sql.NullString{String: pp.ID, Valid: true}
-					targetProfileID = pp.ProfileID
+					targetProfileID = localProfile(pp)
 				}
 			}
 
@@ -235,6 +247,40 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			}
 		}
 
+		for _, event := range batch.WatchEvents {
+			pp := profileMap[strings.TrimSpace(event.ExternalProfileKey)]
+			externalKey := nullString(event.ExternalEventKey)
+			exists, err := q.ProviderWatchEventExists(ctx, sqlc.ProviderWatchEventExistsParams{
+				ProviderProfileID: nullString(pp.ID), ProviderID: nullString(conn.ProviderID), ExternalEventKey: externalKey,
+			})
+			if err != nil {
+				return fmt.Errorf("deduplicate provider watch event: %w", err)
+			}
+			if exists != 0 {
+				continue
+			}
+			state := event.CompletionState
+			if state == "" {
+				state = "completed"
+			}
+			watchedAt := nullString(event.WatchedAt)
+			if watchedAt.Valid {
+				instant, _ := time.Parse(time.RFC3339, watchedAt.String)
+				watchedAt.String = instant.UTC().Format(time.RFC3339Nano)
+			}
+			inserted, err := q.InsertProviderWatchEvent(ctx, sqlc.InsertProviderWatchEventParams{
+				ID: uuid.NewString(), ProfileID: localProfile(pp), ProviderProfileID: nullString(pp.ID),
+				TitleID: event.TitleID, EpisodeID: nullString(event.EpisodeID), ProviderID: nullString(conn.ProviderID),
+				SyncRunID: nullString(syncRunID), ExternalEventKey: externalKey,
+				WatchedDate: event.WatchedDate, WatchedAt: watchedAt, ProgressSeconds: nullInt64Ptr(event.ProgressSeconds),
+				CompletionState: state, CreatedAt: nowStr,
+			})
+			if err != nil {
+				return fmt.Errorf("insert provider watch event: %w", err)
+			}
+			summary.WatchEventsInserted += int(inserted)
+		}
+
 		// 5. Insert playback_snapshots.
 		for _, snap := range batch.PlaybackSnapshots {
 			pp, ok := profileMap[strings.TrimSpace(snap.ExternalProfileKey)]
@@ -245,20 +291,34 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			if obsTime.IsZero() {
 				obsTime = batch.FinishedAt
 			}
-			_, err := q.CreatePlaybackSnapshot(ctx, sqlc.CreatePlaybackSnapshotParams{
+			observedAt := obsTime.UTC().Format(time.RFC3339Nano)
+			episode := nullString(snap.EpisodeID)
+			progress, duration := nullInt64Ptr(snap.ProgressSeconds), nullInt64Ptr(snap.DurationSeconds)
+			exists, err := q.PlaybackSnapshotExists(ctx, sqlc.PlaybackSnapshotExistsParams{
+				ProviderProfileID: nullString(pp.ID), TitleID: snap.TitleID, EpisodeID: episode,
+				ObservedAt: observedAt, ProgressSeconds: progress, DurationSeconds: duration,
+			})
+			if err != nil {
+				return fmt.Errorf("deduplicate playback snapshot: %w", err)
+			}
+			if exists != 0 {
+				continue
+			}
+			_, err = q.CreatePlaybackSnapshot(ctx, sqlc.CreatePlaybackSnapshotParams{
 				ID:                uuid.NewString(),
-				ProfileID:         pp.ProfileID,
+				ProfileID:         localProfile(pp),
 				ProviderProfileID: sql.NullString{String: pp.ID, Valid: true},
 				TitleID:           snap.TitleID,
-				EpisodeID:         nullString(snap.EpisodeID),
+				EpisodeID:         episode,
 				ProviderID:        conn.ProviderID,
-				ProgressSeconds:   nullInt64Ptr(snap.ProgressSeconds),
-				DurationSeconds:   nullInt64Ptr(snap.DurationSeconds),
-				ObservedAt:        obsTime.UTC().Format(time.RFC3339),
+				ProgressSeconds:   progress,
+				DurationSeconds:   duration,
+				ObservedAt:        observedAt,
 			})
 			if err != nil {
 				return fmt.Errorf("create playback snapshot for title %q: %w", snap.TitleID, err)
 			}
+			summary.SnapshotsInserted++
 		}
 
 		// 6. Upsert provider_watchlist_items.
@@ -282,6 +342,42 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			}
 		}
 
+		summary.WatchlistRemoved, err = applyWatchlistRemovals(ctx, q, conn.ID, syncRunID, nowStr, removals)
+		if err != nil {
+			return err
+		}
+		if len(proposal) > 0 {
+			encoded, err := json.Marshal(proposal)
+			if err != nil {
+				return err
+			}
+			if err := q.SetRunProposedRemovals(ctx, sqlc.SetRunProposedRemovalsParams{ID: syncRunID, ProposedRemovalsJson: string(encoded)}); err != nil {
+				return err
+			}
+			if err := q.SetConnectionPendingRemoval(ctx, sqlc.SetConnectionPendingRemovalParams{ID: conn.ID, PendingRemovalRunID: nullString(syncRunID)}); err != nil {
+				return err
+			}
+		}
+
+		countsJSON, err := json.Marshal(map[string]int{
+			"profiles_upserted": summary.ProfilesUpserted, "records_staged": summary.RecordsStaged,
+			"snapshots_inserted": summary.SnapshotsInserted, "watch_events_inserted": summary.WatchEventsInserted,
+			"watchlist_upserted": summary.WatchlistUpserted, "watchlist_removed": summary.WatchlistRemoved,
+			"watchlist_pending": summary.WatchlistPending,
+		})
+		if err != nil {
+			return err
+		}
+		receiptJSON, err := json.Marshal(commitReceipt{LeaseOwner: fence.LeaseOwner, Summary: summary})
+		if err != nil {
+			return err
+		}
+		if err := q.FinalizeSyncCommit(ctx, sqlc.FinalizeSyncCommitParams{
+			ID: syncRunID, CountsJson: string(countsJSON), CommitReceiptJson: nullString(string(receiptJSON)),
+		}); err != nil {
+			return err
+		}
+
 		// 7. Update connection health state and last_success_at.
 		healthState := strings.TrimSpace(batch.HealthState)
 		if healthState == "" {
@@ -296,8 +392,12 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 				healthState = conn.HealthState
 			}
 		}
+		if (conn.HealthState == "circuit_open" || conn.PendingRemovalRunID.Valid) &&
+			(batch.Status == StatusComplete || batch.Status == StatusPartial) {
+			healthState, batch.HealthDetail = "circuit_open", conn.HealthDetail
+		}
 		var lastSuccess sql.NullString
-		if batch.Status == StatusComplete || batch.Status == StatusPartial {
+		if batch.Status == StatusComplete || (batch.Status == StatusPartial && healthState == "healthy") {
 			lastSuccess = sql.NullString{String: finishedStr, Valid: true}
 		}
 		if _, err := q.UpdateConnectionHealth(ctx, sqlc.UpdateConnectionHealthParams{

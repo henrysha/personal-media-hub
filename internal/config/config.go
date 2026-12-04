@@ -58,10 +58,11 @@ type Config struct {
 	DefaultTimezone string
 
 	// Optional browser collection & scheduler (Phase 3)
-	BrowserRuntime  string
-	AsideCLIPath    string
-	SyncEnabled     bool
-	SyncIngestToken string
+	BrowserRuntime       string
+	AsideCLIPath         string
+	PlaywrightRunnerPath string
+	SyncEnabled          bool
+	SyncIngestToken      string
 }
 
 // ListenAddr returns the explicit host:port bind address.
@@ -116,6 +117,7 @@ func Load(getenv func(string) string, args []string) (Config, error) {
 		DefaultTimezone:       envOrDefault(getenv, "DEFAULT_TIMEZONE", DefaultTimezone),
 		BrowserRuntime:        strings.ToLower(envOrDefault(getenv, "BROWSER_RUNTIME", DefaultBrowserRuntime)),
 		AsideCLIPath:          strings.TrimSpace(getenv("ASIDE_CLI_PATH")),
+		PlaywrightRunnerPath:  strings.TrimSpace(getenv("PLAYWRIGHT_RUNNER_PATH")),
 		SyncIngestToken:       getenv("SYNC_INGEST_TOKEN"),
 	}
 

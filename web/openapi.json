@@ -266,6 +266,160 @@
         ],
         "type": "object"
       },
+      "ConnectionDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "enum": [
+              "aside",
+              "playwright",
+              "remote_push"
+            ],
+            "type": "string"
+          },
+          "available_capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "browser_profile_ref": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "enabled_capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "health_detail": {
+            "type": "string"
+          },
+          "health_state": {
+            "enum": [
+              "unknown",
+              "healthy",
+              "degraded",
+              "auth_required",
+              "circuit_open",
+              "error"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_success_at": {
+            "type": "string"
+          },
+          "lease_expires_at": {
+            "type": "string"
+          },
+          "pending_removal_run_id": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider_id",
+          "adapter",
+          "enabled",
+          "browser_profile_ref",
+          "enabled_capabilities",
+          "available_capabilities",
+          "health_state",
+          "health_detail"
+        ],
+        "type": "object"
+      },
+      "ConnectionProfilesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderProfileDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "profiles"
+        ],
+        "type": "object"
+      },
+      "ConnectionsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "connections": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "connections"
+        ],
+        "type": "object"
+      },
+      "CreateConnectionInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "enum": [
+              "aside",
+              "playwright",
+              "remote_push"
+            ],
+            "type": "string"
+          },
+          "browser_profile_ref": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "enabled_capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "provider_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "adapter"
+        ],
+        "type": "object"
+      },
       "CreateHistoryInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -1506,6 +1660,28 @@
         ],
         "type": "object"
       },
+      "ListUnmappedHistoryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnmappedEventDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "has_more"
+        ],
+        "type": "object"
+      },
       "LoginInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -1535,6 +1711,24 @@
         "required": [
           "logged_out",
           "clear_client_cache"
+        ],
+        "type": "object"
+      },
+      "ManualSyncOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/SyncRunDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "runs"
         ],
         "type": "object"
       },
@@ -1608,6 +1802,45 @@
         ],
         "type": "object"
       },
+      "PatchConnectionInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "enum": [
+              "aside",
+              "playwright",
+              "remote_push"
+            ],
+            "type": "string"
+          },
+          "browser_profile_ref": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "circuit_action": {
+            "enum": [
+              "reset",
+              "confirm"
+            ],
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "enabled_capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "run_id": {
+            "description": "Pending proposal run ID required for confirmation",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PatchHistoryInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -1644,6 +1877,19 @@
           "superseded_id",
           "library"
         ],
+        "type": "object"
+      },
+      "PatchProviderProfileInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "is_shared": {
+            "type": "boolean"
+          },
+          "profile_id": {
+            "description": "Omit or set empty to clear the mapping",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "PatchSubscriptionInputBody": {
@@ -1964,6 +2210,37 @@
         ],
         "type": "object"
       },
+      "ProviderProfileDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "external_profile_key": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_kids": {
+            "type": "boolean"
+          },
+          "is_shared": {
+            "type": "boolean"
+          },
+          "profile_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "external_profile_key",
+          "display_name",
+          "is_shared",
+          "is_kids"
+        ],
+        "type": "object"
+      },
       "ProviderTMDBMappingDTO": {
         "additionalProperties": false,
         "properties": {
@@ -1991,6 +2268,68 @@
           "tmdb_provider_id",
           "tier_kind",
           "include_by_default"
+        ],
+        "type": "object"
+      },
+      "ProviderWatchlistItemDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "in_watchlist": {
+            "type": "boolean"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_profile": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "title_id": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title_id",
+          "title",
+          "type",
+          "provider_id",
+          "provider",
+          "provider_profile",
+          "in_watchlist"
+        ],
+        "type": "object"
+      },
+      "ProviderWatchlistOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderWatchlistItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -2252,6 +2591,18 @@
           "stale_items",
           "attribution"
         ],
+        "type": "object"
+      },
+      "ResolveUnmappedEventInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "dismiss": {
+            "type": "boolean"
+          },
+          "profile_id": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "RestoreOutput": {
@@ -3035,6 +3386,66 @@
         ],
         "type": "object"
       },
+      "SyncRunDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "checkpoint_saved": {
+            "type": "boolean"
+          },
+          "connection_id": {
+            "type": "string"
+          },
+          "counts": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "removal_pending": {
+            "type": "boolean"
+          },
+          "sanitized_error": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "connection_id",
+          "capability",
+          "status",
+          "started_at",
+          "warnings",
+          "counts",
+          "removal_pending",
+          "checkpoint_saved"
+        ],
+        "type": "object"
+      },
       "TitleAlias": {
         "additionalProperties": false,
         "properties": {
@@ -3193,6 +3604,44 @@
           "offline",
           "stale",
           "attribution"
+        ],
+        "type": "object"
+      },
+      "UnmappedEventDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "episode_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "provider_profile": {
+            "type": "string"
+          },
+          "season_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "watched_at": {
+            "type": "string"
+          },
+          "watched_date": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "watched_date",
+          "provider_profile"
         ],
         "type": "object"
       },
@@ -3634,6 +4083,262 @@
         ]
       }
     },
+    "/api/connections": {
+      "get": {
+        "operationId": "list-connections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Integrations"
+        ]
+      },
+      "post": {
+        "operationId": "create-connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateConnectionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionDTO"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Integrations"
+        ]
+      }
+    },
+    "/api/connections/{id}": {
+      "patch": {
+        "operationId": "update-connection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchConnectionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Integrations"
+        ]
+      }
+    },
+    "/api/connections/{id}/profiles": {
+      "get": {
+        "operationId": "list-connection-profiles",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionProfilesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Integrations"
+        ]
+      }
+    },
+    "/api/connections/{id}/profiles/{providerProfileId}": {
+      "patch": {
+        "operationId": "map-connection-profile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "providerProfileId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchProviderProfileInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderProfileDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Integrations"
+        ]
+      }
+    },
+    "/api/connections/{id}/sync": {
+      "post": {
+        "operationId": "trigger-connection-sync",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManualSyncOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Integrations"
+        ]
+      }
+    },
     "/api/discover": {
       "get": {
         "description": "Joins active subscription entitlements with provider_tmdb_mappings (including ad tiers and excluding unentitled add-on channels) to query TMDB discover and local SQLite cached availability, keeping rent/buy offers separate and flagging stale availability.",
@@ -3905,6 +4610,106 @@
         "summary": "Health check",
         "tags": [
           "System"
+        ]
+      }
+    },
+    "/api/history/unmapped": {
+      "get": {
+        "operationId": "list-unmapped-history",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListUnmappedHistoryOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List active watch events awaiting profile assignment",
+        "tags": [
+          "History"
+        ]
+      }
+    },
+    "/api/history/unmapped/{eventId}/assign": {
+      "post": {
+        "operationId": "resolve-unmapped-event",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveUnmappedEventInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Assign or dismiss an unmapped watch event",
+        "tags": [
+          "History"
         ]
       }
     },
@@ -5145,6 +5950,91 @@
         ]
       }
     },
+    "/api/profiles/{id}/provider-watchlist": {
+      "get": {
+        "operationId": "list-provider-watchlist",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderWatchlistOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List watchlist items observed on providers mapped to a local profile",
+        "tags": [
+          "Library"
+        ]
+      }
+    },
+    "/api/profiles/{id}/provider-watchlist/{itemId}/promote": {
+      "post": {
+        "operationId": "promote-provider-watchlist-item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "itemId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Add an observed provider item to the local watchlist",
+        "tags": [
+          "Library"
+        ]
+      }
+    },
     "/api/profiles/{id}/recommendations": {
       "get": {
         "description": "Two-stage local recommendation engine with greedy MMR diversity reranking and 5-item sliding-window genre/franchise caps. Enforces profile PIN protection on both the target profile and household member profiles.",
@@ -5843,6 +6733,46 @@
         "summary": "Update a subscription",
         "tags": [
           "Subscriptions"
+        ]
+      }
+    },
+    "/api/sync-runs/{id}": {
+      "get": {
+        "operationId": "get-sync-run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncRunDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Integrations"
         ]
       }
     },

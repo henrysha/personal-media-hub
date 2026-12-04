@@ -22,6 +22,8 @@ import (
 	"github.com/henrysha/personal-media-hub/internal/backup"
 	"github.com/henrysha/personal-media-hub/internal/config"
 	"github.com/henrysha/personal-media-hub/internal/db"
+	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
+	syncpkg "github.com/henrysha/personal-media-hub/internal/sync"
 	"github.com/henrysha/personal-media-hub/web"
 	"golang.org/x/term"
 )
@@ -131,6 +133,25 @@ func runServe(
 		DefaultTimezone:       cfg.DefaultTimezone,
 		DefaultLanguage:       cfg.DefaultLanguage,
 		SyncIngestToken:       cfg.SyncIngestToken,
+		SyncRuntime: func(connection sqlc.Connection) syncpkg.BrowserRuntime {
+			if !cfg.SyncEnabled || cfg.BrowserRuntime != connection.Adapter || connection.BrowserProfileRef == "" {
+				return nil
+			}
+			var binary string
+			kind := syncpkg.RuntimeKind(connection.Adapter)
+			switch kind {
+			case syncpkg.RuntimeKindAside:
+				binary = cfg.AsideCLIPath
+			case syncpkg.RuntimeKindPlaywright:
+				binary = cfg.PlaywrightRunnerPath
+			}
+			if binary == "" {
+				return nil
+			}
+			return syncpkg.NewHardenedBrowserRuntime(syncpkg.SubprocessRuntimeOptions{
+				Kind: kind, BinaryPath: binary, BrowserProfileRef: connection.BrowserProfileRef,
+			})
+		},
 	})
 	defer srv.Close()
 

@@ -82,6 +82,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list-connections"];
+        put?: never;
+        post: operations["create-connection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update-connection"];
+        trace?: never;
+    };
+    "/api/connections/{id}/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list-connection-profiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/{id}/profiles/{providerProfileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["map-connection-profile"];
+        trace?: never;
+    };
+    "/api/connections/{id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["trigger-connection-sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/discover": {
         parameters: {
             query?: never;
@@ -136,6 +216,40 @@ export interface paths {
         get: operations["get-health"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/history/unmapped": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active watch events awaiting profile assignment */
+        get: operations["list-unmapped-history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/history/unmapped/{eventId}/assign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Assign or dismiss an unmapped watch event */
+        post: operations["resolve-unmapped-event"];
         delete?: never;
         options?: never;
         head?: never;
@@ -407,6 +521,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/profiles/{id}/provider-watchlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List watchlist items observed on providers mapped to a local profile */
+        get: operations["list-provider-watchlist"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}/provider-watchlist/{itemId}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add an observed provider item to the local watchlist */
+        post: operations["promote-provider-watchlist-item"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/profiles/{id}/recommendations": {
         parameters: {
             query?: never;
@@ -571,6 +719,22 @@ export interface paths {
         patch: operations["patch-subscription"];
         trace?: never;
     };
+    "/api/sync-runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get-sync-run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/titles/tmdb/{mediaType}/{tmdbId}": {
         parameters: {
             query?: never;
@@ -715,6 +879,36 @@ export interface components {
             record_id: string;
             /** @description Local media_titles UUID */
             title_id?: string;
+        };
+        ConnectionDTO: {
+            /** @enum {string} */
+            adapter: "aside" | "playwright" | "remote_push";
+            available_capabilities: string[] | null;
+            browser_profile_ref: string;
+            enabled: boolean;
+            enabled_capabilities: string[] | null;
+            health_detail: string;
+            /** @enum {string} */
+            health_state: "unknown" | "healthy" | "degraded" | "auth_required" | "circuit_open" | "error";
+            id: string;
+            last_success_at?: string;
+            lease_expires_at?: string;
+            pending_removal_run_id?: string;
+            provider_id: string;
+        };
+        ConnectionProfilesOutputBody: {
+            profiles: components["schemas"]["ProviderProfileDTO"][] | null;
+        };
+        ConnectionsOutputBody: {
+            connections: components["schemas"]["ConnectionDTO"][] | null;
+        };
+        CreateConnectionInputBody: {
+            /** @enum {string} */
+            adapter: "aside" | "playwright" | "remote_push";
+            browser_profile_ref?: string;
+            enabled?: boolean;
+            enabled_capabilities?: string[] | null;
+            provider_id: string;
         };
         CreateHistoryInputBody: {
             /** @description Required for TV titles; must be empty for movies */
@@ -1087,6 +1281,10 @@ export interface components {
             subscriptions: components["schemas"]["SubscriptionDTO"][] | null;
             today: string;
         };
+        ListUnmappedHistoryOutputBody: {
+            has_more: boolean;
+            items: components["schemas"]["UnmappedEventDTO"][] | null;
+        };
         LoginInputBody: {
             /** @description Household password */
             password: string;
@@ -1096,6 +1294,9 @@ export interface components {
             clear_client_cache: boolean;
             /** @description Confirms the server-side session was deleted */
             logged_out: boolean;
+        };
+        ManualSyncOutputBody: {
+            runs: components["schemas"]["SyncRunDTO"][] | null;
         };
         NewlyAiredDTO: {
             air_date: string;
@@ -1118,6 +1319,17 @@ export interface components {
             /** Format: int64 */
             season_number: number;
         };
+        PatchConnectionInputBody: {
+            /** @enum {string} */
+            adapter?: "aside" | "playwright" | "remote_push";
+            browser_profile_ref?: string;
+            /** @enum {string} */
+            circuit_action?: "reset" | "confirm";
+            enabled?: boolean;
+            enabled_capabilities?: string[];
+            /** @description Pending proposal run ID required for confirmation */
+            run_id?: string;
+        };
         PatchHistoryInputBody: {
             /**
              * Format: date-time
@@ -1133,6 +1345,11 @@ export interface components {
             library: components["schemas"]["LibraryItemDTO"];
             /** @description The original row, preserved with superseded_by_id set */
             superseded_id: string;
+        };
+        PatchProviderProfileInputBody: {
+            is_shared?: boolean;
+            /** @description Omit or set empty to clear the mapping */
+            profile_id?: string;
         };
         PatchSubscriptionInputBody: {
             /** @description Optional new non-overlapping dated price period */
@@ -1242,6 +1459,14 @@ export interface components {
             /** Format: int64 */
             window_cost_minor: number;
         };
+        ProviderProfileDTO: {
+            display_name: string;
+            external_profile_key: string;
+            id: string;
+            is_kids: boolean;
+            is_shared: boolean;
+            profile_id?: string;
+        };
         ProviderTMDBMappingDTO: {
             include_by_default: boolean;
             region: string;
@@ -1249,6 +1474,20 @@ export interface components {
             tier_kind: "standard" | "ads" | "addon_channel";
             /** Format: int64 */
             tmdb_provider_id: number;
+        };
+        ProviderWatchlistItemDTO: {
+            id: string;
+            in_watchlist: boolean;
+            provider: string;
+            provider_id: string;
+            provider_profile: string;
+            title: string;
+            title_id: string;
+            /** @enum {string} */
+            type: "movie" | "tv";
+        };
+        ProviderWatchlistOutputBody: {
+            items: components["schemas"]["ProviderWatchlistItemDTO"][] | null;
         };
         PutLibraryEntryInputBody: {
             /** @description When true dismissed_at is set (kept if already set); when false it is cleared */
@@ -1319,6 +1558,10 @@ export interface components {
             rewatch: boolean;
             /** @description Stale-only entitled candidates separated from confirmed subscription-only recommendations */
             stale_items: components["schemas"]["RecommendationItemDTO"][] | null;
+        };
+        ResolveUnmappedEventInputBody: {
+            dismiss?: boolean;
+            profile_id?: string;
         };
         RestoreOutput: {
             pre_restore_backup: components["schemas"]["SnapshotInfo"];
@@ -1542,6 +1785,21 @@ export interface components {
              */
             reporting_fx_rate: number;
         };
+        SyncRunDTO: {
+            capability: string;
+            checkpoint_saved: boolean;
+            connection_id: string;
+            counts: {
+                [key: string]: number;
+            };
+            finished_at?: string;
+            id: string;
+            removal_pending: boolean;
+            sanitized_error?: string;
+            started_at: string;
+            status: string;
+            warnings: string[] | null;
+        };
         TitleAlias: {
             alias: string;
             language_tag: string;
@@ -1582,6 +1840,18 @@ export interface components {
             /** Format: double */
             vote_average?: number;
             warning?: string;
+        };
+        UnmappedEventDTO: {
+            /** Format: int64 */
+            episode_number?: number;
+            id: string;
+            provider?: string;
+            provider_profile: string;
+            /** Format: int64 */
+            season_number?: number;
+            title: string;
+            watched_at?: string;
+            watched_date: string;
         };
         UpcomingRenewalDTO: {
             /** Format: int64 */
@@ -1851,6 +2121,201 @@ export interface operations {
             };
         };
     };
+    "list-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateConnectionInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "update-connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchConnectionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-connection-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionProfilesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "map-connection-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                providerProfileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchProviderProfileInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderProfileDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "trigger-connection-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualSyncOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "discover-catalog": {
         parameters: {
             query?: {
@@ -1970,6 +2435,71 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HealthOutputBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-unmapped-history": {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListUnmappedHistoryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "resolve-unmapped-event": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveUnmappedEventInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
@@ -2737,6 +3267,68 @@ export interface operations {
             };
         };
     };
+    "list-provider-watchlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderWatchlistOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "promote-provider-watchlist-item": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                itemId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "get-profile-recommendations": {
         parameters: {
             query?: {
@@ -3108,6 +3700,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SubscriptionDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-sync-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncRunDTO"];
                 };
             };
             /** @description Error */

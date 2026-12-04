@@ -61,6 +61,7 @@ type ServerOptions struct {
 	// Phase 3 split-host sync ingest options.
 	SyncIngestToken string
 	SyncSink        syncpkg.SyncSink
+	SyncRuntime     syncpkg.RuntimeFactory
 }
 
 // Server holds the HTTP router, Huma OpenAPI 3.1 contract, auth, and catalog services.
@@ -87,6 +88,7 @@ type Server struct {
 	defaultTimezone       string
 	syncIngestToken       string
 	syncSink              syncpkg.SyncSink
+	manualSync            syncpkg.ManualRunner
 }
 
 // HealthOutput is the response envelope for GET /api/health.
@@ -228,6 +230,8 @@ func NewServer(opts ServerOptions) *Server {
 		syncSink:              syncSink,
 	}
 
+	srv.manualSync = syncpkg.ManualRunner{DB: opts.DB, Sink: syncSink, Runtime: opts.SyncRuntime, Now: srv.clock, Timezone: opts.DefaultTimezone}
+
 	devOrigins := opts.ExtraDevOrigins
 	if len(devOrigins) == 0 {
 		devOrigins = defaultDevOrigins()
@@ -320,4 +324,6 @@ func (s *Server) registerRoutes() {
 	s.registerBackupRoutes()
 	s.registerPosterRoutes()
 	s.registerSyncIngestRoutes()
+	s.registerConnectionRoutes()
+	s.registerProviderObservationRoutes()
 }

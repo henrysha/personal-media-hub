@@ -207,6 +207,13 @@ ORDER BY created_at ASC, id ASC;
 
 -- Playback snapshots
 
+-- name: PlaybackSnapshotExists :one
+SELECT EXISTS (
+    SELECT 1 FROM playback_snapshots
+    WHERE provider_profile_id = ? AND title_id = ? AND episode_id IS ?
+      AND observed_at = ? AND progress_seconds IS ? AND duration_seconds IS ?
+);
+
 -- name: CreatePlaybackSnapshot :one
 INSERT INTO playback_snapshots (
     id,
@@ -264,3 +271,94 @@ SET removed_at = ?,
 WHERE provider_profile_id = ?
   AND title_id = ?
   AND removed_at IS NULL;
+
+-- name: SetConnectionCapabilities :one
+UPDATE connections SET enabled_capabilities = ? WHERE id = ? RETURNING *;
+
+-- name: SetConnectionPendingRemoval :exec
+UPDATE connections SET pending_removal_run_id = ? WHERE id = ?;
+
+-- name: SetRunProposedRemovals :exec
+UPDATE sync_runs SET proposed_removals_json = ? WHERE id = ?;
+
+-- name: SetProviderProfileMapping :one
+UPDATE provider_profiles SET profile_id = ?, is_shared = ?, updated_at = ?
+WHERE id = ? AND connection_id = ? RETURNING *;
+
+-- name: ApplyProviderWatchlistRemoval :execrows
+UPDATE provider_watchlist_items SET removed_at = sqlc.arg(removed_at), last_sync_run_id = sqlc.arg(run_id)
+WHERE provider_watchlist_items.id = sqlc.arg(id) AND removed_at IS NULL
+  AND last_sync_run_id IS sqlc.narg(previous_run_id)
+  AND provider_profile_id IN (SELECT id FROM provider_profiles WHERE connection_id = sqlc.arg(connection_id));
+
+-- name: ProviderWatchEventExists :one
+SELECT EXISTS (
+    SELECT 1 FROM watch_events
+    WHERE provider_profile_id = ? AND provider_id = ? AND source = 'collector'
+      AND external_event_key = ?
+);
+
+-- name: InsertProviderWatchEvent :execrows
+INSERT INTO watch_events (
+    id, profile_id, provider_profile_id, title_id, episode_id, provider_id, sync_run_id,
+    source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, created_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, 'collector', ?, ?, ?, ?, ?, ?)
+ON CONFLICT DO NOTHING;
+
+-- name: ListUnmappedEvents :many
+SELECT we.id, mt.title, we.watched_date, we.watched_at, we.episode_id,
+       ep.season_number, ep.episode_number, pp.display_name AS provider_profile, p.display_name AS provider
+FROM watch_events we
+JOIN media_titles mt ON mt.id = we.title_id
+JOIN provider_profiles pp ON pp.id = we.provider_profile_id
+LEFT JOIN providers p ON p.id = we.provider_id
+LEFT JOIN episodes ep ON ep.id = we.episode_id
+WHERE we.profile_id IS NULL AND we.voided_at IS NULL AND we.superseded_by_id IS NULL
+ORDER BY we.watched_date DESC, we.created_at DESC, we.id
+LIMIT ? OFFSET ?;
+
+-- name: GetUnmappedEvent :one
+SELECT * FROM watch_events
+WHERE id = ? AND profile_id IS NULL AND voided_at IS NULL AND superseded_by_id IS NULL;
+
+-- name: AssignUnmappedEvent :execrows
+UPDATE OR IGNORE watch_events SET profile_id = sqlc.arg(profile_id)
+WHERE id = sqlc.arg(id) AND profile_id IS NULL AND voided_at IS NULL AND superseded_by_id IS NULL;
+
+-- name: ListProfileProviderWatchlist :many
+SELECT wi.id, wi.title_id, mt.title, mt.type, pp.display_name AS provider_profile, p.id AS provider_id, p.display_name AS provider, COALESCE(le.watchlist, 0) AS in_watchlist
+FROM provider_watchlist_items wi
+JOIN provider_profiles pp ON pp.id = wi.provider_profile_id
+JOIN connections c ON c.id = pp.connection_id
+JOIN providers p ON p.id = c.provider_id
+JOIN media_titles mt ON mt.id = wi.title_id
+LEFT JOIN library_entries le ON le.profile_id = pp.profile_id AND le.title_id = wi.title_id
+WHERE pp.profile_id = ? AND pp.is_shared = 0 AND wi.removed_at IS NULL
+ORDER BY p.display_name, mt.title, wi.id;
+
+-- name: GetProfileProviderWatchlistItem :one
+SELECT wi.title_id FROM provider_watchlist_items wi
+JOIN provider_profiles pp ON pp.id = wi.provider_profile_id
+WHERE wi.id = ? AND pp.profile_id = ? AND pp.is_shared = 0 AND wi.removed_at IS NULL;
+
+-- name: PromoteProviderWatchlistItem :exec
+INSERT INTO library_entries (profile_id, title_id, watchlist, created_at, updated_at)
+VALUES (?, ?, 1, ?, ?)
+ON CONFLICT(profile_id, title_id) DO UPDATE SET watchlist = 1, updated_at = excluded.updated_at
+WHERE library_entries.watchlist = 0;
+
+-- name: FinalizeSyncCommit :exec
+UPDATE sync_runs SET counts_json = ?, commit_receipt_json = ? WHERE id = ?;
+
+-- name: FindCollectorTitleByAlias :many
+SELECT DISTINCT title_id FROM media_title_aliases
+WHERE normalized_alias = ? LIMIT 2;
+
+-- name: ListRemovalProposalProfiles :many
+SELECT DISTINCT pp.profile_id
+FROM sync_runs r, json_each(r.proposed_removals_json) AS proposal
+JOIN provider_watchlist_items wi ON wi.id = json_extract(proposal.value, '$.id')
+JOIN provider_profiles pp ON pp.id = wi.provider_profile_id
+WHERE r.id = ? AND r.connection_id = sqlc.arg(connection_id)
+  AND pp.connection_id = sqlc.arg(connection_id) AND pp.is_shared = 0 AND pp.profile_id IS NOT NULL;
