@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -24,6 +25,102 @@ func writeFakeScript(t *testing.T, dir, relPath, content string, mode os.FileMod
 		t.Fatalf("chmod %s: %v", full, err)
 	}
 	return full
+}
+
+func TestHardenedBrowserRuntime_CapsChildAndScriptTimeouts(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		runtime   time.Duration
+		parent    time.Duration
+		requested time.Duration
+		want      time.Duration
+	}{
+		{"runtime budget", 400 * time.Millisecond, 3 * time.Second, 2 * time.Second, 400 * time.Millisecond},
+		{"requested timeout", 3 * time.Second, 4 * time.Second, 300 * time.Millisecond, 300 * time.Millisecond},
+		{"parent deadline", 3 * time.Second, 350 * time.Millisecond, 2 * time.Second, 350 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			writeFakeScript(t, tmp, "netflix/history.js", "// collector\n", 0o644)
+			bin := writeFakeScript(t, tmp, "capture-sleep", "#!/bin/sh\ncat > \"$TMPDIR/input.json\"\nsleep 4\n", 0o755)
+			rt := NewHardenedBrowserRuntime(SubprocessRuntimeOptions{
+				Kind: RuntimeKindPlaywright, BinaryPath: bin, CollectorsDir: tmp, TmpDir: tmp, DefaultTimeout: tc.runtime,
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), tc.parent)
+			defer cancel()
+			started := time.Now()
+			_, err := rt.Run(ctx, "netflix:history", CollectInput{
+				Capability: CapabilityHistory, TimeoutMs: tc.requested.Milliseconds(),
+			})
+			if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > tc.want+time.Second {
+				t.Fatalf("Run took %v and returned %v, want deadline at %v", time.Since(started), err, tc.want)
+			}
+			data, err := os.ReadFile(filepath.Join(tmp, "input.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var input CollectInput
+			if err := json.Unmarshal(data, &input); err != nil {
+				t.Fatal(err)
+			}
+			if input.TimeoutMs <= 0 || input.TimeoutMs > tc.want.Milliseconds() {
+				t.Fatalf("script timeout = %dms, want (0, %d]ms", input.TimeoutMs, tc.want.Milliseconds())
+			}
+		})
+	}
+}
+
+func TestHardenedBrowserRuntime_KillsDescendantHoldingStdout(t *testing.T) {
+	tmp := t.TempDir()
+	writeFakeScript(t, tmp, "netflix/history.js", "// collector\n", 0o644)
+	bin := writeFakeScript(t, tmp, "collector-with-child", `#!/usr/bin/env python3
+import fcntl, os, sys, time
+
+sys.stdin.read()
+r, w = os.pipe()
+if os.fork() == 0:
+    os.close(r)
+    with open(os.path.join(os.environ["TMPDIR"], "descendant.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.write("ready")
+        lock.flush()
+        os.close(w)
+        time.sleep(5)
+else:
+    os.close(w)
+    os.read(r, 1)
+    os._exit(0)
+`, 0o755)
+	rt := NewHardenedBrowserRuntime(SubprocessRuntimeOptions{
+		Kind: RuntimeKindPlaywright, BinaryPath: bin, CollectorsDir: tmp, TmpDir: tmp, DefaultTimeout: 500 * time.Millisecond,
+	})
+	started := time.Now()
+	_, err := rt.Run(context.Background(), "netflix:history", CollectInput{Capability: CapabilityHistory})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 1500*time.Millisecond {
+		t.Fatalf("Run took %v and returned %v, want prompt deadline", time.Since(started), err)
+	}
+
+	path := filepath.Join(tmp, "descendant.lock")
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "ready" {
+		t.Fatalf("descendant never started: lock marker = %q, err = %v", data, err)
+	}
+	lock, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	deadline := time.Now().Add(time.Second)
+	for {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			t.Fatalf("descendant still holding lock after Run returned: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func TestHardenedBrowserRuntime_AsideBase64AndEnvScrubbing(t *testing.T) {

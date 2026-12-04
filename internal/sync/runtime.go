@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -152,17 +153,21 @@ func (r *HardenedBrowserRuntime) Run(ctx context.Context, scriptID string, input
 		return CollectionResult{}, err
 	}
 
-	// Ensure a bounded Go context deadline is always active.
-	runCtx := ctx
-	var cancel context.CancelFunc
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		runCtx, cancel = context.WithTimeout(ctx, r.opts.DefaultTimeout)
-		defer cancel()
+	budget := r.opts.DefaultTimeout
+	if input.TimeoutMs > 0 && input.TimeoutMs <= budget.Milliseconds() {
+		budget = time.Duration(input.TimeoutMs) * time.Millisecond
 	}
+	runCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 
-	// Compute script-side timeoutMs shorter than the Go context deadline.
+	deadline, _ := runCtx.Deadline()
+	scriptTimeoutMs := input.TimeoutMs
+	if scriptTimeoutMs <= 0 {
+		scriptTimeoutMs = DefaultScriptTimeoutMs
+	}
+	input.TimeoutMs = min(scriptTimeoutMs, time.Until(deadline).Milliseconds())
 	if input.TimeoutMs <= 0 {
-		input.TimeoutMs = computeScriptTimeoutMs(runCtx)
+		return CollectionResult{}, fmt.Errorf("%w: %w", ErrCollectorFailed, context.DeadlineExceeded)
 	}
 
 	var args []string
@@ -203,14 +208,30 @@ func (r *HardenedBrowserRuntime) Run(ctx context.Context, scriptID string, input
 	cmd := exec.CommandContext(runCtx, binPath, args...)
 	cmd.Stdin = stdinReader
 	cmd.Env = r.scrubbedEnv()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 250 * time.Millisecond
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return CollectionResult{}, fmt.Errorf("create stdout pipe: %w", err)
 	}
+	defer stdoutPipe.Close()
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		return CollectionResult{}, fmt.Errorf("create stderr pipe: %w", err)
+	}
+	defer stderrPipe.Close()
+
+	cmd.Cancel = func() error {
+		killErr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		// A descendant outside the process group could still hold a pipe open.
+		// Closing the read ends unblocks collection even in that case.
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		if errors.Is(killErr, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return killErr
 	}
 
 	if err := cmd.Start(); err != nil {
@@ -226,14 +247,16 @@ func (r *HardenedBrowserRuntime) Run(ctx context.Context, scriptID string, input
 	stderrCh := make(chan pipeResult, 1)
 
 	maxBytes := r.opts.MaxOutputBytes
-	go func() {
-		data, readErr := io.ReadAll(io.LimitReader(stdoutPipe, maxBytes+1))
-		stdoutCh <- pipeResult{data: data, err: readErr}
-	}()
-	go func() {
-		data, readErr := io.ReadAll(io.LimitReader(stderrPipe, maxBytes+1))
-		stderrCh <- pipeResult{data: data, err: readErr}
-	}()
+	readPipe := func(pipe io.Reader, result chan<- pipeResult) {
+		data, readErr := io.ReadAll(io.LimitReader(pipe, maxBytes+1))
+		if readErr == nil && int64(len(data)) > maxBytes {
+			// Drain any excess without retaining it so the collector can exit.
+			_, readErr = io.Copy(io.Discard, pipe)
+		}
+		result <- pipeResult{data: data, err: readErr}
+	}
+	go readPipe(stdoutPipe, stdoutCh)
+	go readPipe(stderrPipe, stderrCh)
 
 	outRes := <-stdoutCh
 	errRes := <-stderrCh
@@ -241,6 +264,9 @@ func (r *HardenedBrowserRuntime) Run(ctx context.Context, scriptID string, input
 
 	if int64(len(outRes.data)) > maxBytes {
 		return CollectionResult{}, fmt.Errorf("%w (limit %d bytes)", ErrTruncatedStdout, maxBytes)
+	}
+	if err := runCtx.Err(); err != nil {
+		return CollectionResult{}, fmt.Errorf("%w: %w", ErrCollectorFailed, err)
 	}
 	if outRes.err != nil {
 		return CollectionResult{}, fmt.Errorf("read collector stdout: %w", outRes.err)
@@ -250,9 +276,6 @@ func (r *HardenedBrowserRuntime) Run(ctx context.Context, scriptID string, input
 	}
 
 	if waitErr != nil {
-		if runCtx.Err() != nil {
-			return CollectionResult{}, fmt.Errorf("%w: %w", ErrCollectorFailed, runCtx.Err())
-		}
 		stderrSnippet := sanitizeDiagnostic(string(errRes.data), 256)
 		if stderrSnippet != "" {
 			return CollectionResult{}, fmt.Errorf("%w: %v (stderr: %s)", ErrCollectorFailed, waitErr, stderrSnippet)
@@ -404,22 +427,6 @@ func extractSingleResultFrame(text string) (string, error) {
 	default:
 		return "", fmt.Errorf("%w: found %d frames", ErrMultipleResultFrames, len(frames))
 	}
-}
-
-func computeScriptTimeoutMs(ctx context.Context) int64 {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return DefaultScriptTimeoutMs
-	}
-	remaining := time.Until(deadline) - 5*time.Second
-	if remaining < time.Second {
-		remaining = time.Second
-	}
-	ms := remaining.Milliseconds()
-	if ms > DefaultScriptTimeoutMs {
-		return DefaultScriptTimeoutMs
-	}
-	return ms
 }
 
 func sanitizeDiagnostic(s string, maxLen int) string {

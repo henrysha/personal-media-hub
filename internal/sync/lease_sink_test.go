@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +56,128 @@ func openSyncTestDB(t *testing.T) (*db.DB, string, string) {
 	return database, connID, titleID
 }
 
+func TestLocalDBSyncSink_QueuedCommitUsesPostLockTime(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	database, connID, _ := openSyncTestDB(t)
+	var clock atomic.Int64
+	clock.Store(1_800_000_000)
+	now := func() time.Time { return time.Unix(clock.Load(), 0) }
+	leases := NewLeaseManager(database, now)
+	fence, expiresAt, err := leases.Acquire(ctx, connID, "worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := database.ReadQueries().GetConnection(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := database.BeginImmediate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+
+	waitCount := database.Write().Stats().WaitCount
+	batch := ValidatedBatch{
+		SyncRunID: "queued-run", Capability: CapabilityHistory,
+		StartedAt: now(), FinishedAt: now(), Status: StatusComplete,
+		ProviderProfiles: []ProviderProfileObservation{{ExternalProfileKey: "main"}},
+	}
+	sink := NewLocalDBSyncSink(database, now)
+	result := make(chan error, 1)
+	go func() {
+		_, err := sink.Commit(ctx, fence, batch)
+		result <- err
+	}()
+	for database.Write().Stats().WaitCount == waitCount {
+		if ctx.Err() != nil {
+			t.Fatal("commit never queued behind the immediate transaction")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	clock.Store(expiresAt.Add(time.Second).Unix())
+	if err := lock.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, ErrLeaseFenced) {
+		t.Fatalf("queued Commit error = %v, want ErrLeaseFenced", err)
+	}
+	after, err := database.ReadQueries().GetConnection(ctx, connID)
+	if err != nil || after != before {
+		t.Fatalf("queued commit changed connection from %+v to %+v, err = %v", before, after, err)
+	}
+	assertSyncTableCounts(t, database, 0)
+}
+
+func TestLocalDBSyncSink_CommitRetry(t *testing.T) {
+	ctx := context.Background()
+	database, connID, titleID := openSyncTestDB(t)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	leases := NewLeaseManager(database, clock)
+	fence, _, err := leases.Acquire(ctx, connID, "worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := ValidatedBatch{
+		SyncRunID: "stable-run", Capability: CapabilityProgress,
+		StartedAt: now, FinishedAt: now, Status: StatusComplete,
+		ProviderProfiles:  []ProviderProfileObservation{{ExternalProfileKey: "main"}},
+		StagedRecords:     []StagedObservation{{SourceKey: "item", SanitizedPayloadJSON: json.RawMessage(`{"item":true}`)}},
+		PlaybackSnapshots: []PlaybackSnapshotObservation{{ExternalProfileKey: "main", TitleID: titleID}},
+	}
+	sink := NewLocalDBSyncSink(database, clock)
+	missingID := batch
+	missingID.SyncRunID = ""
+	if _, err := sink.Commit(ctx, fence, missingID); err == nil {
+		t.Fatal("Commit accepted a missing sync_run_id")
+	}
+	summary, err := sink.Commit(ctx, fence, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	retry, err := sink.Commit(ctx, fence, batch)
+	if err != nil || retry != summary {
+		t.Fatalf("retry = %+v, %v, want %+v", retry, err, summary)
+	}
+	conn, err := database.ReadQueries().GetConnection(ctx, connID)
+	if err != nil || conn.UpdatedAt != batch.FinishedAt.Format(time.RFC3339) {
+		t.Fatalf("retry changed connection updated_at to %q, err = %v", conn.UpdatedAt, err)
+	}
+
+	changed := batch
+	changed.StagedRecords = []StagedObservation{{SourceKey: "different-item"}}
+	if _, err := sink.Commit(ctx, fence, changed); !errors.Is(err, ErrSyncRunConflict) {
+		t.Fatalf("changed batch error = %v, want ErrSyncRunConflict", err)
+	}
+	if _, err := database.Write().ExecContext(ctx, `
+		INSERT INTO connections (id, provider_id, adapter, created_at, updated_at)
+		SELECT 'other-conn', provider_id, adapter, created_at, updated_at
+		FROM connections WHERE id = ?`, connID); err != nil {
+		t.Fatal(err)
+	}
+	otherFence, _, err := leases.Acquire(ctx, "other-conn", "worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sink.Commit(ctx, otherFence, batch); !errors.Is(err, ErrSyncRunConflict) {
+		t.Fatalf("other connection error = %v, want ErrSyncRunConflict", err)
+	}
+	assertSyncTableCounts(t, database, 1)
+}
+
+func assertSyncTableCounts(t *testing.T, database *db.DB, want int) {
+	t.Helper()
+	for _, table := range []string{"sync_runs", "provider_profiles", "import_records", "playback_snapshots"} {
+		var count int
+		if err := database.Read().QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count); err != nil || count != want {
+			t.Errorf("%s count = %d, err = %v, want %d", table, count, err, want)
+		}
+	}
+}
+
 func TestLeaseManager_SleepWakeTakeoverAndLocalDBSyncSinkFencing(t *testing.T) {
 	ctx := context.Background()
 	database, connID, titleID := openSyncTestDB(t)
@@ -101,6 +224,7 @@ func TestLeaseManager_SleepWakeTakeoverAndLocalDBSyncSinkFencing(t *testing.T) {
 	progress := int64(420)
 	duration := int64(3600)
 	staleBatch := ValidatedBatch{
+		SyncRunID:    "sleep-wake-run",
 		Capability:   CapabilityWatchlist,
 		StartedAt:    currentTime.Add(-2 * time.Minute),
 		FinishedAt:   currentTime,

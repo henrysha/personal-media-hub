@@ -248,17 +248,18 @@ type SubscriptionPricePeriod struct {
 }
 
 type SyncRun struct {
-	ID               string         `json:"id"`
-	ConnectionID     string         `json:"connection_id"`
-	LeaseToken       int64          `json:"lease_token"`
-	Capability       string         `json:"capability"`
-	StartedAt        string         `json:"started_at"`
-	FinishedAt       sql.NullString `json:"finished_at"`
-	Status           string         `json:"status"`
-	CheckpointCursor sql.NullString `json:"checkpoint_cursor"`
-	CountsJson       string         `json:"counts_json"`
-	WarningsJson     string         `json:"warnings_json"`
-	SanitizedError   sql.NullString `json:"sanitized_error"`
+	ID                  string         `json:"id"`
+	ConnectionID        string         `json:"connection_id"`
+	LeaseToken          int64          `json:"lease_token"`
+	Capability          string         `json:"capability"`
+	StartedAt           string         `json:"started_at"`
+	FinishedAt          sql.NullString `json:"finished_at"`
+	Status              string         `json:"status"`
+	CheckpointCursor    sql.NullString `json:"checkpoint_cursor"`
+	CountsJson          string         `json:"counts_json"`
+	WarningsJson        string         `json:"warnings_json"`
+	SanitizedError      sql.NullString `json:"sanitized_error"`
+	CommitPayloadSha256 sql.NullString `json:"commit_payload_sha256"`
 }
 
 type WatchEvent struct {

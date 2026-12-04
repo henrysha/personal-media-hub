@@ -139,6 +139,12 @@ func (s *HTTPSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Valid
 		}
 		return summary, nil
 	case http.StatusConflict:
+		var problem struct {
+			Detail string `json:"detail"`
+		}
+		if json.Unmarshal(respBody, &problem) == nil && problem.Detail == ErrSyncRunConflict.Error() {
+			return CommitSummary{}, ErrSyncRunConflict
+		}
 		return CommitSummary{}, fmt.Errorf("%w: %s", ErrLeaseFenced, sanitizeDiagnostic(string(respBody), 256))
 	case http.StatusNotFound:
 		return CommitSummary{}, fmt.Errorf("%w: %s", ErrConnectionNotFound, sanitizeDiagnostic(string(respBody), 256))

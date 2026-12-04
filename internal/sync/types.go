@@ -175,26 +175,30 @@ type WatchlistObservation struct {
 }
 
 // ValidatedBatch is the fenced payload committed atomically by SyncSink.Commit.
+// Callers must supply a unique SyncRunID and reuse it for retries with the same active lease.
 type ValidatedBatch struct {
-	SyncRunID          string                        `json:"sync_run_id,omitempty"`
-	Capability         Capability                    `json:"capability"`
-	StartedAt          time.Time                     `json:"started_at"`
-	FinishedAt         time.Time                     `json:"finished_at"`
-	Status             CollectionStatus              `json:"status"`
-	CheckpointCursor   string                        `json:"checkpoint_cursor,omitempty"`
-	HealthState        string                        `json:"health_state,omitempty"`
-	HealthDetail       string                        `json:"health_detail,omitempty"`
-	Warnings           []string                      `json:"warnings,omitempty"`
-	SanitizedError     string                        `json:"sanitized_error,omitempty"`
-	ReleaseLease       bool                          `json:"release_lease"`
-	ProviderProfiles   []ProviderProfileObservation  `json:"provider_profiles,omitempty"`
-	StagedRecords      []StagedObservation           `json:"staged_records,omitempty"`
-	PlaybackSnapshots  []PlaybackSnapshotObservation `json:"playback_snapshots,omitempty"`
-	WatchlistItems     []WatchlistObservation        `json:"watchlist_items,omitempty"`
+	SyncRunID         string                        `json:"sync_run_id"`
+	Capability        Capability                    `json:"capability"`
+	StartedAt         time.Time                     `json:"started_at"`
+	FinishedAt        time.Time                     `json:"finished_at"`
+	Status            CollectionStatus              `json:"status"`
+	CheckpointCursor  string                        `json:"checkpoint_cursor,omitempty"`
+	HealthState       string                        `json:"health_state,omitempty"`
+	HealthDetail      string                        `json:"health_detail,omitempty"`
+	Warnings          []string                      `json:"warnings,omitempty"`
+	SanitizedError    string                        `json:"sanitized_error,omitempty"`
+	ReleaseLease      bool                          `json:"release_lease"`
+	ProviderProfiles  []ProviderProfileObservation  `json:"provider_profiles,omitempty"`
+	StagedRecords     []StagedObservation           `json:"staged_records,omitempty"`
+	PlaybackSnapshots []PlaybackSnapshotObservation `json:"playback_snapshots,omitempty"`
+	WatchlistItems    []WatchlistObservation        `json:"watchlist_items,omitempty"`
 }
 
 // Validate checks required fields on ValidatedBatch before committing.
 func (b ValidatedBatch) Validate() error {
+	if strings.TrimSpace(b.SyncRunID) == "" {
+		return errors.New("batch sync_run_id is required")
+	}
 	if !b.Capability.Valid() {
 		return fmt.Errorf("invalid batch capability %q", b.Capability)
 	}
@@ -227,15 +231,15 @@ func (b ValidatedBatch) Validate() error {
 
 // CommitSummary summarizes the results of a fenced SyncSink.Commit call.
 type CommitSummary struct {
-	SyncRunID           string `json:"sync_run_id"`
-	ConnectionID        string `json:"connection_id"`
-	LeaseToken          int64  `json:"lease_token"`
-	Status              string `json:"status"`
-	ProfilesUpserted    int    `json:"profiles_upserted"`
-	RecordsStaged       int    `json:"records_staged"`
-	SnapshotsInserted   int    `json:"snapshots_inserted"`
-	WatchlistUpserted   int    `json:"watchlist_upserted"`
-	LeaseReleased       bool   `json:"lease_released"`
+	SyncRunID         string `json:"sync_run_id"`
+	ConnectionID      string `json:"connection_id"`
+	LeaseToken        int64  `json:"lease_token"`
+	Status            string `json:"status"`
+	ProfilesUpserted  int    `json:"profiles_upserted"`
+	RecordsStaged     int    `json:"records_staged"`
+	SnapshotsInserted int    `json:"snapshots_inserted"`
+	WatchlistUpserted int    `json:"watchlist_upserted"`
+	LeaseReleased     bool   `json:"lease_released"`
 }
 
 // SyncSink decouples collector execution from database persistence:

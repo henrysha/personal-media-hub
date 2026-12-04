@@ -271,24 +271,26 @@ INSERT INTO sync_runs (
     checkpoint_cursor,
     counts_json,
     warnings_json,
-    sanitized_error
+    sanitized_error,
+    commit_payload_sha256
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256
 `
 
 type CreateSyncRunParams struct {
-	ID               string         `json:"id"`
-	ConnectionID     string         `json:"connection_id"`
-	LeaseToken       int64          `json:"lease_token"`
-	Capability       string         `json:"capability"`
-	StartedAt        string         `json:"started_at"`
-	FinishedAt       sql.NullString `json:"finished_at"`
-	Status           string         `json:"status"`
-	CheckpointCursor sql.NullString `json:"checkpoint_cursor"`
-	CountsJson       string         `json:"counts_json"`
-	WarningsJson     string         `json:"warnings_json"`
-	SanitizedError   sql.NullString `json:"sanitized_error"`
+	ID                  string         `json:"id"`
+	ConnectionID        string         `json:"connection_id"`
+	LeaseToken          int64          `json:"lease_token"`
+	Capability          string         `json:"capability"`
+	StartedAt           string         `json:"started_at"`
+	FinishedAt          sql.NullString `json:"finished_at"`
+	Status              string         `json:"status"`
+	CheckpointCursor    sql.NullString `json:"checkpoint_cursor"`
+	CountsJson          string         `json:"counts_json"`
+	WarningsJson        string         `json:"warnings_json"`
+	SanitizedError      sql.NullString `json:"sanitized_error"`
+	CommitPayloadSha256 sql.NullString `json:"commit_payload_sha256"`
 }
 
 // Sync runs
@@ -305,6 +307,7 @@ func (q *Queries) CreateSyncRun(ctx context.Context, arg CreateSyncRunParams) (S
 		arg.CountsJson,
 		arg.WarningsJson,
 		arg.SanitizedError,
+		arg.CommitPayloadSha256,
 	)
 	var i SyncRun
 	err := row.Scan(
@@ -319,6 +322,7 @@ func (q *Queries) CreateSyncRun(ctx context.Context, arg CreateSyncRunParams) (S
 		&i.CountsJson,
 		&i.WarningsJson,
 		&i.SanitizedError,
+		&i.CommitPayloadSha256,
 	)
 	return i, err
 }
@@ -400,7 +404,7 @@ func (q *Queries) GetProviderProfileByExternalKey(ctx context.Context, arg GetPr
 }
 
 const getSyncRun = `-- name: GetSyncRun :one
-SELECT id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error
+SELECT id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256
 FROM sync_runs
 WHERE id = ?
 `
@@ -420,6 +424,7 @@ func (q *Queries) GetSyncRun(ctx context.Context, id string) (SyncRun, error) {
 		&i.CountsJson,
 		&i.WarningsJson,
 		&i.SanitizedError,
+		&i.CommitPayloadSha256,
 	)
 	return i, err
 }
@@ -638,7 +643,7 @@ func (q *Queries) ListProviderProfilesByConnection(ctx context.Context, connecti
 }
 
 const listSyncRunsByConnection = `-- name: ListSyncRunsByConnection :many
-SELECT id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error
+SELECT id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256
 FROM sync_runs
 WHERE connection_id = ?
 ORDER BY started_at DESC, id DESC
@@ -672,6 +677,7 @@ func (q *Queries) ListSyncRunsByConnection(ctx context.Context, arg ListSyncRuns
 			&i.CountsJson,
 			&i.WarningsJson,
 			&i.SanitizedError,
+			&i.CommitPayloadSha256,
 		); err != nil {
 			return nil, err
 		}
@@ -919,7 +925,7 @@ SET finished_at = ?,
     warnings_json = ?,
     sanitized_error = ?
 WHERE id = ?
-RETURNING id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error
+RETURNING id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256
 `
 
 type UpdateSyncRunParams struct {
@@ -955,6 +961,7 @@ func (q *Queries) UpdateSyncRun(ctx context.Context, arg UpdateSyncRunParams) (S
 		&i.CountsJson,
 		&i.WarningsJson,
 		&i.SanitizedError,
+		&i.CommitPayloadSha256,
 	)
 	return i, err
 }

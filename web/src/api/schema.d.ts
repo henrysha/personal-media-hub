@@ -629,7 +629,7 @@ export interface components {
              * @enum {integer}
              */
             schema_version: 1;
-            /** @description All 16 version 1 tables, each with an array of rows keyed by column name */
+            /** @description Version 1 tables as arrays of rows keyed by column name, including optional browser sync tables */
             tables: {
                 [key: string]: {
                     [key: string]: unknown;

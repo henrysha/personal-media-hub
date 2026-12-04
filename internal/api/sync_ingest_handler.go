@@ -106,6 +106,8 @@ func (s *Server) handleInternalSyncResults(w http.ResponseWriter, r *http.Reques
 		switch {
 		case errors.Is(err, syncpkg.ErrLeaseFenced):
 			writeSyncProblem(w, http.StatusConflict, "lease token is stale, expired, or superseded")
+		case errors.Is(err, syncpkg.ErrSyncRunConflict):
+			writeSyncProblem(w, http.StatusConflict, syncpkg.ErrSyncRunConflict.Error())
 		case errors.Is(err, syncpkg.ErrConnectionNotFound):
 			writeSyncProblem(w, http.StatusNotFound, "connection not found")
 		default:

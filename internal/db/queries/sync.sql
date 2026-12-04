@@ -149,9 +149,10 @@ INSERT INTO sync_runs (
     checkpoint_cursor,
     counts_json,
     warnings_json,
-    sanitized_error
+    sanitized_error,
+    commit_payload_sha256
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: GetSyncRun :one

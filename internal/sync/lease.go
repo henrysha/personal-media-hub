@@ -62,13 +62,13 @@ func (m *LeaseManager) Acquire(ctx context.Context, connectionID, owner string, 
 		return LeaseFence{}, time.Time{}, errors.New("lease ttl must be >= 1s")
 	}
 
-	now := m.currentTime()
-	expiresAt := now.Add(ttl).UTC().Truncate(time.Second)
-	nowStr := now.Format(time.RFC3339)
-	expiresStr := expiresAt.Format(time.RFC3339)
-
 	var fence LeaseFence
+	var expiresAt time.Time
 	err := m.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		now := m.currentTime()
+		expiresAt = now.Add(ttl).Truncate(time.Second)
+		nowStr := now.Format(time.RFC3339)
+		expiresStr := expiresAt.Format(time.RFC3339)
 		row, err := q.AcquireConnectionLease(ctx, sqlc.AcquireConnectionLeaseParams{
 			LeaseOwner:     sql.NullString{String: owner, Valid: true},
 			LeaseExpiresAt: sql.NullString{String: expiresStr, Valid: true},
@@ -111,12 +111,12 @@ func (m *LeaseManager) Renew(ctx context.Context, fence LeaseFence, ttl time.Dur
 		return time.Time{}, errors.New("lease ttl must be >= 1s")
 	}
 
-	now := m.currentTime()
-	expiresAt := now.Add(ttl).UTC().Truncate(time.Second)
-	nowStr := now.Format(time.RFC3339)
-	expiresStr := expiresAt.Format(time.RFC3339)
-
+	var expiresAt time.Time
 	err := m.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		now := m.currentTime()
+		expiresAt = now.Add(ttl).Truncate(time.Second)
+		nowStr := now.Format(time.RFC3339)
+		expiresStr := expiresAt.Format(time.RFC3339)
 		_, err := q.RenewConnectionLease(ctx, sqlc.RenewConnectionLeaseParams{
 			LeaseExpiresAt: sql.NullString{String: expiresStr, Valid: true},
 			Now:            nowStr,
@@ -151,8 +151,8 @@ func (m *LeaseManager) Verify(ctx context.Context, fence LeaseFence) error {
 	if err := fence.Validate(); err != nil {
 		return err
 	}
-	nowStr := m.currentTime().Format(time.RFC3339)
 	return m.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		nowStr := m.currentTime().Format(time.RFC3339)
 		return verifyLeaseTx(ctx, q, fence, nowStr)
 	})
 }
@@ -165,8 +165,8 @@ func (m *LeaseManager) Release(ctx context.Context, fence LeaseFence) error {
 	if err := fence.Validate(); err != nil {
 		return err
 	}
-	nowStr := m.currentTime().Format(time.RFC3339)
 	return m.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		nowStr := m.currentTime().Format(time.RFC3339)
 		affected, err := q.ReleaseConnectionLease(ctx, sqlc.ReleaseConnectionLeaseParams{
 			Now:        nowStr,
 			ID:         fence.ConnectionID,

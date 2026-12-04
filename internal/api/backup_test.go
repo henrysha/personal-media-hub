@@ -16,8 +16,13 @@ import (
 	"time"
 
 	"github.com/henrysha/personal-media-hub/internal/backup"
+	syncpkg "github.com/henrysha/personal-media-hub/internal/sync"
 	"github.com/henrysha/personal-media-hub/internal/tmdb"
 )
+
+var syncArchiveTableNames = []string{
+	"connections", "provider_profiles", "sync_runs", "playback_snapshots", "provider_watchlist_items",
+}
 
 func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	ctx := context.Background()
@@ -26,6 +31,52 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	var household ProfileDTO
 	source.must("POST", "/api/profiles", `{"name":"Family","kind":"household","member_profile_ids":["`+member.ID+`"]}`, 201, &household)
 	seedArchiveData(t, source, member.ID)
+
+	// Use the pre-Phase-3 v1 shape with populated import_records and watch_events.
+	legacy, err := backup.Export(ctx, source.srv.db.Read(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range syncArchiveTableNames {
+		delete(legacy.Tables, table)
+	}
+	for _, table := range []string{"import_records", "watch_events"} {
+		for _, row := range legacy.Tables[table] {
+			delete(row, "provider_profile_id")
+			delete(row, "sync_run_id")
+		}
+	}
+	legacyJSON, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	connID, titleID := seedSyncConnectionForAPI(t, source.srv, now)
+	leases := syncpkg.NewLeaseManager(source.srv.db, clock)
+	fence, _, err := leases.Acquire(ctx, connID, "archive-test-worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const runID = "archive-sync-run"
+	sink := syncpkg.NewLocalDBSyncSink(source.srv.db, clock)
+	if _, err := sink.Commit(ctx, fence, syncpkg.ValidatedBatch{
+		SyncRunID: runID, Capability: syncpkg.CapabilityWatchlist,
+		StartedAt: now, FinishedAt: now, Status: syncpkg.StatusComplete,
+		ProviderProfiles:  []syncpkg.ProviderProfileObservation{{ExternalProfileKey: "main"}},
+		StagedRecords:     []syncpkg.StagedObservation{{SourceKey: "item", ExternalProfileKey: "main", SanitizedPayloadJSON: json.RawMessage(`{"item":true}`)}},
+		PlaybackSnapshots: []syncpkg.PlaybackSnapshotObservation{{ExternalProfileKey: "main", TitleID: titleID}},
+		WatchlistItems:    []syncpkg.WatchlistObservation{{ExternalProfileKey: "main", TitleID: titleID}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.srv.db.Write().ExecContext(ctx, `
+		INSERT INTO watch_events (id, provider_profile_id, title_id, provider_id, import_record_id, sync_run_id, source, watched_date, created_at)
+		SELECT 'sync-event', provider_profile_id, ?, 'netflix', id, sync_run_id, 'sync', '2026-12-03', created_at
+		FROM import_records WHERE sync_run_id = ?`, titleID, runID); err != nil {
+		t.Fatal(err)
+	}
 
 	var manual backup.SnapshotInfo
 	source.must("POST", "/api/backups", "", 201, &manual)
@@ -46,7 +97,7 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	var archive struct {
 		Tables map[string]json.RawMessage `json:"tables"`
 	}
-	if err := json.Unmarshal(exported.Body.Bytes(), &archive); err != nil || len(archive.Tables) != 16 {
+	if err := json.Unmarshal(exported.Body.Bytes(), &archive); err != nil || len(archive.Tables) != 21 {
 		t.Fatalf("export tables = %d, error %v", len(archive.Tables), err)
 	}
 	for name, rows := range archive.Tables {
@@ -54,7 +105,7 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 			t.Errorf("fixture did not populate %s", name)
 		}
 	}
-	for _, excluded := range []string{`"sessions"`, `"pin_hash"`, `"token_hash"`, `"availability"`, testAuthSecret, source.cookie.Value} {
+	for _, excluded := range []string{`"sessions"`, `"pin_hash"`, `"token_hash"`, `"availability"`, `"lease_owner"`, `"lease_expires_at"`, fence.LeaseOwner, testAuthSecret, source.cookie.Value} {
 		if strings.Contains(exported.Body.String(), excluded) {
 			t.Errorf("export contains excluded value %q", excluded)
 		}
@@ -102,11 +153,29 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&orphanCount); err != nil || orphanCount != 0 {
 		t.Fatalf("post-restore foreign_key_check rows = %d, error %v", orphanCount, err)
 	}
+	conn, err := dest.srv.db.ReadQueries().GetConnection(ctx, connID)
+	if err != nil || conn.LeaseOwner.Valid || conn.LeaseExpiresAt.Valid || conn.LeaseToken != fence.LeaseToken {
+		t.Fatalf("restored connection lease state = %+v, err = %v", conn, err)
+	}
 	for _, terms := range []string{"Squid Game", "오징어 게임"} {
 		result := dest.do("GET", "/api/search?local_only=true&q="+url.QueryEscape(terms), "")
 		if result.Code != 200 || !strings.Contains(result.Body.String(), "7bd0d067-0073-41f7-a82b-326ecd2e1203") {
 			t.Fatalf("post-restore search %q: %d %s", terms, result.Code, result.Body)
 		}
+	}
+
+	// Restore the older v1 shape over a DB that already has sync rows.
+	dest.must("POST", "/api/restore", string(legacyJSON), 200, &output)
+	for _, table := range syncArchiveTableNames {
+		if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("legacy restore %s count = %d, err = %v, want 0", table, count, err)
+		}
+	}
+	if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM import_records WHERE import_job_id = 'j'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("legacy restore file-import records = %d, err = %v, want 1", count, err)
+	}
+	if err := dest.srv.db.Read().QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&orphanCount); err != nil || orphanCount != 0 {
+		t.Fatalf("legacy restore foreign_key_check rows = %d, err = %v", orphanCount, err)
 	}
 }
 

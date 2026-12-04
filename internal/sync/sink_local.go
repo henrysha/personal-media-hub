@@ -16,6 +16,9 @@ import (
 	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
 )
 
+// ErrSyncRunConflict indicates a sync_run_id was previously used for another commit.
+var ErrSyncRunConflict = errors.New("sync_run_id already used by a different commit")
+
 // LocalDBSyncSink commits ValidatedBatch observations directly into dbWrite
 // inside a single BEGIN IMMEDIATE transaction guarded by LeaseFence verification.
 type LocalDBSyncSink struct {
@@ -49,21 +52,47 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 		return CommitSummary{}, err
 	}
 
-	now := s.now().UTC().Truncate(time.Second)
-	nowStr := now.Format(time.RFC3339)
+	batch.SyncRunID = strings.TrimSpace(batch.SyncRunID)
+	payload, err := json.Marshal(batch)
+	if err != nil {
+		return CommitSummary{}, fmt.Errorf("marshal sync batch: %w", err)
+	}
+	hash := sha256.Sum256(payload)
+	fingerprint := sql.NullString{String: hex.EncodeToString(hash[:]), Valid: true}
 	startedStr := batch.StartedAt.UTC().Format(time.RFC3339)
 	finishedStr := batch.FinishedAt.UTC().Format(time.RFC3339)
-
-	syncRunID := strings.TrimSpace(batch.SyncRunID)
-	if syncRunID == "" {
-		syncRunID = uuid.NewString()
+	syncRunID := batch.SyncRunID
+	summary := CommitSummary{
+		SyncRunID:         syncRunID,
+		ConnectionID:      fence.ConnectionID,
+		LeaseToken:        fence.LeaseToken,
+		Status:            string(batch.Status),
+		ProfilesUpserted:  len(batch.ProviderProfiles),
+		RecordsStaged:     len(batch.StagedRecords),
+		SnapshotsInserted: len(batch.PlaybackSnapshots),
+		WatchlistUpserted: len(batch.WatchlistItems),
+		LeaseReleased:     batch.ReleaseLease,
 	}
 
-	var summary CommitSummary
-	err := s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
-		// 1. Fence check MUST run first inside BEGIN IMMEDIATE before any mutation.
+	err = s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		// Sample the clock after the write lock is held, then fence before any mutation.
+		nowStr := s.now().UTC().Truncate(time.Second).Format(time.RFC3339)
 		if err := verifyLeaseTx(ctx, q, fence, nowStr); err != nil {
 			return err
+		}
+
+		run, err := q.GetSyncRun(ctx, syncRunID)
+		switch {
+		case err == nil:
+			if run.ConnectionID != fence.ConnectionID || run.LeaseToken != fence.LeaseToken ||
+				run.Status != summary.Status || run.CommitPayloadSha256 != fingerprint {
+				return ErrSyncRunConflict
+			}
+			// Every item was written atomically, so the matching batch reproduces
+			// the original counts without reading or mutating the materialized rows.
+			return nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("check existing sync run: %w", err)
 		}
 
 		conn, err := q.GetConnection(ctx, fence.ConnectionID)
@@ -81,7 +110,6 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			profileMap[pp.ExternalProfileKey] = pp
 		}
 
-		profilesUpserted := 0
 		for _, obs := range batch.ProviderProfiles {
 			key := strings.TrimSpace(obs.ExternalProfileKey)
 			if key == "" {
@@ -109,7 +137,6 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 				return fmt.Errorf("upsert provider profile %q: %w", key, err)
 			}
 			profileMap[pp.ExternalProfileKey] = pp
-			profilesUpserted++
 		}
 
 		// 3. Record sync_run row.
@@ -123,10 +150,10 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 		}
 
 		countsPayload := map[string]int{
-			"profiles_upserted":  profilesUpserted,
-			"records_staged":     len(batch.StagedRecords),
-			"snapshots_inserted": len(batch.PlaybackSnapshots),
-			"watchlist_upserted": len(batch.WatchlistItems),
+			"profiles_upserted":  summary.ProfilesUpserted,
+			"records_staged":     summary.RecordsStaged,
+			"snapshots_inserted": summary.SnapshotsInserted,
+			"watchlist_upserted": summary.WatchlistUpserted,
 		}
 		countsJSON, err := json.Marshal(countsPayload)
 		if err != nil {
@@ -134,24 +161,24 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 		}
 
 		_, err = q.CreateSyncRun(ctx, sqlc.CreateSyncRunParams{
-			ID:               syncRunID,
-			ConnectionID:     conn.ID,
-			LeaseToken:       fence.LeaseToken,
-			Capability:       string(batch.Capability),
-			StartedAt:        startedStr,
-			FinishedAt:       sql.NullString{String: finishedStr, Valid: true},
-			Status:           string(batch.Status),
-			CheckpointCursor: nullString(batch.CheckpointCursor),
-			CountsJson:       string(countsJSON),
-			WarningsJson:     string(warningsJSON),
-			SanitizedError:   nullString(batch.SanitizedError),
+			ID:                  syncRunID,
+			ConnectionID:        conn.ID,
+			LeaseToken:          fence.LeaseToken,
+			Capability:          string(batch.Capability),
+			StartedAt:           startedStr,
+			FinishedAt:          sql.NullString{String: finishedStr, Valid: true},
+			Status:              string(batch.Status),
+			CheckpointCursor:    nullString(batch.CheckpointCursor),
+			CountsJson:          string(countsJSON),
+			WarningsJson:        string(warningsJSON),
+			SanitizedError:      nullString(batch.SanitizedError),
+			CommitPayloadSha256: fingerprint,
 		})
 		if err != nil {
 			return fmt.Errorf("create sync run: %w", err)
 		}
 
 		// 4. Stage import_records linked to sync_run_id.
-		recordsStaged := 0
 		for _, rec := range batch.StagedRecords {
 			payloadStr := "{}"
 			if len(rec.SanitizedPayloadJSON) > 0 {
@@ -193,11 +220,9 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			if err != nil {
 				return fmt.Errorf("stage sync import record %q: %w", rec.SourceKey, err)
 			}
-			recordsStaged++
 		}
 
 		// 5. Insert playback_snapshots.
-		snapshotsInserted := 0
 		for _, snap := range batch.PlaybackSnapshots {
 			pp, ok := profileMap[strings.TrimSpace(snap.ExternalProfileKey)]
 			if !ok {
@@ -221,11 +246,9 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			if err != nil {
 				return fmt.Errorf("create playback snapshot for title %q: %w", snap.TitleID, err)
 			}
-			snapshotsInserted++
 		}
 
 		// 6. Upsert provider_watchlist_items.
-		watchlistUpserted := 0
 		for _, item := range batch.WatchlistItems {
 			pp, ok := profileMap[strings.TrimSpace(item.ExternalProfileKey)]
 			if !ok {
@@ -244,7 +267,6 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			if err != nil {
 				return fmt.Errorf("upsert provider watchlist item for title %q: %w", item.TitleID, err)
 			}
-			watchlistUpserted++
 		}
 
 		// 7. Update connection health state and last_success_at.
@@ -276,7 +298,6 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 		}
 
 		// 8. Optionally release lease atomically inside the same commit transaction.
-		leaseReleased := false
 		if batch.ReleaseLease {
 			affected, err := q.ReleaseConnectionLease(ctx, sqlc.ReleaseConnectionLeaseParams{
 				Now:        nowStr,
@@ -287,20 +308,11 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			if err != nil {
 				return fmt.Errorf("release lease on commit: %w", err)
 			}
-			leaseReleased = affected > 0
+			if affected == 0 {
+				return ErrLeaseFenced
+			}
 		}
 
-		summary = CommitSummary{
-			SyncRunID:         syncRunID,
-			ConnectionID:      conn.ID,
-			LeaseToken:        fence.LeaseToken,
-			Status:            string(batch.Status),
-			ProfilesUpserted:  profilesUpserted,
-			RecordsStaged:     recordsStaged,
-			SnapshotsInserted: snapshotsInserted,
-			WatchlistUpserted: watchlistUpserted,
-			LeaseReleased:     leaseReleased,
-		}
 		return nil
 	})
 	if err != nil {

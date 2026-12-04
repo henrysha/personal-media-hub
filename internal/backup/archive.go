@@ -26,7 +26,7 @@ var ErrInvalidArchive = errors.New("invalid restore archive")
 type Archive struct {
 	SchemaVersion int                         `json:"schema_version" enum:"1"`
 	ExportedAt    time.Time                   `json:"exported_at"`
-	Tables        map[string][]map[string]any `json:"tables" doc:"All 16 version 1 tables, each with an array of rows keyed by column name"`
+	Tables        map[string][]map[string]any `json:"tables" doc:"Version 1 tables as arrays of rows keyed by column name, including optional browser sync tables"`
 }
 
 type archiveTable struct {
@@ -34,10 +34,15 @@ type archiveTable struct {
 	fields string
 }
 
-// Version 1 stores the Phase 2 relational data in dependency order. Fields
-// default to TEXT, with i/r for INTEGER/REAL and ? for nullable columns.
-// Keep this allowlist fixed so new columns (including secrets) stay private
-// and a schema migration cannot silently change the version 1 format.
+// Version 1 stores relational data in dependency order. Pre-Phase-3 v1
+// archives lack the optional sync tables and nullable sync foreign keys. Restore
+// fills those with empty arrays and NULLs. Sync-staged import_records reference
+// a sync_runs row in the archive instead of an import_jobs row.
+// Active lease owners and expirations are excluded. Restore clears active leases
+// and retains the higher of the archived and local fencing counters for each
+// restored connection.
+// Fields default to TEXT, with i/r for INTEGER/REAL and ? for nullable columns.
+// Keep the allowlist explicit so migrations cannot silently export new columns.
 var archiveTables = []archiveTable{
 	{"profiles", "id name kind preferences_json created_at updated_at"},
 	{"profile_members", "household_profile_id member_profile_id"},
@@ -52,9 +57,19 @@ var archiveTables = []archiveTable{
 	{"subscription_price_periods", "id subscription_id currency amount_minor:i reporting_fx_rate:r effective_from effective_to? created_at"},
 	{"subscription_entitlements", "subscription_id provider_id plan_tier? cost_weight:r"},
 	{"import_jobs", "id profile_id? format source_sha256 date_order? status counts_json error_message? created_at completed_at?"},
-	{"import_records", "id import_job_id target_profile_id? source_key sanitized_payload_json payload_sha256 match_status matched_title_id? matched_episode_id? created_at resolved_at?"},
-	{"watch_events", "id profile_id title_id episode_id? provider_id? source external_event_key? watched_date watched_at? progress_seconds:i? completion_state superseded_by_id? voided_at? created_at import_record_id?"},
+	{"connections", "id provider_id adapter enabled:i browser_profile_ref lease_token:i last_success_at? health_state health_detail created_at updated_at"},
+	{"provider_profiles", "id connection_id external_profile_key display_name profile_id? is_kids:i created_at updated_at"},
+	{"sync_runs", "id connection_id lease_token:i capability started_at finished_at? status checkpoint_cursor? counts_json warnings_json sanitized_error? commit_payload_sha256?"},
+	{"playback_snapshots", "id profile_id? provider_profile_id? title_id episode_id? provider_id progress_seconds:i? duration_seconds:i? observed_at"},
+	{"provider_watchlist_items", "id provider_profile_id title_id external_item_key? first_seen_at last_seen_at removed_at? last_sync_run_id?"},
+	{"import_records", "id import_job_id? sync_run_id? provider_profile_id? target_profile_id? source_key sanitized_payload_json payload_sha256 match_status matched_title_id? matched_episode_id? created_at resolved_at?"},
+	{"watch_events", "id profile_id? sync_run_id? provider_profile_id? title_id episode_id? provider_id? source external_event_key? watched_date watched_at? progress_seconds:i? completion_state superseded_by_id? voided_at? created_at import_record_id?"},
 	{"settings", "key value_json updated_at"},
+}
+
+var optionalSyncTables = map[string]bool{
+	"connections": true, "provider_profiles": true, "sync_runs": true,
+	"playback_snapshots": true, "provider_watchlist_items": true,
 }
 
 func (t archiveTable) columns() []string {
@@ -217,23 +232,31 @@ func decodeArchive(payload []byte) (Archive, error) {
 	if archive.ExportedAt.IsZero() {
 		return Archive{}, errors.New("exported_at is required")
 	}
-	if len(archive.Tables) != len(archiveTables) {
-		return Archive{}, errors.New("exactly 16 version 1 tables are required")
-	}
+	knownTables := 0
 	for _, table := range archiveTables {
-		rows := archive.Tables[table.name]
+		rows, exists := archive.Tables[table.name]
+		if !exists && optionalSyncTables[table.name] {
+			continue
+		}
 		if rows == nil {
 			return Archive{}, fmt.Errorf("table %s must be a JSON array", table.name)
 		}
+		knownTables++
 		fields := strings.Fields(table.fields)
 		for i, row := range rows {
-			if len(row) != len(fields) {
-				return Archive{}, fmt.Errorf("%s row %d has incorrect columns", table.name, i+1)
-			}
+			originalColumns := len(row)
+			knownColumns := 0
 			for _, field := range fields {
 				base, nullable := strings.CutSuffix(field, "?")
 				column, kind, _ := strings.Cut(base, ":")
 				value, exists := row[column]
+				if exists {
+					knownColumns++
+				} else if (table.name == "import_records" || table.name == "watch_events") &&
+					(column == "provider_profile_id" || column == "sync_run_id") {
+					row[column] = nil
+					continue
+				}
 				if exists && value == nil && nullable {
 					continue
 				}
@@ -243,7 +266,13 @@ func decodeArchive(payload []byte) (Archive, error) {
 				}
 				row[column] = normalized
 			}
+			if knownColumns != originalColumns {
+				return Archive{}, fmt.Errorf("%s row %d has incorrect columns", table.name, i+1)
+			}
 		}
+	}
+	if knownTables != len(archive.Tables) {
+		return Archive{}, errors.New("archive contains unknown tables")
 	}
 	for i, row := range archive.Tables["providers"] {
 		for _, column := range []string{"home_url", "account_url"} {
@@ -393,6 +422,10 @@ func reconcileSessions(ctx context.Context, tx *sql.Tx, archive Archive, profile
 }
 
 func replaceTables(ctx context.Context, tx *sql.Tx, archive Archive, profiles map[string]localProfile) error {
+	connectionTokens, err := readConnectionTokens(ctx, tx)
+	if err != nil {
+		return err
+	}
 	// Deferred checks allow correction links to point to events later in the
 	// archive. SQLite still enforces constraints when we check and commit.
 	for _, stmt := range []string{
@@ -410,6 +443,11 @@ func replaceTables(ctx context.Context, tx *sql.Tx, archive Archive, profiles ma
 	}
 	for _, table := range archiveTables {
 		if err := insertRows(ctx, tx, table, archive.Tables[table.name]); err != nil {
+			return err
+		}
+	}
+	for id, token := range connectionTokens {
+		if _, err := tx.ExecContext(ctx, "UPDATE connections SET lease_token = ? WHERE id = ? AND lease_token < ?", token, id, token); err != nil {
 			return err
 		}
 	}
@@ -435,6 +473,24 @@ func replaceTables(ctx context.Context, tx *sql.Tx, archive Archive, profiles ma
 		}
 	}
 	return nil
+}
+
+func readConnectionTokens(ctx context.Context, tx *sql.Tx) (map[string]int64, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT id, lease_token FROM connections")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tokens := make(map[string]int64)
+	for rows.Next() {
+		var id string
+		var token int64
+		if err := rows.Scan(&id, &token); err != nil {
+			return nil, err
+		}
+		tokens[id] = token
+	}
+	return tokens, rows.Err()
 }
 
 func insertRows(ctx context.Context, tx *sql.Tx, table archiveTable, rows []map[string]any) error {

@@ -81,6 +81,7 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 		b, err := json.Marshal(syncpkg.SyncIngestRequest{
 			Fence: fence,
 			Batch: syncpkg.ValidatedBatch{
+				SyncRunID:    "api-run",
 				Capability:   syncpkg.CapabilityWatchlist,
 				StartedAt:    currentTime.Add(-10 * time.Second),
 				FinishedAt:   currentTime,
@@ -162,7 +163,7 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 		}
 	})
 
-	t.Run("HTTPSyncSink fenced commit and sleep/wake 409 conflict", func(t *testing.T) {
+	t.Run("HTTPSyncSink retries and sleep/wake fencing", func(t *testing.T) {
 		// Use a custom RoundTripper that routes directly to srv.Handler() with Host=127.0.0.1:8080.
 		httpClient := &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -194,16 +195,19 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 		}
 
 		batch := syncpkg.ValidatedBatch{
-			Capability:   syncpkg.CapabilityWatchlist,
-			StartedAt:    currentTime.Add(-5 * time.Second),
-			FinishedAt:   currentTime,
-			Status:       syncpkg.StatusComplete,
-			ReleaseLease: true,
+			SyncRunID:  "api-run",
+			Capability: syncpkg.CapabilityWatchlist,
+			StartedAt:  currentTime.Add(-5 * time.Second),
+			FinishedAt: currentTime,
+			Status:     syncpkg.StatusComplete,
 			ProviderProfiles: []syncpkg.ProviderProfileObservation{
 				{ExternalProfileKey: "main", DisplayName: "Main"},
 			},
 			StagedRecords: []syncpkg.StagedObservation{
 				{SourceKey: "item-1", ExternalProfileKey: "main", SanitizedPayloadJSON: json.RawMessage(`{"title":"Squid Game"}`)},
+			},
+			PlaybackSnapshots: []syncpkg.PlaybackSnapshotObservation{
+				{ExternalProfileKey: "main", TitleID: titleID},
 			},
 			WatchlistItems: []syncpkg.WatchlistObservation{
 				{ExternalProfileKey: "main", TitleID: titleID, ExternalItemKey: "81040344"},
@@ -222,19 +226,28 @@ func TestInternalSyncResults_HMACAuthMatrixAndHTTPSyncSink(t *testing.T) {
 			t.Fatalf("expected 0 sync_runs after stale HTTPSyncSink commit, got %d", runCount)
 		}
 
-		// Valid fenceB -> 200 OK + persisted rows + lease released.
+		// A valid fence can commit once and replay the same run with the same summary.
 		summary, err := httpSink.Commit(context.Background(), fenceB, batch)
 		if err != nil {
 			t.Fatalf("valid HTTPSyncSink.Commit err: %v", err)
 		}
-		if summary.LeaseToken != 2 || !summary.LeaseReleased || summary.WatchlistUpserted != 1 || summary.RecordsStaged != 1 {
+		if summary.LeaseToken != 2 || summary.LeaseReleased || summary.WatchlistUpserted != 1 ||
+			summary.RecordsStaged != 1 || summary.SnapshotsInserted != 1 {
 			t.Fatalf("unexpected summary: %+v", summary)
 		}
-		if err := srv.db.Read().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runCount); err != nil {
-			t.Fatal(err)
+		retry, err := httpSink.Commit(context.Background(), fenceB, batch)
+		if err != nil || retry != summary {
+			t.Fatalf("HTTPSyncSink retry = %+v, %v, want %+v", retry, err, summary)
 		}
-		if runCount != 1 {
-			t.Fatalf("expected 1 sync_run after valid commit, got %d", runCount)
+		batch.Status = syncpkg.StatusPartial
+		if _, err := httpSink.Commit(context.Background(), fenceB, batch); !errors.Is(err, syncpkg.ErrSyncRunConflict) {
+			t.Fatalf("modified batch commit err = %v, want ErrSyncRunConflict", err)
+		}
+		for _, table := range []string{"sync_runs", "import_records", "playback_snapshots"} {
+			var count int
+			if err := srv.db.Read().QueryRowContext(context.Background(), "SELECT COUNT(*) FROM "+table).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("%s count after retry = %d, err = %v, want 1", table, count, err)
+			}
 		}
 	})
 }
