@@ -90,6 +90,11 @@ function targetName(input) {
   return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || "";
 }
 
+function observedProfileKey(snapshot) {
+  const id = snapshot.profileKey?.trim();
+  return id ? 'id:' + id : 'name:' + snapshot.profile?.trim();
+}
+
 function profileIssue(snapshot, input, requireRoster = false) {
   const name = snapshot.profile?.trim();
   const expectedName = targetName(input);
@@ -107,7 +112,7 @@ function profileIssue(snapshot, input, requireRoster = false) {
   if (!name || (expectedName && expectedName !== name)) {
     return "provider_profile_unverified";
   }
-  if (key && key !== (observedKey || "name:" + name)) return "profile_identity_mismatch";
+  if (key && key !== observedProfileKey(snapshot)) return "profile_identity_mismatch";
   if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
   return "";
 }
@@ -136,7 +141,7 @@ function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (!snapshot.rows.length && !snapshot.empty) {
     return fail(input.capability === 'watchlist' ? 'empty_dom_circuit_breaker' : 'unexpected_empty_state');
   }
-  const profileKey = snapshot.profileKey || 'name:' + name;
+  const profileKey = observedProfileKey(snapshot);
   const records = [];
   const keys = new Map();
   let filtered = false;
@@ -160,14 +165,19 @@ function collectionResult(snapshot, input, url, fallback, now, reason) {
     }
   }
   const historyCap = input.capability === 'history' && snapshot.rows.length >= maxItems(input);
-  const partial = snapshot.partial || snapshot.more || records.length > maxItems(input) || filtered || historyCap;
+  const unverifiedWatchlist = input.capability === 'watchlist' && profileKey.startsWith('name:');
+  const warnings = [];
+  if (snapshot.partial || snapshot.more || records.length > maxItems(input) || filtered || historyCap) {
+    warnings.push(input.capability === 'watchlist' ?
+      'incomplete_watchlist_snapshot' : historyCap ? 'recent_history_cap_reached' : 'incomplete_provider_snapshot');
+  }
+  if (unverifiedWatchlist) warnings.push('unverified_profile_identity');
   return {
-    ...result, status: partial ? 'partial' : 'complete',
+    ...result, status: warnings.length ? 'partial' : 'complete',
     records: records.slice(0, maxItems(input)),
     provider_profile: { external_profile_key: profileKey, display_name: name, is_kids: false },
     assertion: { ...result.assertion, empty_state_sentinel_seen: !!snapshot.empty },
-    ...(partial ? { warnings: [input.capability === 'watchlist' ?
-      'incomplete_watchlist_snapshot' : historyCap ? 'recent_history_cap_reached' : 'incomplete_provider_snapshot'] } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 
@@ -246,12 +256,13 @@ async function collect(input, browser) {
     if (issue === "ambiguous_profile" || issue === "profile_identity_mismatch") return;
     const name = targetName(input);
     const key = input.provider_profile_key?.trim();
+    const durableKey = (option) => option.key ? 'id:' + option.key : '';
     const candidates = (snapshot.options || []).filter((option) =>
-      (name && option.name === name || !name && key && option.key === key) &&
-      (!key || key.startsWith("name:") || option.key === key));
+      (name && option.name === name || !name && key && durableKey(option) === key) &&
+      (!key || key.startsWith("name:") || durableKey(option) === key));
     if (candidates.length !== 1) return;
     const [candidate] = candidates;
-    if (candidate.key && !key) identity = { ...input, provider_profile_key: candidate.key, profileName: candidate.name };
+    if (candidate.key && !key) identity = { ...input, provider_profile_key: durableKey(candidate), profileName: candidate.name };
     await click(tab.locator(provider.profileOptions).nth(candidate.index));
     await waitFor((page) => page.authenticated && (!name || page.profile === name));
     await inspectProfileMenu();
@@ -290,7 +301,7 @@ async function collect(input, browser) {
     await selectProfile();
     if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
       identity = { ...input, profileName: snapshot.profile,
-        provider_profile_key: snapshot.profileKey || "name:" + snapshot.profile };
+        provider_profile_key: observedProfileKey(snapshot) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;
       if (needsHome && destination && destination !== provider.home && url !== destination &&
           !snapshot.rows?.length && !snapshot.empty) {

@@ -73,12 +73,13 @@ async function collect(input, browser) {
     if (issue === "ambiguous_profile" || issue === "profile_identity_mismatch") return;
     const name = targetName(input);
     const key = input.provider_profile_key?.trim();
+    const durableKey = (option) => option.key ? 'id:' + option.key : '';
     const candidates = (snapshot.options || []).filter((option) =>
-      (name && option.name === name || !name && key && option.key === key) &&
-      (!key || key.startsWith("name:") || option.key === key));
+      (name && option.name === name || !name && key && durableKey(option) === key) &&
+      (!key || key.startsWith("name:") || durableKey(option) === key));
     if (candidates.length !== 1) return;
     const [candidate] = candidates;
-    if (candidate.key && !key) identity = { ...input, provider_profile_key: candidate.key, profileName: candidate.name };
+    if (candidate.key && !key) identity = { ...input, provider_profile_key: durableKey(candidate), profileName: candidate.name };
     await click(tab.locator(provider.profileOptions).nth(candidate.index));
     await waitFor((page) => page.authenticated && (!name || page.profile === name));
     await inspectProfileMenu();
@@ -117,7 +118,7 @@ async function collect(input, browser) {
     await selectProfile();
     if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
       identity = { ...input, profileName: snapshot.profile,
-        provider_profile_key: snapshot.profileKey || "name:" + snapshot.profile };
+        provider_profile_key: observedProfileKey(snapshot) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;
       if (needsHome && destination && destination !== provider.home && url !== destination &&
           !snapshot.rows?.length && !snapshot.empty) {

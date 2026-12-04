@@ -108,7 +108,8 @@ func (s *Server) handleResolveSyncReview(ctx context.Context, in *ResolveSyncRev
 				return err
 			}
 		}
-		if profile.ProfileID.Valid && record.TargetProfileID != profile.ProfileID {
+		if !collect.IsNameOnlyProfileKey(profile.ExternalProfileKey) &&
+			profile.ProfileID.Valid && record.TargetProfileID != profile.ProfileID {
 			if _, err := s.authorizeProfile(ctx, q, profile.ProfileID.String); err != nil {
 				return err
 			}

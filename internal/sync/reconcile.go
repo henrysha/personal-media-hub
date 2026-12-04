@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -104,6 +105,11 @@ func prepareBatch(ctx context.Context, q *sqlc.Queries, batch *ValidatedBatch, k
 		}
 		if !valid {
 			failBatch(batch, "degraded", "invalid_observations", "Snapshot records have invalid fields, profile references, or catalog references.")
+		} else if batch.Capability == CapabilityWatchlist && batch.Status == StatusComplete && hasNameOnlyWatchlist(*batch) {
+			batch.Status = StatusPartial
+			if !slices.Contains(batch.Warnings, "unverified_profile_identity") {
+				batch.Warnings = append(append([]string(nil), batch.Warnings...), "unverified_profile_identity")
+			}
 		} else if batch.Capability == CapabilityWatchlist && batch.Status == StatusComplete &&
 			!completeWatchlist(*batch, recordCount) {
 			batch.Status = StatusPartial
@@ -120,6 +126,15 @@ func prepareBatch(ctx context.Context, q *sqlc.Queries, batch *ValidatedBatch, k
 		batch.WatchEvents = nil
 	}
 	return nil
+}
+
+func hasNameOnlyWatchlist(batch ValidatedBatch) bool {
+	return IsNameOnlyProfileKey(batch.SnapshotProfileKey) ||
+		slices.ContainsFunc(batch.ProviderProfiles, func(profile ProviderProfileObservation) bool {
+			return IsNameOnlyProfileKey(profile.ExternalProfileKey)
+		}) || slices.ContainsFunc(batch.WatchlistItems, func(item WatchlistObservation) bool {
+		return IsNameOnlyProfileKey(item.ExternalProfileKey)
+	})
 }
 
 func completeWatchlist(batch ValidatedBatch, recordCount int) bool {
@@ -254,10 +269,15 @@ func validCatalogReference(ctx context.Context, q *sqlc.Queries, titleID, episod
 }
 
 func localProfile(profile sqlc.ProviderProfile) sql.NullString {
-	if profile.IsShared != 0 {
+	if profile.IsShared != 0 || IsNameOnlyProfileKey(profile.ExternalProfileKey) {
 		return sql.NullString{}
 	}
 	return profile.ProfileID
+}
+
+// IsNameOnlyProfileKey reports whether a browser observed only a display name.
+func IsNameOnlyProfileKey(key string) bool {
+	return strings.HasPrefix(strings.TrimSpace(key), "name:")
 }
 
 func completeWatchlistMemberships(batch ValidatedBatch) map[string]map[string]bool {

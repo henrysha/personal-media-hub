@@ -231,6 +231,19 @@ SELECT EXISTS (
 
 -- Playback snapshots
 
+-- name: ListPendingProgressReviews :many
+SELECT ir.id, ir.provider_profile_id, ir.target_profile_id, ir.sanitized_payload_json,
+       COALESCE(sr.finished_at, ir.created_at) AS fallback_observed_at
+FROM import_records AS ir
+JOIN sync_runs AS sr ON sr.id = ir.sync_run_id
+WHERE sr.connection_id = ? AND sr.capability = 'progress' AND ir.match_status = 'needs_review'
+ORDER BY ir.created_at, ir.id;
+
+-- name: RefreshPendingProgressReview :exec
+UPDATE import_records
+SET sync_run_id = ?, source_key = ?, sanitized_payload_json = ?, payload_sha256 = ?
+WHERE id = ? AND match_status = 'needs_review';
+
 -- name: PlaybackSnapshotExists :one
 SELECT EXISTS (
     SELECT 1 FROM playback_snapshots
@@ -313,7 +326,10 @@ WHERE id = ? AND connection_id = ? RETURNING *;
 UPDATE provider_watchlist_items SET removed_at = sqlc.arg(removed_at), last_sync_run_id = sqlc.arg(run_id)
 WHERE provider_watchlist_items.id = sqlc.arg(id) AND removed_at IS NULL
   AND last_sync_run_id IS sqlc.narg(previous_run_id)
-  AND provider_profile_id IN (SELECT id FROM provider_profiles WHERE connection_id = sqlc.arg(connection_id));
+  AND provider_profile_id IN (
+      SELECT id FROM provider_profiles WHERE connection_id = sqlc.arg(connection_id)
+          AND external_profile_key NOT GLOB 'name:*'
+  );
 
 -- name: ProviderWatchEventExists :one
 SELECT EXISTS (
@@ -358,13 +374,13 @@ JOIN connections c ON c.id = pp.connection_id
 JOIN providers p ON p.id = c.provider_id
 JOIN media_titles mt ON mt.id = wi.title_id
 LEFT JOIN library_entries le ON le.profile_id = pp.profile_id AND le.title_id = wi.title_id
-WHERE pp.profile_id = ? AND pp.is_shared = 0 AND wi.removed_at IS NULL
+WHERE pp.profile_id = ? AND pp.is_shared = 0 AND pp.external_profile_key NOT GLOB 'name:*' AND wi.removed_at IS NULL
 ORDER BY p.display_name, mt.title, wi.id;
 
 -- name: GetProfileProviderWatchlistItem :one
 SELECT wi.title_id FROM provider_watchlist_items wi
 JOIN provider_profiles pp ON pp.id = wi.provider_profile_id
-WHERE wi.id = ? AND pp.profile_id = ? AND pp.is_shared = 0 AND wi.removed_at IS NULL;
+WHERE wi.id = ? AND pp.profile_id = ? AND pp.is_shared = 0 AND pp.external_profile_key NOT GLOB 'name:*' AND wi.removed_at IS NULL;
 
 -- name: PromoteProviderWatchlistItem :exec
 INSERT INTO library_entries (profile_id, title_id, watchlist, created_at, updated_at)
@@ -391,18 +407,19 @@ JOIN provider_profiles pp ON pp.id = wi.provider_profile_id
 JOIN media_titles mt ON mt.id = wi.title_id
 LEFT JOIN profiles p ON p.id = pp.profile_id
 WHERE r.id = sqlc.arg(run_id) AND c.id = sqlc.arg(connection_id) AND pp.connection_id = c.id
+  AND pp.external_profile_key NOT GLOB 'name:*'
 ORDER BY pp.display_name, mt.title, wi.id;
 
 -- name: ListSyncReviewRecords :many
 SELECT ir.id, ir.sync_run_id, ir.sanitized_payload_json, ir.target_profile_id,
        r.capability, c.provider_id, COALESCE(pp.display_name, '') AS provider_profile,
-       pp.profile_id AS current_profile_id, saved.pin_hash AS target_pin_hash, current.pin_hash AS current_pin_hash
+       current.id AS current_profile_id, saved.pin_hash AS target_pin_hash, current.pin_hash AS current_pin_hash
 FROM import_records ir
 JOIN sync_runs r ON r.id = ir.sync_run_id
 JOIN connections c ON c.id = r.connection_id
 JOIN provider_profiles pp ON pp.id = ir.provider_profile_id AND pp.connection_id = c.id
 LEFT JOIN profiles saved ON saved.id = ir.target_profile_id
-LEFT JOIN profiles current ON current.id = pp.profile_id
+LEFT JOIN profiles current ON current.id = pp.profile_id AND pp.external_profile_key NOT GLOB 'name:*'
 WHERE ir.match_status = 'needs_review'
 ORDER BY ir.created_at DESC, ir.id;
 

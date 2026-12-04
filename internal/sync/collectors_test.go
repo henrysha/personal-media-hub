@@ -242,10 +242,154 @@ func TestFixturePopulatedWatchlistsPreserveOmittedMemberships(t *testing.T) {
 				now = now.Add(time.Minute)
 				scenario = "hbo-empty"
 				runs, err := runner.Run(ctx, connID)
-				if err != nil || len(runs) != 1 || runs[0].Status != "complete" || runs[0].WatchlistRemoved != 2 {
-					t.Fatalf("verified empty grid did not reconcile the two-item list: %+v, err = %v", runs, err)
+				if err != nil || len(runs) != 1 || runs[0].Status != "partial" || runs[0].WatchlistRemoved != 0 {
+					t.Fatalf("name-only profile used a verified empty grid to remove memberships: %+v, err = %v", runs, err)
 				}
 			}
 		})
+	}
+}
+
+func TestManualRunnerRequiresDurableProfileForHouseholdAttribution(t *testing.T) {
+	for _, profileKey := range []string{"id:fixture-profile", "name:Fixture"} {
+		t.Run(profileKey, func(t *testing.T) {
+			ctx := t.Context()
+			database, connID, titleID := openSyncTestDB(t)
+			now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+			clock := func() time.Time { return now }
+			stamp := now.Format(time.RFC3339)
+			q := database.WriteQueries()
+			if _, err := q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+				ID: connID, EnabledCapabilities: `["history","watchlist"]`,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			const localID = "household-profile"
+			if _, err := q.CreateProfile(ctx, sqlc.CreateProfileParams{
+				ID: localID, Name: "Household Member", Kind: "individual",
+				PreferencesJson: "{}", CreatedAt: stamp, UpdatedAt: stamp,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+				ID: "provider-profile", ConnectionID: connID, ExternalProfileKey: profileKey,
+				DisplayName: "Fixture", ProfileID: nullString(localID), CreatedAt: stamp, UpdatedAt: stamp,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.UpsertProviderWatchlistItem(ctx, sqlc.UpsertProviderWatchlistItemParams{
+				ID: "prior-membership", ProviderProfileID: "provider-profile", TitleID: titleID,
+				FirstSeenAt: stamp, LastSeenAt: stamp,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runner := ManualRunner{DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+				Runtime: func(sqlc.Connection) BrowserRuntime {
+					return browserRuntimeFunc(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+						result := CollectionResult{
+							Status: StatusComplete, ObservedAt: now, Records: []json.RawMessage{},
+							ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: profileKey, DisplayName: "Fixture"},
+							Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com/browse"},
+						}
+						if input.Capability == CapabilityWatchlist {
+							result.Assertion.EmptyStateSentinelSeen = true
+						} else {
+							result.Records = append(result.Records, json.RawMessage(fmt.Sprintf(
+								`{"title_id":%q,"external_event_key":"sample-event","watched_date":"2026-12-02"}`, titleID)))
+						}
+						return result, nil
+					})
+				},
+			}
+			runs, err := runner.Run(ctx, connID)
+			if err != nil || len(runs) != 2 || runs[0].WatchEventsInserted != 1 {
+				t.Fatalf("runs = %+v, err = %v", runs, err)
+			}
+			var assigned sql.NullString
+			if err := database.Read().QueryRowContext(ctx,
+				"SELECT profile_id FROM watch_events WHERE external_event_key = 'sample-event'").Scan(&assigned); err != nil {
+				t.Fatal(err)
+			}
+			if IsNameOnlyProfileKey(profileKey) {
+				if assigned.Valid || runs[1].Status != "partial" || runs[1].WatchlistRemoved != 0 || runs[1].WatchlistPending != 0 {
+					t.Fatalf("name-only profile affected household data: %+v, runs = %+v", assigned, runs)
+				}
+				inbox, err := q.ListUnmappedEvents(ctx, sqlc.ListUnmappedEventsParams{Limit: 10})
+				if err != nil || len(inbox) != 1 {
+					t.Fatalf("unmapped inbox = %+v, err = %v", inbox, err)
+				}
+				items, err := q.ListProfileProviderWatchlist(ctx, nullString(localID))
+				if err != nil || len(items) != 0 {
+					t.Fatalf("name-only watchlist leaked into household: %+v, err = %v", items, err)
+				}
+			} else if assigned != nullString(localID) || runs[1].Status != "complete" || runs[1].WatchlistRemoved != 1 {
+				t.Fatalf("durable profile did not reconcile normally: %+v, runs = %+v", assigned, runs)
+			}
+		})
+	}
+}
+
+func TestManualRunnerRefreshesPendingProgressReview(t *testing.T) {
+	ctx := t.Context()
+	database, connID, _ := openSyncTestDB(t)
+	if _, err := database.WriteQueries().SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["progress"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	now := base
+	clock := func() time.Time { return now }
+	var progress int64
+	var observedAt time.Time
+	runner := ManualRunner{DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return browserRuntimeFunc(func(_ context.Context, _ string, _ CollectInput) (CollectionResult, error) {
+				return CollectionResult{
+					Status: StatusComplete, ObservedAt: observedAt,
+					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: "name:Fixture", DisplayName: "Fixture"},
+					Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com/browse"},
+					Records: []json.RawMessage{json.RawMessage(fmt.Sprintf(
+						`{"title":"Synthetic Series","external_episode_id":"episode-fixture","progress_seconds":%d}`, progress))},
+				}, nil
+			})
+		},
+	}
+	var originalID string
+	var latest time.Time
+	for i, reading := range []struct {
+		seconds int64
+		minute  time.Duration
+	}{
+		{30, 1}, {70, 2}, {70, 3}, {40, 2},
+	} {
+		now = now.Add(time.Minute)
+		progress, observedAt = reading.seconds, base.Add(reading.minute*time.Minute)
+		runs, err := runner.Run(ctx, connID)
+		if err != nil || len(runs) != 1 || runs[0].Status != "partial" {
+			t.Fatalf("run %d = %+v, err = %v", i, runs, err)
+		}
+		rows, err := database.ReadQueries().ListPendingProgressReviews(ctx, connID)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("pending rows = %+v, err = %v", rows, err)
+		}
+		if i == 0 {
+			originalID = rows[0].ID
+		}
+		if i < 3 {
+			latest = observedAt
+		}
+		var payload collectorRecord
+		if err := json.Unmarshal([]byte(rows[0].SanitizedPayloadJson), &payload); err != nil {
+			t.Fatal(err)
+		}
+		wantProgress := progress
+		if i == 3 {
+			wantProgress = 70
+		}
+		if rows[0].ID != originalID || payload.ProgressSeconds == nil || *payload.ProgressSeconds != wantProgress ||
+			payload.ObservedAt != latest.Format(time.RFC3339Nano) {
+			t.Fatalf("run %d did not retain the latest progress on the original review: %+v", i, rows[0])
+		}
 	}
 }

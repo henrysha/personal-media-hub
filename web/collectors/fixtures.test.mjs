@@ -55,7 +55,7 @@ describe('provider parsers', () => {
       authenticated_marker_seen: true, empty_state_sentinel_seen: false,
       observed_url: actualURL(id, capability).split('?')[0],
     });
-    expect(result.provider_profile.external_profile_key).toBe(id === 'netflix' ? 'PROFILE_A_GUID' : 'name:Profile A');
+    expect(result.provider_profile.external_profile_key).toBe(id === 'netflix' ? 'id:PROFILE_A_GUID' : 'name:Profile A');
   });
 
   describe.each(Object.keys(modules))('%s', (id) => {
@@ -78,11 +78,28 @@ describe('provider parsers', () => {
     it('allows empty watchlists only with the verified HBO Max sentinel', () => {
       const hbo = id === 'hbo-max';
       expect(parse(id, 'watchlist', hbo ? 'my_stuff_empty' : 'empty')).toMatchObject({
-        status: hbo ? 'complete' : 'failed', records: [],
+        status: hbo ? 'partial' : 'failed', records: [],
         assertion: { authenticated_marker_seen: true, empty_state_sentinel_seen: hbo },
-        ...(!hbo ? { warnings: ['empty_dom_circuit_breaker'] } : {}),
+        warnings: [hbo ? 'unverified_profile_identity' : 'empty_dom_circuit_breaker'],
       });
     });
+  });
+
+  it("keeps the HBO Max empty watchlist authoritative when a durable ID is observed", () => {
+    const url = actualURL("hbo-max", "watchlist");
+    const dom = fixtureDOM("hbo-max", "my_stuff_empty", url);
+    try {
+      dom.window.document.querySelector("[data-testid=profile_button]").setAttribute("data-profile-id", "fixture-profile-id");
+      dom.window.arg = { capability: "watchlist", profileOptions: hbo.provider.profileOptions };
+      const page = dom.window.eval("(" + hbo.inspectPage.toString() + ")(arg)");
+      expect(collectionResult(page, { capability: "watchlist" }, url, url, now)).toMatchObject({
+        status: "complete", records: [],
+        provider_profile: { external_profile_key: "id:fixture-profile-id" },
+        assertion: { empty_state_sentinel_seen: true },
+      });
+    } finally {
+      dom.window.close();
+    }
   });
 
   it("marks a recent-history snapshot at the 500-row limit partial even without a pagination control", () => {
@@ -101,7 +118,7 @@ describe('provider parsers', () => {
 
   it("rejects a durable profile ID mismatch even when the display name matches", () => {
     expect(parse("netflix", "watchlist", "my_netflix", {
-      input: { profileName: "Profile A", provider_profile_key: "PROFILE_B_GUID" },
+      input: { profileName: "Profile A", provider_profile_key: "id:PROFILE_B_GUID" },
     })).toMatchObject({ status: "failed", records: [], warnings: ["profile_identity_mismatch"] });
   });
 
@@ -154,7 +171,7 @@ describe('bundled Aside collectors', () => {
       [targets.watchlist]: { fixture: 'watchlist' },
     });
     expect(actions).toContainEqual(['click', profileOptions, 1]);
-    expect(result).toMatchObject({ status: 'partial', warnings: ['incomplete_watchlist_snapshot'], records: [expect.objectContaining({ title: 'Synthetic Saved Series' })] });
+    expect(result).toMatchObject({ status: 'partial', warnings: ['incomplete_watchlist_snapshot', 'unverified_profile_identity'], records: [expect.objectContaining({ title: 'Synthetic Saved Series' })] });
   });
 
   it('uses Disney+ navigation and leaves a stalled pagination spy partial', async () => {

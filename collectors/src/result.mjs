@@ -42,6 +42,11 @@ function targetName(input) {
   return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || "";
 }
 
+function observedProfileKey(snapshot) {
+  const id = snapshot.profileKey?.trim();
+  return id ? 'id:' + id : 'name:' + snapshot.profile?.trim();
+}
+
 function profileIssue(snapshot, input, requireRoster = false) {
   const name = snapshot.profile?.trim();
   const expectedName = targetName(input);
@@ -59,7 +64,7 @@ function profileIssue(snapshot, input, requireRoster = false) {
   if (!name || (expectedName && expectedName !== name)) {
     return "provider_profile_unverified";
   }
-  if (key && key !== (observedKey || "name:" + name)) return "profile_identity_mismatch";
+  if (key && key !== observedProfileKey(snapshot)) return "profile_identity_mismatch";
   if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
   return "";
 }
@@ -88,7 +93,7 @@ export function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (!snapshot.rows.length && !snapshot.empty) {
     return fail(input.capability === 'watchlist' ? 'empty_dom_circuit_breaker' : 'unexpected_empty_state');
   }
-  const profileKey = snapshot.profileKey || 'name:' + name;
+  const profileKey = observedProfileKey(snapshot);
   const records = [];
   const keys = new Map();
   let filtered = false;
@@ -112,13 +117,18 @@ export function collectionResult(snapshot, input, url, fallback, now, reason) {
     }
   }
   const historyCap = input.capability === 'history' && snapshot.rows.length >= maxItems(input);
-  const partial = snapshot.partial || snapshot.more || records.length > maxItems(input) || filtered || historyCap;
+  const unverifiedWatchlist = input.capability === 'watchlist' && profileKey.startsWith('name:');
+  const warnings = [];
+  if (snapshot.partial || snapshot.more || records.length > maxItems(input) || filtered || historyCap) {
+    warnings.push(input.capability === 'watchlist' ?
+      'incomplete_watchlist_snapshot' : historyCap ? 'recent_history_cap_reached' : 'incomplete_provider_snapshot');
+  }
+  if (unverifiedWatchlist) warnings.push('unverified_profile_identity');
   return {
-    ...result, status: partial ? 'partial' : 'complete',
+    ...result, status: warnings.length ? 'partial' : 'complete',
     records: records.slice(0, maxItems(input)),
     provider_profile: { external_profile_key: profileKey, display_name: name, is_kids: false },
     assertion: { ...result.assertion, empty_state_sentinel_seen: !!snapshot.empty },
-    ...(partial ? { warnings: [input.capability === 'watchlist' ?
-      'incomplete_watchlist_snapshot' : historyCap ? 'recent_history_cap_reached' : 'incomplete_provider_snapshot'] } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
 }

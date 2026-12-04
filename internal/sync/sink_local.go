@@ -215,12 +215,14 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 		}
 
 		// 4. Stage import_records linked to sync_run_id.
+		var progressReviews map[progressReviewKey]pendingProgressReview
 		for _, rec := range batch.StagedRecords {
 			payloadStr := "{}"
 			if len(rec.SanitizedPayloadJSON) > 0 {
 				payloadStr = string(rec.SanitizedPayloadJSON)
 			}
 			sum := sha256.Sum256([]byte(payloadStr))
+			digest := hex.EncodeToString(sum[:])
 			matchStatus := strings.TrimSpace(rec.MatchStatus)
 			if matchStatus == "" {
 				matchStatus = "pending"
@@ -232,7 +234,30 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 				targetProfileID = localProfile(pp)
 			}
 
-			if matchStatus == "needs_review" {
+			var progressKey progressReviewKey
+			var observedAt time.Time
+			if matchStatus == "needs_review" && batch.Capability == CapabilityProgress {
+				if progressReviews == nil {
+					progressReviews, err = pendingProgressReviews(ctx, q, conn.ID)
+					if err != nil {
+						return fmt.Errorf("load pending progress reviews: %w", err)
+					}
+				}
+				progressKey, observedAt = progressReviewObservation(payloadStr, ppID, targetProfileID, batch.FinishedAt)
+				if pending, ok := progressReviews[progressKey]; ok {
+					if observedAt.After(pending.observedAt) {
+						if err := q.RefreshPendingProgressReview(ctx, sqlc.RefreshPendingProgressReviewParams{
+							ID: pending.id, SyncRunID: nullString(syncRunID), SourceKey: rec.SourceKey,
+							SanitizedPayloadJson: payloadStr, PayloadSha256: digest,
+						}); err != nil {
+							return fmt.Errorf("refresh pending progress review: %w", err)
+						}
+						progressReviews[progressKey] = pendingProgressReview{id: pending.id, observedAt: observedAt}
+					}
+					continue
+				}
+			}
+			if matchStatus == "needs_review" && progressKey.content == "" {
 				pending, err := q.HasPendingSyncObservation(ctx, sqlc.HasPendingSyncObservationParams{
 					ConnectionID: conn.ID, Capability: string(batch.Capability),
 					ProviderProfileID: ppID, TargetProfileID: targetProfileID, Payload: payloadStr,
@@ -249,14 +274,14 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 				resolvedAt = sql.NullString{String: nowStr, Valid: true}
 			}
 
-			_, err := q.CreateSyncImportRecord(ctx, sqlc.CreateSyncImportRecordParams{
+			row, err := q.CreateSyncImportRecord(ctx, sqlc.CreateSyncImportRecordParams{
 				ID:                   uuid.NewString(),
 				SyncRunID:            sql.NullString{String: syncRunID, Valid: true},
 				TargetProfileID:      targetProfileID,
 				ProviderProfileID:    ppID,
 				SourceKey:            rec.SourceKey,
 				SanitizedPayloadJson: payloadStr,
-				PayloadSha256:        hex.EncodeToString(sum[:]),
+				PayloadSha256:        digest,
 				MatchStatus:          matchStatus,
 				MatchedTitleID:       nullString(rec.MatchedTitleID),
 				MatchedEpisodeID:     nullString(rec.MatchedEpisodeID),
@@ -265,6 +290,9 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			})
 			if err != nil {
 				return fmt.Errorf("stage sync import record %q: %w", rec.SourceKey, err)
+			}
+			if progressKey.content != "" {
+				progressReviews[progressKey] = pendingProgressReview{id: row.ID, observedAt: observedAt}
 			}
 			summary.RecordsStaged++
 		}

@@ -72,7 +72,10 @@ const applyProviderWatchlistRemoval = `-- name: ApplyProviderWatchlistRemoval :e
 UPDATE provider_watchlist_items SET removed_at = ?1, last_sync_run_id = ?2
 WHERE provider_watchlist_items.id = ?3 AND removed_at IS NULL
   AND last_sync_run_id IS ?4
-  AND provider_profile_id IN (SELECT id FROM provider_profiles WHERE connection_id = ?5)
+  AND provider_profile_id IN (
+      SELECT id FROM provider_profiles WHERE connection_id = ?5
+          AND external_profile_key NOT GLOB 'name:*'
+  )
 `
 
 type ApplyProviderWatchlistRemovalParams struct {
@@ -466,7 +469,7 @@ func (q *Queries) GetConnection(ctx context.Context, id string) (Connection, err
 const getProfileProviderWatchlistItem = `-- name: GetProfileProviderWatchlistItem :one
 SELECT wi.title_id FROM provider_watchlist_items wi
 JOIN provider_profiles pp ON pp.id = wi.provider_profile_id
-WHERE wi.id = ? AND pp.profile_id = ? AND pp.is_shared = 0 AND wi.removed_at IS NULL
+WHERE wi.id = ? AND pp.profile_id = ? AND pp.is_shared = 0 AND pp.external_profile_key NOT GLOB 'name:*' AND wi.removed_at IS NULL
 `
 
 type GetProfileProviderWatchlistItemParams struct {
@@ -876,6 +879,54 @@ func (q *Queries) ListImportRecordsBySyncRun(ctx context.Context, syncRunID sql.
 	return items, nil
 }
 
+const listPendingProgressReviews = `-- name: ListPendingProgressReviews :many
+
+SELECT ir.id, ir.provider_profile_id, ir.target_profile_id, ir.sanitized_payload_json,
+       COALESCE(sr.finished_at, ir.created_at) AS fallback_observed_at
+FROM import_records AS ir
+JOIN sync_runs AS sr ON sr.id = ir.sync_run_id
+WHERE sr.connection_id = ? AND sr.capability = 'progress' AND ir.match_status = 'needs_review'
+ORDER BY ir.created_at, ir.id
+`
+
+type ListPendingProgressReviewsRow struct {
+	ID                   string         `json:"id"`
+	ProviderProfileID    sql.NullString `json:"provider_profile_id"`
+	TargetProfileID      sql.NullString `json:"target_profile_id"`
+	SanitizedPayloadJson string         `json:"sanitized_payload_json"`
+	FallbackObservedAt   string         `json:"fallback_observed_at"`
+}
+
+// Playback snapshots
+func (q *Queries) ListPendingProgressReviews(ctx context.Context, connectionID string) ([]ListPendingProgressReviewsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingProgressReviews, connectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPendingProgressReviewsRow{}
+	for rows.Next() {
+		var i ListPendingProgressReviewsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProviderProfileID,
+			&i.TargetProfileID,
+			&i.SanitizedPayloadJson,
+			&i.FallbackObservedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingRemovalItems = `-- name: ListPendingRemovalItems :many
 SELECT wi.id, mt.title, mt.type, pp.display_name AS provider_profile,
        pp.profile_id, p.pin_hash
@@ -888,6 +939,7 @@ JOIN provider_profiles pp ON pp.id = wi.provider_profile_id
 JOIN media_titles mt ON mt.id = wi.title_id
 LEFT JOIN profiles p ON p.id = pp.profile_id
 WHERE r.id = ?1 AND c.id = ?2 AND pp.connection_id = c.id
+  AND pp.external_profile_key NOT GLOB 'name:*'
 ORDER BY pp.display_name, mt.title, wi.id
 `
 
@@ -990,7 +1042,7 @@ JOIN connections c ON c.id = pp.connection_id
 JOIN providers p ON p.id = c.provider_id
 JOIN media_titles mt ON mt.id = wi.title_id
 LEFT JOIN library_entries le ON le.profile_id = pp.profile_id AND le.title_id = wi.title_id
-WHERE pp.profile_id = ? AND pp.is_shared = 0 AND wi.removed_at IS NULL
+WHERE pp.profile_id = ? AND pp.is_shared = 0 AND pp.external_profile_key NOT GLOB 'name:*' AND wi.removed_at IS NULL
 ORDER BY p.display_name, mt.title, wi.id
 `
 
@@ -1083,13 +1135,13 @@ func (q *Queries) ListProviderProfilesByConnection(ctx context.Context, connecti
 const listSyncReviewRecords = `-- name: ListSyncReviewRecords :many
 SELECT ir.id, ir.sync_run_id, ir.sanitized_payload_json, ir.target_profile_id,
        r.capability, c.provider_id, COALESCE(pp.display_name, '') AS provider_profile,
-       pp.profile_id AS current_profile_id, saved.pin_hash AS target_pin_hash, current.pin_hash AS current_pin_hash
+       current.id AS current_profile_id, saved.pin_hash AS target_pin_hash, current.pin_hash AS current_pin_hash
 FROM import_records ir
 JOIN sync_runs r ON r.id = ir.sync_run_id
 JOIN connections c ON c.id = r.connection_id
 JOIN provider_profiles pp ON pp.id = ir.provider_profile_id AND pp.connection_id = c.id
 LEFT JOIN profiles saved ON saved.id = ir.target_profile_id
-LEFT JOIN profiles current ON current.id = pp.profile_id
+LEFT JOIN profiles current ON current.id = pp.profile_id AND pp.external_profile_key NOT GLOB 'name:*'
 WHERE ir.match_status = 'needs_review'
 ORDER BY ir.created_at DESC, ir.id
 `
@@ -1321,7 +1373,6 @@ func (q *Queries) MarkProviderWatchlistItemRemoved(ctx context.Context, arg Mark
 }
 
 const playbackSnapshotExists = `-- name: PlaybackSnapshotExists :one
-
 SELECT EXISTS (
     SELECT 1 FROM playback_snapshots
     WHERE provider_profile_id = ? AND title_id = ? AND episode_id IS ?
@@ -1338,7 +1389,6 @@ type PlaybackSnapshotExistsParams struct {
 	DurationSeconds   sql.NullInt64  `json:"duration_seconds"`
 }
 
-// Playback snapshots
 func (q *Queries) PlaybackSnapshotExists(ctx context.Context, arg PlaybackSnapshotExistsParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, playbackSnapshotExists,
 		arg.ProviderProfileID,
@@ -1396,6 +1446,31 @@ func (q *Queries) ProviderWatchEventExists(ctx context.Context, arg ProviderWatc
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const refreshPendingProgressReview = `-- name: RefreshPendingProgressReview :exec
+UPDATE import_records
+SET sync_run_id = ?, source_key = ?, sanitized_payload_json = ?, payload_sha256 = ?
+WHERE id = ? AND match_status = 'needs_review'
+`
+
+type RefreshPendingProgressReviewParams struct {
+	SyncRunID            sql.NullString `json:"sync_run_id"`
+	SourceKey            string         `json:"source_key"`
+	SanitizedPayloadJson string         `json:"sanitized_payload_json"`
+	PayloadSha256        string         `json:"payload_sha256"`
+	ID                   string         `json:"id"`
+}
+
+func (q *Queries) RefreshPendingProgressReview(ctx context.Context, arg RefreshPendingProgressReviewParams) error {
+	_, err := q.db.ExecContext(ctx, refreshPendingProgressReview,
+		arg.SyncRunID,
+		arg.SourceKey,
+		arg.SanitizedPayloadJson,
+		arg.PayloadSha256,
+		arg.ID,
+	)
+	return err
 }
 
 const releaseConnectionLease = `-- name: ReleaseConnectionLease :execrows
