@@ -61,6 +61,33 @@ func (f browserRuntimeFunc) Run(ctx context.Context, scriptID string, in Collect
 	return f(ctx, scriptID, in)
 }
 
+func TestLeaseManagerProtectsBrowserProfileAcrossConnections(t *testing.T) {
+	database, first, _ := openSyncTestDB(t)
+	ctx := context.Background()
+	now := time.Now()
+	clock := func() time.Time { return now }
+	peer, err := database.WriteQueries().CreateConnection(ctx, sqlc.CreateConnectionParams{
+		ID: "second-connection", ProviderID: "netflix", Enabled: 1, Adapter: "aside",
+		BrowserProfileRef: "streaming", HealthState: "unknown",
+		CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon := NewLeaseManager(database, clock)
+	cli := NewLeaseManager(database, clock)
+	if _, _, err := daemon.Acquire(ctx, first, "daemon", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cli.Acquire(ctx, peer.ID, "cli", time.Minute); !errors.Is(err, ErrLeaseHeld) {
+		t.Fatalf("same browser profile = %v, want ErrLeaseHeld", err)
+	}
+	now = now.Add(time.Minute)
+	if _, _, err := cli.Acquire(ctx, peer.ID, "cli", time.Minute); err != nil {
+		t.Fatalf("expired lease blocked browser profile: %v", err)
+	}
+}
+
 func TestManualRunnerSingleFlightByBrowserProfile(t *testing.T) {
 	db, first, _ := openSyncTestDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

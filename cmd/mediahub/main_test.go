@@ -151,10 +151,10 @@ func TestCLISubcommandDispatch(t *testing.T) {
 			wantStderrPart: "Usage: mediahub restore",
 		},
 		{
-			name:           "sync --once stub",
+			name:           "sync --once is disabled by default",
 			args:           []string{"sync", "--once"},
 			wantCode:       0,
-			wantStdoutPart: "sync --once:",
+			wantStdoutPart: "browser collection is disabled",
 		},
 		{
 			name:           "openapi emits 3.1 spec",

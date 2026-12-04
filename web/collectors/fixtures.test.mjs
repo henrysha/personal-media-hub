@@ -1,0 +1,149 @@
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { asidePreamble, fixtureDOM, runFixtureScript } from './fixture-browser.mjs';
+import { collectionResult } from '../../collectors/src/result.mjs';
+import * as netflix from '../../collectors/src/netflix.mjs';
+import * as prime from '../../collectors/src/prime-video.mjs';
+import * as disney from '../../collectors/src/disney-plus.mjs';
+import * as hbo from '../../collectors/src/hbo-max.mjs';
+import * as apple from '../../collectors/src/apple-tv.mjs';
+
+const now = '2026-12-03T12:00:00.000Z';
+const modules = {
+  netflix, 'prime-video': prime, 'disney-plus': disney, 'hbo-max': hbo, 'apple-tv': apple,
+};
+const normal = [
+  ['netflix', 'history', 'viewing_activity', 3, 'partial', { watched_date: '2025-01-15', external_episode_id: '90000101' }],
+  ['netflix', 'progress', 'my_netflix', 2, 'complete', { external_title_id: '90000001' }],
+  ['netflix', 'watchlist', 'my_netflix', 2, 'partial', { external_item_key: '90000003' }],
+  ['prime-video', 'history', 'watch_history', 3, 'complete', { watched_date: '2025-01-15', external_event_key: '2025-01-15:amzn1.dv.gti.00000000-0000-4000-8000-000000000001:0' }],
+  ['prime-video', 'watchlist', 'watchlist', 1, 'complete', { external_item_key: 'B00SAMPLE01' }],
+  ['disney-plus', 'progress', 'continue_watching', 1, 'complete', { progress_percent: 42, remaining_seconds: 1320, external_episode_id: '00000000-0000-4000-8000-000000000101' }],
+  ['disney-plus', 'watchlist', 'watchlist', 3, 'partial', { title: '샘플 판타지 시리즈' }],
+  ['hbo-max', 'progress', 'continue_watching', 1, 'complete', { title: 'Sample Comedy Series', season_number: 1, episode_number: 2 }],
+  ['hbo-max', 'watchlist', 'watchlist', 1, 'complete', { title: 'Synthetic Saved Series' }],
+  ['apple-tv', 'progress', 'continue_watching', 2, 'complete', { remaining_seconds: 1680, external_episode_id: 'umc.cmc.sampleep000000000001', season_number: 1, episode_number: 2 }],
+  ['apple-tv', 'watchlist', 'continue_watching', 1, 'partial', { title: 'Sample Thriller' }],
+];
+const actualURL = (id, capability) => id === 'netflix' && capability === 'history' ?
+  'https://www.netflix.com/settings/viewed' : id === 'disney-plus' ?
+    modules[id].provider.targets[capability].replace('.com/', '.com/ko-kr/') :
+    modules[id].provider.targets[capability];
+
+function parse(id, capability, fixture, options = {}) {
+  const { provider, inspectPage } = modules[id];
+  const url = options.url || actualURL(id, capability);
+  const input = { capability, max_items: 500, ...options.input };
+  const dom = fixtureDOM(id, fixture, url);
+  try {
+    dom.window.arg = { capability, profileName: input.profileName, profileOptions: provider.profileOptions };
+    const snapshot = dom.window.eval('(' + inspectPage.toString() + ')(arg)');
+    return collectionResult(snapshot, input, url, provider.home, now);
+  } finally {
+    dom.window.close();
+  }
+}
+
+describe('provider parsers', () => {
+  it.each(normal)('%s %s normalizes %s', (id, capability, fixture, count, status, first) => {
+    const result = parse(id, capability, fixture);
+    expect(result.status).toBe(status);
+    expect(result.records).toHaveLength(count);
+    expect(result.records[0]).toMatchObject(first);
+    expect(result.assertion).toEqual({
+      authenticated_marker_seen: true, empty_state_sentinel_seen: false,
+      observed_url: actualURL(id, capability).split('?')[0],
+    });
+    expect(result.provider_profile.external_profile_key).toBe('name:Profile A');
+  });
+
+  describe.each(Object.keys(modules))('%s', (id) => {
+    it('fails closed on unsigned pages and strips query parameters', () => {
+      const url = new URL(id === 'prime-video' ? '/ap/signin' : '/login', modules[id].provider.home);
+      const result = parse(id, 'watchlist', 'login', { url: url.href + '?returnTo=synthetic' });
+      expect(result).toMatchObject({
+        status: 'auth_required', records: [],
+        assertion: { authenticated_marker_seen: false, empty_state_sentinel_seen: false, observed_url: url.href },
+      });
+    });
+
+    it('rejects selector drift even when signed in', () => {
+      expect(parse(id, 'watchlist', 'broken')).toMatchObject({
+        status: 'failed', records: [], warnings: ['provider_selectors_changed'],
+        assertion: { authenticated_marker_seen: true, empty_state_sentinel_seen: false },
+      });
+    });
+
+    it('allows empty watchlists only with the verified HBO Max sentinel', () => {
+      const hbo = id === 'hbo-max';
+      expect(parse(id, 'watchlist', hbo ? 'my_stuff_empty' : 'empty')).toMatchObject({
+        status: hbo ? 'complete' : 'failed', records: [],
+        assertion: { authenticated_marker_seen: true, empty_state_sentinel_seen: hbo },
+        ...(!hbo ? { warnings: ['empty_dom_circuit_breaker'] } : {}),
+      });
+    });
+  });
+
+  it('bounds observations and rejects a different active profile', () => {
+    expect(parse('prime-video', 'history', 'watch_history', { input: { max_items: 1 } })).toMatchObject({
+      status: 'partial', records: [expect.objectContaining({ watched_date: '2025-01-15' })],
+    });
+    expect(parse('netflix', 'watchlist', 'my_netflix', { input: { profileName: 'Profile B' } }))
+      .toMatchObject({ status: 'failed', warnings: ['provider_profile_unverified'], records: [] });
+  });
+});
+
+async function run(id, input, routes) {
+  const script = readFileSync(new URL('../../collectors/' + id + '/collector.js', import.meta.url), 'utf8');
+  const { frames, actions } = await runFixtureScript(asidePreamble({ timeoutMs: 1000, ...input }) + script, { provider: id, routes });
+  expect(frames).toHaveLength(1);
+  expect(frames[0]).toMatch(/^MEDIAHUB_RESULT:/);
+  expect(actions.filter(([kind]) => kind === 'open')).toEqual([['open', 'about:blank']]);
+  expect(actions.at(-1)).toEqual(['close']);
+  return { result: JSON.parse(frames[0].slice('MEDIAHUB_RESULT:'.length)), actions };
+}
+
+describe('bundled Aside collectors', () => {
+  it('selects an exact Netflix profile and follows the history redirect', async () => {
+    const { home, targets, profileOptions } = netflix.provider;
+    const { result, actions } = await run('netflix', { capability: 'history', profileName: 'Profile A', max_items: 1 }, {
+      [home]: { fixture: 'profile_gate', actions: [{ selector: profileOptions, index: 0, target: 'active' }] },
+      active: { fixture: 'my_netflix', url: home },
+      [targets.history]: { fixture: 'viewing_activity', url: actualURL('netflix', 'history') },
+    });
+    expect(actions).toContainEqual(['click', profileOptions, 0]);
+    expect(result).toMatchObject({ status: 'partial', records: [expect.objectContaining({ watched_date: '2025-01-15' })] });
+  });
+
+  it('selects a requested HBO Max profile via the profile menu', async () => {
+    const { home, targets, profileMenu, profileOptions } = hbo.provider;
+    const { result, actions } = await run('hbo-max', { capability: 'watchlist', profileName: 'Profile A' }, {
+      [home]: { fixture: 'profile_menu', actions: [{ selector: profileMenu, index: 0, target: 'menu' }] },
+      menu: { fixture: 'profile_menu', url: home, actions: [{ selector: profileOptions, index: 1, target: 'selected' }] },
+      selected: { fixture: 'continue_watching', url: home },
+      [targets.watchlist]: { fixture: 'watchlist' },
+    });
+    expect(actions).toContainEqual(['click', profileOptions, 1]);
+    expect(result).toMatchObject({ status: 'complete', records: [expect.objectContaining({ title: 'Synthetic Saved Series' })] });
+  });
+
+  it('uses Disney+ navigation and leaves a stalled pagination spy partial', async () => {
+    const { home, targets, scroll } = disney.provider;
+    const { result, actions } = await run('disney-plus', { capability: 'watchlist', timeoutMs: 5000 }, {
+      [home]: { fixture: 'continue_watching', url: actualURL('disney-plus', 'progress') },
+      [targets.watchlist]: { fixture: 'watchlist', url: actualURL('disney-plus', 'watchlist'),
+        actions: [{ selector: scroll, index: 0, target: targets.watchlist }] },
+    });
+    expect(actions).toContainEqual(['scroll', scroll, 0]);
+    expect(result.status).toBe('partial');
+  });
+
+  it('closes the tab after a stalled browser operation reaches timeoutMs', async () => {
+    const { targets } = prime.provider;
+    const { result } = await run('prime-video', { capability: 'watchlist', timeoutMs: 20 }, {
+      [targets.watchlist]: { fixture: 'watchlist', hang: true },
+    });
+    expect(result).toMatchObject({ status: 'failed', records: [], warnings: ['collector_deadline_exceeded'] });
+  });
+});

@@ -21,10 +21,10 @@ func ReviewLabel(payload string) (string, bool) {
 	}
 	for _, value := range []string{rec.Title, rec.ExternalTitleID, rec.ExternalEpisodeID} {
 		if value = strings.TrimSpace(value); value != "" {
-			return value, rec.ExternalEpisodeID != "" || rec.EpisodeID != ""
+			return value, rec.hasEpisode()
 		}
 	}
-	return "", rec.ExternalEpisodeID != "" || rec.EpisodeID != ""
+	return "", rec.hasEpisode()
 }
 
 // MaterializeReviewMatch runs inside the caller's authorized write
@@ -39,7 +39,7 @@ func MaterializeReviewMatch(ctx context.Context, q *sqlc.Queries, record sqlc.Im
 		(strings.TrimSpace(rec.Title) == "" && rec.ExternalTitleID == "" && rec.ExternalEpisodeID == "" && rec.TitleID == "") ||
 		(profile.ID == "" || profile.ConnectionID != connection.ID) ||
 		(rec.ExternalProfileKey != "" && rec.ExternalProfileKey != profile.ExternalProfileKey) ||
-		((rec.ExternalEpisodeID != "" || rec.EpisodeID != "") && episodeID == "") {
+		(rec.hasEpisode() && episodeID == "") {
 		return ErrInvalidReviewMatch
 	}
 	finishedAt, err := time.Parse(time.RFC3339, run.FinishedAt.String)

@@ -14,6 +14,7 @@ Self-hosted personal and household web/PWA application for discovering movies an
 
 - [Technical Design Document (v0.2)](docs/personal-media-hub-design.md) — Architecture, 23-table relational data model, Phase 1 household auth & loopback security posture, Netflix CSV & browser reconciliation rules, OpenAPI surface, and phased implementation roadmap.
 - [Private HTTPS LAN/VPN deployment](docs/lan-vpn-deployment.md) — Caddy internal CA and DNS-01 configs, Tailscale Serve, and iPhone/iPad offline PWA setup.
+- [Opt-in authenticated collector smoke test](docs/collector-smoke-test.md)
 
 ## Configuration & Local Data
 

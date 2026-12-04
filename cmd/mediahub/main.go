@@ -67,7 +67,7 @@ func run(
 	case "restore":
 		return runRestore(ctx, subargs, getenv, stdout, stderr)
 	case "sync":
-		return runSync(subargs, stdout, stderr)
+		return runSync(ctx, subargs, getenv, stdout, stderr)
 	case "openapi":
 		return runOpenAPI(subargs, stdout, stderr)
 	case "-h", "--help", "help":
@@ -133,25 +133,7 @@ func runServe(
 		DefaultTimezone:       cfg.DefaultTimezone,
 		DefaultLanguage:       cfg.DefaultLanguage,
 		SyncIngestToken:       cfg.SyncIngestToken,
-		SyncRuntime: func(connection sqlc.Connection) syncpkg.BrowserRuntime {
-			if !cfg.SyncEnabled || cfg.BrowserRuntime != connection.Adapter || connection.BrowserProfileRef == "" {
-				return nil
-			}
-			var binary string
-			kind := syncpkg.RuntimeKind(connection.Adapter)
-			switch kind {
-			case syncpkg.RuntimeKindAside:
-				binary = cfg.AsideCLIPath
-			case syncpkg.RuntimeKindPlaywright:
-				binary = cfg.PlaywrightRunnerPath
-			}
-			if binary == "" {
-				return nil
-			}
-			return syncpkg.NewHardenedBrowserRuntime(syncpkg.SubprocessRuntimeOptions{
-				Kind: kind, BinaryPath: binary, BrowserProfileRef: connection.BrowserProfileRef,
-			})
-		},
+		SyncRuntime:           syncRuntime(cfg),
 	})
 	defer srv.Close()
 
@@ -348,19 +330,92 @@ func printSnapshot(out io.Writer, info backup.SnapshotInfo) {
 	fmt.Fprintf(out, "%s (%d bytes, SHA-256 %s)\n", info.Path, info.SizeBytes, info.SHA256)
 }
 
-func runSync(args []string, stdout, stderr io.Writer) int {
+func syncRuntime(cfg config.Config) syncpkg.RuntimeFactory {
+	return func(connection sqlc.Connection) syncpkg.BrowserRuntime {
+		if !cfg.SyncEnabled || cfg.BrowserRuntime != connection.Adapter || connection.BrowserProfileRef == "" {
+			return nil
+		}
+		var binary string
+		kind := syncpkg.RuntimeKind(connection.Adapter)
+		switch kind {
+		case syncpkg.RuntimeKindAside:
+			binary = cfg.AsideCLIPath
+		case syncpkg.RuntimeKindPlaywright:
+			binary = cfg.PlaywrightRunnerPath
+		}
+		if binary == "" {
+			return nil
+		}
+		return syncpkg.NewHardenedBrowserRuntime(syncpkg.SubprocessRuntimeOptions{
+			Kind: kind, BinaryPath: binary, BrowserProfileRef: connection.BrowserProfileRef,
+		})
+	}
+}
+
+func runSync(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	once := fs.Bool("once", false, "Run a single sync pass and exit")
-	if err := fs.Parse(args); err != nil {
+	connectionID := fs.String("connection", "", "Run only this connection ID")
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
 		return 2
 	}
-	if *once {
-		fmt.Fprintln(stdout, "sync --once: not implemented yet (Phase 3 browser collection)")
+	if !*once || fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "Usage: mediahub sync --once [--connection ID]")
+		return 2
+	}
+	cfg, err := config.Load(getenv, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "sync: %v\n", err)
+		return 1
+	}
+	if !cfg.SyncEnabled || cfg.BrowserRuntime == "disabled" {
+		fmt.Fprintln(stdout, "sync --once: browser collection is disabled")
 		return 0
 	}
-	fmt.Fprintln(stdout, "sync: pass --once for a single run (not implemented yet; Phase 3 browser collection)")
-	return 0
+	database, err := db.Open(ctx, db.Options{
+		DataDir: cfg.DataDir, DatabasePath: cfg.DatabasePath, AutoMigrate: true,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "sync: %v\n", err)
+		return 1
+	}
+	defer database.Close()
+	ids := []string{*connectionID}
+	if *connectionID == "" {
+		connections, err := database.ReadQueries().ListConnections(ctx)
+		if err != nil {
+			fmt.Fprintf(stderr, "sync: %v\n", err)
+			return 1
+		}
+		ids = ids[:0]
+		for _, connection := range connections {
+			if connection.Enabled != 0 {
+				ids = append(ids, connection.ID)
+			}
+		}
+	}
+	runner := syncpkg.ManualRunner{
+		DB: database, Sink: syncpkg.NewLocalDBSyncSink(database, time.Now), Runtime: syncRuntime(cfg),
+		Timezone: cfg.DefaultTimezone,
+	}
+	code := 0
+	for _, id := range ids {
+		summaries, err := runner.Run(ctx, id)
+		for _, summary := range summaries {
+			fmt.Fprintf(stdout, "sync %s: %s (run %s)\n", summary.ConnectionID, summary.Status, summary.SyncRunID)
+			if summary.Status == string(syncpkg.StatusFailed) || summary.Status == string(syncpkg.StatusAuthRequired) {
+				code = 1
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "sync %s: %v\n", id, err)
+			code = 1
+		}
+	}
+	return code
 }
 
 func runOpenAPI(args []string, stdout, stderr io.Writer) int {
@@ -412,6 +467,6 @@ Commands:
   hash-password   Generate an Argon2id household password hash
   backup [--out <path>]        Create a consistent SQLite backup snapshot
   restore <archive.json>      Restore from a versioned JSON export bundle
-  sync [--once]   Run streaming provider synchronization (stub)
+  sync --once     Run a single pass for enabled streaming connections
   openapi         Emit the OpenAPI 3.1 JSON specification`)
 }

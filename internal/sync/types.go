@@ -55,6 +55,7 @@ func (s CollectionStatus) Valid() bool {
 type CollectInput struct {
 	Capability         Capability `json:"capability"`
 	ProviderProfileKey string     `json:"provider_profile_key"`
+	ProfileName        string     `json:"profileName,omitempty"`
 	Cursor             string     `json:"cursor,omitempty"`
 	Since              string     `json:"since,omitempty"`
 	MaxItems           int        `json:"max_items"`

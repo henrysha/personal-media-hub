@@ -46,8 +46,8 @@ func validateBatchCapability(batch ValidatedBatch) error {
 		}
 		if !allowsCollectorFields(batch.Capability,
 			has("external_event_key", "watched_date", "watched_at", "completion_state"),
-			has("progress_seconds", "duration_seconds"),
-			has("observed_at"), has("external_item_key"), has("episode_id", "external_episode_id")) {
+			has("progress_seconds", "duration_seconds", "remaining_seconds", "progress_percent"),
+			has("observed_at"), has("external_item_key"), has("episode_id", "external_episode_id", "season_number", "episode_number")) {
 			return ErrMixedCapabilities
 		}
 	}

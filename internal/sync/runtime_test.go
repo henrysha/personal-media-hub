@@ -41,7 +41,7 @@ func TestHardenedBrowserRuntime_CapsChildAndScriptTimeouts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
-			writeFakeScript(t, tmp, "netflix/history.js", "// collector\n", 0o644)
+			writeFakeScript(t, tmp, "netflix/collector.js", "// collector\n", 0o644)
 			bin := writeFakeScript(t, tmp, "capture-sleep", "#!/bin/sh\ncat > \"$TMPDIR/input.json\"\nsleep 4\n", 0o755)
 			rt := NewHardenedBrowserRuntime(SubprocessRuntimeOptions{
 				Kind: RuntimeKindPlaywright, BinaryPath: bin, CollectorsDir: tmp, TmpDir: tmp, DefaultTimeout: tc.runtime,
@@ -73,13 +73,13 @@ func TestHardenedBrowserRuntime_CapsChildAndScriptTimeouts(t *testing.T) {
 
 func TestHardenedBrowserRuntime_AsideFinallyFinishesInsideProcessBudget(t *testing.T) {
 	tmp := t.TempDir()
-	writeFakeScript(t, tmp, "netflix/history.js", "// collector\n", 0o644)
+	writeFakeScript(t, tmp, "netflix/collector.js", "// collector\n", 0o644)
 	bin := writeFakeScript(t, tmp, "aside-with-cleanup", `#!/usr/bin/env python3
 import base64, json, os, re, sys, time
 
 time.sleep(0.05)  # Simulate CLI startup before the collector's timer begins.
 source = sys.stdin.read()
-encoded = re.search(r'Buffer\.from\("([A-Za-z0-9+/=]+)", "base64"\)', source).group(1)
+encoded = source.split('"', 2)[1]
 timeout_ms = json.loads(base64.b64decode(encoded))["timeoutMs"]
 try:
     time.sleep(timeout_ms / 1000)
@@ -127,7 +127,7 @@ print(json.dumps({"run": {"content": [{"type": "text", "text": frame}], "error":
 
 func TestHardenedBrowserRuntime_KillsDescendantHoldingStdout(t *testing.T) {
 	tmp := t.TempDir()
-	writeFakeScript(t, tmp, "netflix/history.js", "// collector\n", 0o644)
+	writeFakeScript(t, tmp, "netflix/collector.js", "// collector\n", 0o644)
 	bin := writeFakeScript(t, tmp, "collector-with-child", `#!/usr/bin/env python3
 import fcntl, os, sys, time
 
@@ -188,7 +188,7 @@ func TestHardenedBrowserRuntime_AsideBase64AndEnvScrubbing(t *testing.T) {
 
 	tmp := t.TempDir()
 	collectorsDir := filepath.Join(tmp, "collectors")
-	writeFakeScript(t, collectorsDir, "netflix/watchlist.js", "// static collector script marker\n", 0o644)
+	writeFakeScript(t, collectorsDir, "netflix/collector.js", "// static collector script marker\n", 0o644)
 
 	// Fake "aside" binary that verifies args, decodes the Base64 preamble on stdin,
 	// dumps its process env into records[0], and emits a valid Aside --json envelope.
@@ -196,7 +196,7 @@ func TestHardenedBrowserRuntime_AsideBase64AndEnvScrubbing(t *testing.T) {
 import base64, json, os, re, sys
 
 stdin_text = sys.stdin.read()
-m = re.match(r'^const COLLECT_INPUT = JSON\.parse\(Buffer\.from\("([A-Za-z0-9+/=]+)", "base64"\)\.toString\("utf8"\)\);\n', stdin_text)
+m = re.match(r'^const MEDIAHUB_COLLECT_INPUT_B64 = "([A-Za-z0-9+/=]+)";\n', stdin_text)
 if not m:
     sys.stderr.write("missing or invalid base64 preamble\n")
     sys.exit(2)
@@ -298,7 +298,7 @@ sys.stdout.write(json.dumps(envelope))
 func TestHardenedBrowserRuntime_PlaywrightJSONStdin(t *testing.T) {
 	tmp := t.TempDir()
 	collectorsDir := filepath.Join(tmp, "collectors")
-	writeFakeScript(t, collectorsDir, "prime-video/watchlist.js", "// pw script\n", 0o644)
+	writeFakeScript(t, collectorsDir, "prime-video/collector.js", "// pw script\n", 0o644)
 
 	fakePW := writeFakeScript(t, tmp, "bin/fake-pw", `#!/usr/bin/env python3
 import json, sys
@@ -338,7 +338,7 @@ print("MEDIAHUB_RESULT:" + json.dumps(res))
 func TestHardenedBrowserRuntime_SecurityAndValidationFailures(t *testing.T) {
 	tmp := t.TempDir()
 	collectorsDir := filepath.Join(tmp, "collectors")
-	validScript := writeFakeScript(t, collectorsDir, "netflix/history.js", "// ok\n", 0o644)
+	validScript := writeFakeScript(t, collectorsDir, "netflix/collector.js", "// ok\n", 0o644)
 	validBin := writeFakeScript(t, tmp, "bin/ok-aside", "#!/bin/sh\nexit 0\n", 0o755)
 
 	t.Run("unknown script ID rejected", func(t *testing.T) {
@@ -364,7 +364,7 @@ func TestHardenedBrowserRuntime_SecurityAndValidationFailures(t *testing.T) {
 
 	t.Run("world-writable script rejected", func(t *testing.T) {
 		badCol := filepath.Join(tmp, "bad-collectors")
-		writeFakeScript(t, badCol, "netflix/history.js", "// bad\n", 0o646)
+		writeFakeScript(t, badCol, "netflix/collector.js", "// bad\n", 0o646)
 		rt := NewHardenedBrowserRuntime(SubprocessRuntimeOptions{
 			BinaryPath: validBin, CollectorsDir: badCol,
 		})
@@ -379,7 +379,7 @@ func TestHardenedBrowserRuntime_SecurityAndValidationFailures(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(symCol, "netflix"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(validScript, filepath.Join(symCol, "netflix", "history.js")); err != nil {
+		if err := os.Symlink(validScript, filepath.Join(symCol, "netflix", "collector.js")); err != nil {
 			t.Fatal(err)
 		}
 		rt := NewHardenedBrowserRuntime(SubprocessRuntimeOptions{

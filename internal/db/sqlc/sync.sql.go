@@ -14,16 +14,26 @@ const acquireConnectionLease = `-- name: AcquireConnectionLease :one
 
 UPDATE connections
 SET lease_owner = ?1,
-    lease_token = lease_token + 1,
+    lease_token = connections.lease_token + 1,
     lease_expires_at = ?2,
     updated_at = ?3
-WHERE id = ?4
+WHERE connections.id = ?4
   AND (
-      lease_owner IS NULL
-      OR lease_expires_at IS NULL
-      OR lease_expires_at <= ?3
+      connections.lease_owner IS NULL
+      OR connections.lease_expires_at IS NULL
+      OR connections.lease_expires_at <= ?3
   )
-RETURNING id, lease_owner, lease_token, lease_expires_at
+  AND (
+      TRIM(connections.browser_profile_ref) = ''
+      OR COALESCE((
+          SELECT MAX(other.lease_expires_at) FROM connections AS other
+          WHERE other.id <> connections.id
+            AND other.adapter = connections.adapter
+            AND TRIM(other.browser_profile_ref) = TRIM(connections.browser_profile_ref)
+            AND other.lease_owner IS NOT NULL
+      ), '') <= ?3
+  )
+RETURNING connections.id, connections.lease_owner, connections.lease_token, connections.lease_expires_at
 `
 
 type AcquireConnectionLeaseParams struct {

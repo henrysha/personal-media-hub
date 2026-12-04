@@ -64,18 +64,17 @@ var (
 // strictly to reviewed relative script paths under ./collectors/.
 // Zero shell invocation and zero dynamic path interpolation are permitted.
 var StaticCollectorRegistry = map[string]string{
-	"netflix:history":       "netflix/history.js",
-	"netflix:progress":      "netflix/progress.js",
-	"netflix:watchlist":     "netflix/watchlist.js",
-	"prime-video:history":   "prime-video/history.js",
-	"prime-video:progress":  "prime-video/progress.js",
-	"prime-video:watchlist": "prime-video/watchlist.js",
-	"disney-plus:progress":  "disney-plus/progress.js",
-	"disney-plus:watchlist": "disney-plus/watchlist.js",
-	"hbo-max:progress":      "hbo-max/progress.js",
-	"hbo-max:watchlist":     "hbo-max/watchlist.js",
-	"apple-tv:progress":     "apple-tv/progress.js",
-	"apple-tv:watchlist":    "apple-tv/watchlist.js",
+	"netflix:history":       "netflix/collector.js",
+	"netflix:progress":      "netflix/collector.js",
+	"netflix:watchlist":     "netflix/collector.js",
+	"prime-video:history":   "prime-video/collector.js",
+	"prime-video:watchlist": "prime-video/collector.js",
+	"disney-plus:progress":  "disney-plus/collector.js",
+	"disney-plus:watchlist": "disney-plus/collector.js",
+	"hbo-max:progress":      "hbo-max/collector.js",
+	"hbo-max:watchlist":     "hbo-max/collector.js",
+	"apple-tv:progress":     "apple-tv/collector.js",
+	"apple-tv:watchlist":    "apple-tv/collector.js",
 }
 
 // ResolveScriptID resolves (providerID, capability) through the static allowlist.
@@ -144,6 +143,9 @@ func (r *HardenedBrowserRuntime) Run(ctx context.Context, scriptID string, input
 	}
 	if !input.Capability.Valid() {
 		return CollectionResult{}, fmt.Errorf("invalid capability %q", input.Capability)
+	}
+	if !strings.HasSuffix(scriptID, ":"+string(input.Capability)) {
+		return CollectionResult{}, fmt.Errorf("collector script %q does not match capability %q", scriptID, input.Capability)
 	}
 
 	binPath, err := verifyExecutableFile(r.opts.BinaryPath)
@@ -359,9 +361,11 @@ func buildAsideReplStdin(input CollectInput, scriptBytes []byte) ([]byte, error)
 
 	var buf bytes.Buffer
 	buf.Grow(len(encoded) + len(scriptBytes) + 128)
-	buf.WriteString(`const COLLECT_INPUT = JSON.parse(Buffer.from("`)
+	buf.WriteString(`const MEDIAHUB_COLLECT_INPUT_B64 = "`)
 	buf.WriteString(encoded)
-	buf.WriteString(`", "base64").toString("utf8"));`)
+	buf.WriteString(`";`)
+	buf.WriteByte('\n')
+	buf.WriteString(`const COLLECT_INPUT = JSON.parse(Buffer.from(MEDIAHUB_COLLECT_INPUT_B64, "base64").toString("utf8"));`)
 	buf.WriteByte('\n')
 	buf.Write(scriptBytes)
 	return buf.Bytes(), nil
