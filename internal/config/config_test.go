@@ -299,3 +299,35 @@ func TestDataDirFlagAndEnvDerivedPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestSyncScheduleEnabledIsOptIn(t *testing.T) {
+	cfg, err := Load(func(k string) string {
+		if k == "SYNC_ENABLED" {
+			return "true"
+		}
+		return ""
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.SyncEnabled || cfg.SyncScheduleEnabled {
+		t.Fatalf("SyncEnabled=%v SyncScheduleEnabled=%v, want true/false", cfg.SyncEnabled, cfg.SyncScheduleEnabled)
+	}
+	cfg, err = Load(func(k string) string {
+		if k == "SYNC_SCHEDULE_ENABLED" {
+			return "true"
+		}
+		return ""
+	}, nil)
+	if err != nil || !cfg.SyncScheduleEnabled {
+		t.Fatalf("explicit opt-in: %+v err=%v", cfg.SyncScheduleEnabled, err)
+	}
+	if _, err := Load(func(k string) string {
+		if k == "SYNC_SCHEDULE_ENABLED" {
+			return "maybe"
+		}
+		return ""
+	}, nil); err == nil {
+		t.Fatal("invalid SYNC_SCHEDULE_ENABLED must be rejected")
+	}
+}

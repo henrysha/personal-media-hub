@@ -64,7 +64,9 @@ func (s *Server) handleInternalSyncTrigger(w http.ResponseWriter, r *http.Reques
 		writeSyncProblem(w, http.StatusServiceUnavailable, "sync scheduler is not running")
 		return
 	}
-	report, err := s.syncTrigger(r.Context(), req)
+	ctx, done := s.beginSync(r.Context())
+	defer done()
+	report, err := s.syncTrigger(ctx, req)
 	if err != nil {
 		switch {
 		case errors.Is(err, syncpkg.ErrConnectionNotFound):
@@ -73,6 +75,10 @@ func (s *Server) handleInternalSyncTrigger(w http.ResponseWriter, r *http.Reques
 			writeSyncProblem(w, http.StatusServiceUnavailable, err.Error())
 		default:
 			if r.Context().Err() != nil {
+				return
+			}
+			if ctx.Err() != nil {
+				writeSyncProblem(w, http.StatusServiceUnavailable, "server is shutting down")
 				return
 			}
 			writeSyncProblem(w, http.StatusInternalServerError, "failed to run sync")

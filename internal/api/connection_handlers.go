@@ -418,6 +418,8 @@ func (s *Server) handleManualSync(ctx context.Context, in *ConnectionPath) (*Man
 	if s.onManualSync != nil {
 		s.onManualSync(in.ID)
 	}
+	ctx, done := s.beginSync(ctx)
+	defer done()
 	summaries, err := s.manualSync.Run(ctx, in.ID)
 	if err != nil {
 		switch {

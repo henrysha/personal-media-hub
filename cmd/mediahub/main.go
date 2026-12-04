@@ -103,6 +103,15 @@ func runServe(
 
 	logger := newLogger(stderr, cfg.LogLevel)
 
+	// Held for the whole serve lifetime so `mediahub sync --once` can tell a live
+	// (or still-starting) daemon from a stopped one without guessing from HTTP.
+	releaseLock, err := acquireDaemonLock(cfg.DatabasePath)
+	if err != nil {
+		logger.Error("another mediahub serve appears to be running", "error", err)
+		return 1
+	}
+	defer releaseLock()
+
 	database, err := db.Open(ctx, db.Options{
 		DataDir:      cfg.DataDir,
 		DatabasePath: cfg.DatabasePath,
@@ -117,6 +126,14 @@ func runServe(
 			logger.Error("failed to close database", "error", closeErr)
 		}
 	}()
+
+	// Bind before any collector can start so a concurrent `sync --once` sees a live daemon.
+	ln, err := net.Listen("tcp", cfg.ListenAddr())
+	if err != nil {
+		logger.Error("failed to bind HTTP listener", "addr", cfg.ListenAddr(), "error", err)
+		return 1
+	}
+	defer ln.Close()
 
 	scheduler := newScheduler(database, cfg, logger)
 
@@ -139,6 +156,8 @@ func runServe(
 		DefaultLanguage:       cfg.DefaultLanguage,
 		SyncIngestToken:       cfg.SyncIngestToken,
 		SyncRuntime:           syncRuntimeFactory(cfg),
+		// HTTP-triggered syncs are cancelled with the server and drained by srv.Close.
+		Context: ctx,
 	}
 	if scheduler != nil {
 		serverOpts.SyncTrigger = scheduler.RunOnce
@@ -152,7 +171,8 @@ func runServe(
 	schedDone := make(chan struct{})
 	go func() {
 		defer close(schedDone)
-		if scheduler != nil {
+		// Automatic background collection is opt-in; manual runs only need SYNC_ENABLED.
+		if scheduler != nil && cfg.SyncScheduleEnabled {
 			scheduler.Run(schedCtx)
 		}
 	}()
@@ -160,12 +180,6 @@ func runServe(
 		stopScheduler()
 		<-schedDone
 	}()
-
-	ln, err := net.Listen("tcp", cfg.ListenAddr())
-	if err != nil {
-		logger.Error("failed to bind HTTP listener", "addr", cfg.ListenAddr(), "error", err)
-		return 1
-	}
 
 	httpServer := &http.Server{
 		Handler:           srv.Handler(),
@@ -436,11 +450,15 @@ func runSync(ctx context.Context, args []string, getenv func(string) string, std
 	}
 
 	var report syncpkg.OnceReport
-	if baseURL := daemonURL(ctx, cfg); baseURL != "" {
+	baseURL, state, probeErr := probeDaemon(ctx, cfg)
+	switch state {
+	case daemonRunning:
 		fmt.Fprintf(stderr, "sync --once: dispatching to running daemon at %s\n", baseURL)
 		report, err = dispatchToDaemon(ctx, baseURL, cfg.SyncIngestToken, req)
-	} else {
+	case daemonAbsent:
 		report, err = runSyncDirect(ctx, cfg, req)
+	default:
+		err = fmt.Errorf("cannot tell whether a mediahub daemon is running (%v); refusing to start an overlapping collector run", probeErr)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "sync: %v\n", err)
@@ -450,6 +468,16 @@ func runSync(ctx context.Context, args []string, getenv func(string) string, std
 }
 
 func runSyncDirect(ctx context.Context, cfg config.Config, req syncpkg.OnceRequest) (syncpkg.OnceReport, error) {
+	// Nothing answered on the loopback port; the daemon lock confirms no serve process
+	// (including one still starting up) owns this database.
+	releaseLock, err := acquireDaemonLock(cfg.DatabasePath)
+	if err != nil {
+		if errors.Is(err, errDaemonLockHeld) {
+			return syncpkg.OnceReport{}, fmt.Errorf("a mediahub daemon holds the database lock but is not answering /api/health: %w", err)
+		}
+		return syncpkg.OnceReport{}, err
+	}
+	defer releaseLock()
 	database, err := db.Open(ctx, db.Options{
 		DataDir: cfg.DataDir, DatabasePath: cfg.DatabasePath, AutoMigrate: true,
 	})
@@ -463,31 +491,49 @@ func runSyncDirect(ctx context.Context, cfg config.Config, req syncpkg.OnceReque
 	return scheduler.RunOnce(ctx, req)
 }
 
-// daemonURL returns the local daemon's base URL when GET /api/health answers, else "".
-func daemonURL(ctx context.Context, cfg config.Config) string {
+type daemonState int
+
+const (
+	daemonRunning      daemonState = iota // /api/health answered 200 {"status":"ok"}
+	daemonAbsent                          // connection refused: positive evidence nothing listens
+	daemonInconclusive                    // timeout, non-200, bad body, or any other error
+)
+
+// healthProbeTimeout bounds the /api/health probe; tests shorten it.
+var healthProbeTimeout = 2 * time.Second
+
+// probeDaemon classifies the local daemon. Only an explicit connection refusal counts as
+// "absent"; anything ambiguous must not be treated as permission to run collectors directly.
+func probeDaemon(ctx context.Context, cfg config.Config) (string, daemonState, error) {
 	host := strings.TrimSpace(cfg.AppHost)
 	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
 		host = "127.0.0.1"
 	}
 	base := "http://" + net.JoinHostPort(host, strconv.Itoa(cfg.AppPort))
-	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, healthProbeTimeout)
 	defer cancel()
 	httpReq, err := http.NewRequestWithContext(probeCtx, http.MethodGet, base+"/api/health", nil)
 	if err != nil {
-		return ""
+		return "", daemonInconclusive, err
 	}
 	resp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
-		return ""
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return "", daemonAbsent, nil
+		}
+		return "", daemonInconclusive, err
 	}
 	defer resp.Body.Close()
 	var body struct {
 		Status string `json:"status"`
 	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) != nil || body.Status != "ok" {
-		return ""
+	if resp.StatusCode != http.StatusOK {
+		return "", daemonInconclusive, fmt.Errorf("GET /api/health returned HTTP %d", resp.StatusCode)
 	}
-	return base
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body); err != nil || body.Status != "ok" {
+		return "", daemonInconclusive, errors.New("GET /api/health returned an unexpected body")
+	}
+	return base, daemonRunning, nil
 }
 
 func dispatchToDaemon(ctx context.Context, baseURL, token string, req syncpkg.OnceRequest) (syncpkg.OnceReport, error) {

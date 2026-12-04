@@ -34,12 +34,17 @@ func (c countingRuntime) Run(_ context.Context, _ string, in syncpkg.CollectInpu
 func useCountingRuntime(t *testing.T) *atomic.Int32 {
 	t.Helper()
 	var calls atomic.Int32
+	useRuntime(t, countingRuntime{&calls})
+	return &calls
+}
+
+func useRuntime(t *testing.T, rt syncpkg.BrowserRuntime) {
+	t.Helper()
 	orig := syncRuntimeFactory
 	syncRuntimeFactory = func(config.Config) syncpkg.RuntimeFactory {
-		return func(sqlc.Connection) syncpkg.BrowserRuntime { return countingRuntime{&calls} }
+		return func(sqlc.Connection) syncpkg.BrowserRuntime { return rt }
 	}
 	t.Cleanup(func() { syncRuntimeFactory = orig })
-	return &calls
 }
 
 func freePort(t *testing.T) int {
@@ -167,7 +172,8 @@ func TestSyncOnceDispatchesToRunningDaemonWithHMAC(t *testing.T) {
 			fstest.MapFS{"index.html": {Data: []byte("ok")}}, nil, &serveOut, &serveErr)
 	}()
 	waitUntil(t, func() bool {
-		return daemonURL(ctx, config.Config{AppHost: "127.0.0.1", AppPort: port}) != ""
+		_, state, _ := probeDaemon(ctx, config.Config{AppHost: "127.0.0.1", AppPort: port})
+		return state == daemonRunning
 	})
 
 	reopened := seedReopen(t, dataDir)
@@ -214,6 +220,10 @@ func TestSyncOnceDispatchesToRunningDaemonWithHMAC(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("serve (with scheduler) did not shut down")
 	}
+}
+
+func configFor(port int) config.Config {
+	return config.Config{AppHost: "127.0.0.1", AppPort: port}
 }
 
 func waitUntil(t *testing.T, cond func() bool) {

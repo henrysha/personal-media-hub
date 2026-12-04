@@ -107,3 +107,42 @@ func TestInternalSyncTrigger_UnavailableWithoutScheduler(t *testing.T) {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
 }
+
+func TestServerCloseCancelsAndDrainsInFlightTriggeredSync(t *testing.T) {
+	const token = "test-sync-ingest-token-with-sufficient-entropy-1234"
+	now := time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
+	started := make(chan struct{})
+	var cleanedUp atomic.Bool
+	lifecycle, cancelLifecycle := context.WithCancel(context.Background())
+	defer cancelLifecycle()
+	srv, _ := newTestServer(t, func(o *ServerOptions) {
+		o.SyncIngestToken = token
+		o.Now = func() time.Time { return now }
+		o.Context = lifecycle
+		o.SyncTrigger = func(ctx context.Context, _ syncpkg.OnceRequest) (syncpkg.OnceReport, error) {
+			close(started)
+			<-ctx.Done()
+			time.Sleep(100 * time.Millisecond) // lease release / collector teardown
+			cleanedUp.Store(true)
+			return syncpkg.OnceReport{}, ctx.Err()
+		}
+	})
+	req := newLocalRequest(http.MethodPost, syncpkg.InternalSyncTriggerPath, `{}`)
+	ts, sig, _ := syncpkg.SignSyncRequest(token, now, http.MethodPost, syncpkg.InternalSyncTriggerPath, []byte(`{}`))
+	req.Header.Set(syncpkg.HeaderSyncTimestamp, ts)
+	req.Header.Set(syncpkg.HeaderSyncSignature, sig)
+	rec := httptest.NewRecorder()
+	handled := make(chan struct{})
+	go func() { srv.Handler().ServeHTTP(rec, req); close(handled) }()
+	<-started
+
+	cancelLifecycle() // server shutdown begins
+	srv.Close()       // must wait for the in-flight sync
+	if !cleanedUp.Load() {
+		t.Fatal("Close returned before the in-flight sync finished its cleanup")
+	}
+	<-handled
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 for a sync cancelled by shutdown", rec.Code)
+	}
+}

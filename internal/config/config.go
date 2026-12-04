@@ -62,7 +62,10 @@ type Config struct {
 	AsideCLIPath         string
 	PlaywrightRunnerPath string
 	SyncEnabled          bool
-	SyncIngestToken      string
+	// SyncScheduleEnabled opts in to automatic background collection under `mediahub serve`.
+	// Manual Sync now and `mediahub sync --once` only need SyncEnabled.
+	SyncScheduleEnabled bool
+	SyncIngestToken     string
 }
 
 // ListenAddr returns the explicit host:port bind address.
@@ -135,6 +138,13 @@ func Load(getenv func(string) string, args []string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid SYNC_ENABLED %q: %w", rawSync, err)
 		}
 		cfg.SyncEnabled = enabled
+	}
+	if rawSchedule := strings.TrimSpace(getenv("SYNC_SCHEDULE_ENABLED")); rawSchedule != "" {
+		enabled, err := strconv.ParseBool(rawSchedule)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid SYNC_SCHEDULE_ENABLED %q: %w", rawSchedule, err)
+		}
+		cfg.SyncScheduleEnabled = enabled
 	}
 
 	if len(args) > 0 {

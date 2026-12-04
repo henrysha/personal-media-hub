@@ -22,14 +22,17 @@ The helper creates `~/Library/Application Support/personal-media-hub/mediahub.en
 ```dotenv
 APP_HOST=127.0.0.1
 APP_PORT=8080
-DATA_DIR=/Users/you/Library/Application Support/personal-media-hub/data
+DATA_DIR='/Users/you/Library/Application Support/personal-media-hub/data'
 AUTH_SECRET=<32+ random characters>
 HOUSEHOLD_PASSWORD_HASH=<output of mediahub hash-password>
 SYNC_ENABLED=true
+SYNC_SCHEDULE_ENABLED=false   # true opts in to automatic background syncs
 BROWSER_RUNTIME=aside
 ASIDE_CLI_PATH=/absolute/path/to/aside
 SYNC_INGEST_TOKEN=<long random token>
 ```
+
+The wrapper **sources** this file under `zsh`, so single-quote any value that contains spaces or shell metacharacters (the default `Application Support` path does). The installer does this for the values it writes (`mediahub.env` is created with `docs/deploy/install-launchd.sh --env-only` if you want only that step).
 
 `SYNC_INGEST_TOKEN` lets `mediahub sync --once` hand work to the running daemon (HMAC-signed, never via a browser session). Keep the env file out of git and backups you share.
 
@@ -56,6 +59,8 @@ tail -f ~/Library/Logs/personal-media-hub/mediahub.err.log          # structured
 
 ## Scheduler behavior
 
+Automatic background collection is **opt-in**: set `SYNC_SCHEDULE_ENABLED=true` (default `false`). Without it, `SYNC_ENABLED=true` still allows **Sync now** and `mediahub sync --once`, but nothing runs in the background, so existing manually configured connections are never silently scheduled.
+
 - On startup, and every minute thereafter, enabled connections are checked per capability against the last `complete`/`partial` run. Defaults: history and progress daily, watchlist weekly. Billing is manual only. Capabilities that are not enabled on a connection are never scheduled.
 - A wall-clock jump (laptop sleep/wake) is detected and logged. Overdue work then runs immediately.
 - Runs that share a `browser_profile_ref` serialize across scheduled and manual **Sync now** triggers. Different profiles run in parallel.
@@ -74,5 +79,6 @@ bin/mediahub sync --once --force --timeout 45m            # every enabled connec
 Use the same environment as the daemon, for example `set -a; . "$HOME/Library/Application Support/personal-media-hub/mediahub.env"; set +a`.
 
 - **Daemon running:** the CLI checks `GET /api/health`, then calls `POST /api/internal/sync-trigger` with an HMAC signature from `SYNC_INGEST_TOKEN`. The run shares the daemon's browser-profile gate and database writer. A missing or wrong token fails with an error, and the CLI does not fall back to direct mode while the daemon is alive.
-- **Daemon stopped:** the CLI opens SQLite directly, takes the fenced lease through `LeaseManager`, runs the collectors, and commits through `LocalDBSyncSink`. It releases the lease afterwards.
+- **Inconclusive probe:** if `/api/health` times out, returns a non-200 status or an unexpected body, or a daemon holds the lock file `<DATA_DIR>/db/mediahub.serve.lock` (held by `mediahub serve` for its whole lifetime) without answering, the CLI fails instead of starting an overlapping collector run.
+- **Daemon stopped** (connection refused and the lock is free): the CLI takes that lock, opens SQLite directly, takes the fenced lease through `LeaseManager`, runs the collectors, and commits through `LocalDBSyncSink`. It releases the lease afterwards.
 - Exit codes: `0` success or nothing due, `1` a run failed, needs auth, or errored, `2` usage error.

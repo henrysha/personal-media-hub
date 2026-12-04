@@ -33,7 +33,7 @@ Self-hosted personal and household web/PWA application for discovering movies an
 
 Use **Settings → Integrations** to add a connection, enable capabilities, and map provider profiles to local profiles. Local collection requires `SYNC_ENABLED=true`, a dedicated browser profile ID on the connection, and reviewed scripts under `collectors/` at the paths declared in the runtime registry. Set `BROWSER_RUNTIME=aside` and an absolute `ASIDE_CLI_PATH` for Aside, or `BROWSER_RUNTIME=playwright` and an absolute `PLAYWRIGHT_RUNNER_PATH` for a Playwright runner that implements the collector protocol. The HTML fixtures under `testdata/collectors/` are parser references. [Runtime registry](internal/sync/runtime.go)
 
-Under `mediahub serve`, an in-process scheduler refreshes enabled connections (daily history/progress, weekly watchlist) and pauses on `auth_required` or `circuit_open`. Run `mediahub sync --once` for a one-shot pass. See [macOS launchd setup](docs/macos-launchd.md).
+With `SYNC_SCHEDULE_ENABLED=true` (opt-in; default `false`), `mediahub serve`'s in-process scheduler refreshes enabled connections (daily history/progress, weekly watchlist) and pauses on `auth_required` or `circuit_open`. Run `mediahub sync --once` for a one-shot pass. See [macOS launchd setup](docs/macos-launchd.md).
 
 After **Sync now**, check the connection card for the result. A mass-drop warning preserves the proposed removals for review. Choose **Confirm removals** to apply the pending proposal or **Discard removals and reset** to leave the provider list intact and resume collection. Assign or dismiss shared and unmapped viewings in **History → Unmapped inbox**. Promote provider titles from **Library → Provider watchlists** to add them to the local watchlist.
 
