@@ -493,7 +493,7 @@ Streaming web apps routinely render `0` items—or a truncated DOM—during A/B 
 
 ### 8.4 Schedule and `launchd` reliability
 
-`mediahub serve` runs as a single user-level macOS `launchd` LaunchAgent (`KeepAlive = true`) when browser collection requires an interactive GUI login session. Its in-process scheduler checks due jobs on startup and after macOS wake notifications (`LastSuccessAt` + configured interval: manual `Sync now` initially, then optional daily history/progress and weekly watchlist refreshes), running browser collectors serially with bounded exponential backoff on transient errors and immediate pause on `auth_required` or `circuit_open`. One-shot CLI runs (`mediahub sync --once`) call the running daemon's local API or, if stopped, acquire the same SQLite fenced lease directly.
+`mediahub serve` runs as a single user-level macOS `launchd` LaunchAgent (`KeepAlive = true`) when browser collection requires an interactive GUI login session. When `SYNC_SCHEDULE_ENABLED=true` (explicit opt-in, default `false`), its in-process scheduler checks due jobs on startup and after macOS wake notifications (`LastSuccessAt` + configured interval: manual `Sync now` initially, then optional daily history/progress and weekly watchlist refreshes), running browser collectors serially with bounded exponential backoff on transient errors and immediate pause on `auth_required` or `circuit_open`. One-shot CLI runs (`mediahub sync --once`) call the running daemon's local API or, if stopped, acquire the same SQLite fenced lease directly. The daemon dispatch uses the loopback `POST /api/internal/sync-trigger` endpoint, authenticated by the same `SYNC_INGEST_TOKEN` HMAC as `/api/internal/sync-results` and never by a browser session. See [macOS launchd setup](macos-launchd.md).
 
 ## 9. Recommendation engine
 
@@ -664,6 +664,7 @@ DEFAULT_TIMEZONE=America/New_York
 BROWSER_RUNTIME=disabled
 ASIDE_CLI_PATH=
 SYNC_ENABLED=false
+SYNC_SCHEDULE_ENABLED=false
 SYNC_INGEST_TOKEN=
 ```
 

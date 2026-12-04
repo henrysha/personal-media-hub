@@ -43,7 +43,16 @@ func Capabilities(conn sqlc.Connection) ([]Capability, error) {
 	return caps, err
 }
 
+// Run collects every enabled capability of the connection.
 func (r ManualRunner) Run(ctx context.Context, connectionID string) ([]CommitSummary, error) {
+	return r.RunCapabilities(ctx, connectionID, nil)
+}
+
+// RunCapabilities collects only the listed capabilities (all enabled ones when
+// only is empty). Requested capabilities that are not enabled on the connection
+// yield ErrCapabilityDisabled. Every run, scheduled or manual, passes through the
+// process-wide browser-profile gate so runs sharing a browser_profile_ref serialize.
+func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, only []Capability) ([]CommitSummary, error) {
 	if r.DB == nil {
 		return nil, ErrRuntimeUnavailable
 	}
@@ -91,6 +100,18 @@ func (r ManualRunner) Run(ctx context.Context, connectionID string) ([]CommitSum
 	runtime, caps, err := r.ready(conn)
 	if err != nil {
 		return nil, err
+	}
+	if len(only) > 0 {
+		filtered := make([]Capability, 0, len(only))
+		for _, c := range caps {
+			if slices.Contains(only, c) {
+				filtered = append(filtered, c)
+			}
+		}
+		if len(filtered) == 0 {
+			return nil, ErrCapabilityDisabled
+		}
+		caps = filtered
 	}
 	profiles, err := q.ListProviderProfilesByConnection(ctx, conn.ID)
 	if err != nil {

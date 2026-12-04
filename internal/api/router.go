@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -62,6 +63,16 @@ type ServerOptions struct {
 	SyncIngestToken string
 	SyncSink        syncpkg.SyncSink
 	SyncRuntime     syncpkg.RuntimeFactory
+	// SyncTrigger serves the HMAC-authenticated POST /api/internal/sync-trigger used by
+	// `mediahub sync --once`. When nil the endpoint answers 503.
+	SyncTrigger func(ctx context.Context, req syncpkg.OnceRequest) (syncpkg.OnceReport, error)
+	// OnManualSync is called when a user starts POST /api/connections/{id}/sync so the
+	// scheduler can reset that connection's retry backoff.
+	OnManualSync func(connectionID string)
+	// Context is the server lifecycle: cancelling it (or calling Close) cancels in-flight
+	// HTTP-triggered syncs, and Close waits for them to finish their lease cleanup.
+	// Defaults to context.Background().
+	Context context.Context
 }
 
 // Server holds the HTTP router, Huma OpenAPI 3.1 contract, auth, and catalog services.
@@ -89,6 +100,14 @@ type Server struct {
 	syncIngestToken       string
 	syncSink              syncpkg.SyncSink
 	manualSync            syncpkg.ManualRunner
+	syncTrigger           func(ctx context.Context, req syncpkg.OnceRequest) (syncpkg.OnceReport, error)
+	onManualSync          func(connectionID string)
+
+	lifecycle       context.Context
+	cancelLifecycle context.CancelFunc
+	syncMu          sync.Mutex
+	syncClosed      bool
+	syncWG          sync.WaitGroup
 }
 
 // HealthOutput is the response envelope for GET /api/health.
@@ -207,7 +226,15 @@ func NewServer(opts ServerOptions) *Server {
 		syncSink = syncpkg.NewLocalDBSyncSink(opts.DB, opts.Now)
 	}
 
+	lifecycleParent := opts.Context
+	if lifecycleParent == nil {
+		lifecycleParent = context.Background()
+	}
+	lifecycle, cancelLifecycle := context.WithCancel(lifecycleParent)
+
 	srv := &Server{
+		lifecycle:             lifecycle,
+		cancelLifecycle:       cancelLifecycle,
 		db:                    opts.DB,
 		backupDir:             opts.BackupDir,
 		sessions:              sessions,
@@ -228,6 +255,8 @@ func NewServer(opts ServerOptions) *Server {
 		defaultTimezone:       opts.DefaultTimezone,
 		syncIngestToken:       opts.SyncIngestToken,
 		syncSink:              syncSink,
+		syncTrigger:           opts.SyncTrigger,
+		onManualSync:          opts.OnManualSync,
 	}
 
 	srv.manualSync = syncpkg.ManualRunner{DB: opts.DB, Sink: syncSink, Runtime: opts.SyncRuntime, Now: srv.clock, Timezone: opts.DefaultTimezone}
@@ -280,11 +309,39 @@ func (s *Server) Close() {
 	if s == nil {
 		return
 	}
+	s.syncMu.Lock()
+	s.syncClosed = true
+	s.syncMu.Unlock()
+	if s.cancelLifecycle != nil {
+		s.cancelLifecycle()
+	}
+	s.syncWG.Wait()
 	if s.ownsPosterPrefetcher && s.posterPrefetcher != nil {
 		s.posterPrefetcher.Stop()
 	}
 	if s.ownsHydrator && s.hydrator != nil {
 		s.hydrator.Stop()
+	}
+}
+
+// beginSync derives a context for an HTTP-triggered sync from the request and the server
+// lifecycle and registers it so Close can cancel and drain it. The returned func must be called
+// when the sync (including its deferred lease release) has finished.
+func (s *Server) beginSync(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	s.syncMu.Lock()
+	if s.syncClosed || s.lifecycle == nil || s.lifecycle.Err() != nil {
+		s.syncMu.Unlock()
+		cancel()
+		return ctx, func() {}
+	}
+	s.syncWG.Add(1)
+	s.syncMu.Unlock()
+	stop := context.AfterFunc(s.lifecycle, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+		s.syncWG.Done()
 	}
 }
 
