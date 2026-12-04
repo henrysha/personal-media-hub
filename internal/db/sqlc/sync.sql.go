@@ -520,6 +520,31 @@ func (q *Queries) GetProviderProfileByExternalKey(ctx context.Context, arg GetPr
 	return i, err
 }
 
+const getSyncReviewRecord = `-- name: GetSyncReviewRecord :one
+SELECT id, import_job_id, sync_run_id, target_profile_id, provider_profile_id, source_key, sanitized_payload_json, payload_sha256, match_status, matched_title_id, matched_episode_id, created_at, resolved_at FROM import_records WHERE id = ? AND sync_run_id IS NOT NULL
+`
+
+func (q *Queries) GetSyncReviewRecord(ctx context.Context, id string) (ImportRecord, error) {
+	row := q.db.QueryRowContext(ctx, getSyncReviewRecord, id)
+	var i ImportRecord
+	err := row.Scan(
+		&i.ID,
+		&i.ImportJobID,
+		&i.SyncRunID,
+		&i.TargetProfileID,
+		&i.ProviderProfileID,
+		&i.SourceKey,
+		&i.SanitizedPayloadJson,
+		&i.PayloadSha256,
+		&i.MatchStatus,
+		&i.MatchedTitleID,
+		&i.MatchedEpisodeID,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
 const getSyncRun = `-- name: GetSyncRun :one
 SELECT id, connection_id, lease_token, capability, started_at, finished_at, status, checkpoint_cursor, counts_json, warnings_json, sanitized_error, commit_payload_sha256, commit_receipt_json, proposed_removals_json
 FROM sync_runs
@@ -581,9 +606,9 @@ func (q *Queries) GetUnmappedEvent(ctx context.Context, id string) (WatchEvent, 
 const insertProviderWatchEvent = `-- name: InsertProviderWatchEvent :execrows
 INSERT INTO watch_events (
     id, profile_id, provider_profile_id, title_id, episode_id, provider_id, sync_run_id,
-    source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, created_at
+    source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, created_at, import_record_id
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, 'collector', ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, 'collector', ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING
 `
 
@@ -601,6 +626,7 @@ type InsertProviderWatchEventParams struct {
 	ProgressSeconds   sql.NullInt64  `json:"progress_seconds"`
 	CompletionState   string         `json:"completion_state"`
 	CreatedAt         string         `json:"created_at"`
+	ImportRecordID    sql.NullString `json:"import_record_id"`
 }
 
 func (q *Queries) InsertProviderWatchEvent(ctx context.Context, arg InsertProviderWatchEventParams) (int64, error) {
@@ -618,11 +644,53 @@ func (q *Queries) InsertProviderWatchEvent(ctx context.Context, arg InsertProvid
 		arg.ProgressSeconds,
 		arg.CompletionState,
 		arg.CreatedAt,
+		arg.ImportRecordID,
 	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const insertReviewedWatchlistItem = `-- name: InsertReviewedWatchlistItem :exec
+INSERT INTO provider_watchlist_items (
+    id, provider_profile_id, title_id, external_item_key, first_seen_at, last_seen_at, last_sync_run_id
+) VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(provider_profile_id, title_id) DO UPDATE SET
+    external_item_key = COALESCE(excluded.external_item_key, provider_watchlist_items.external_item_key),
+    last_seen_at = excluded.last_seen_at,
+    removed_at = NULL,
+    last_sync_run_id = excluded.last_sync_run_id
+WHERE provider_watchlist_items.last_seen_at <= excluded.last_seen_at
+  AND (provider_watchlist_items.removed_at IS NULL OR provider_watchlist_items.removed_at < excluded.last_seen_at)
+  AND (
+      provider_watchlist_items.last_sync_run_id IS NULL
+      OR (SELECT lease_token FROM sync_runs WHERE id = provider_watchlist_items.last_sync_run_id)
+         < (SELECT lease_token FROM sync_runs WHERE id = excluded.last_sync_run_id)
+  )
+`
+
+type InsertReviewedWatchlistItemParams struct {
+	ID                string         `json:"id"`
+	ProviderProfileID string         `json:"provider_profile_id"`
+	TitleID           string         `json:"title_id"`
+	ExternalItemKey   sql.NullString `json:"external_item_key"`
+	FirstSeenAt       string         `json:"first_seen_at"`
+	LastSeenAt        string         `json:"last_seen_at"`
+	LastSyncRunID     sql.NullString `json:"last_sync_run_id"`
+}
+
+func (q *Queries) InsertReviewedWatchlistItem(ctx context.Context, arg InsertReviewedWatchlistItemParams) error {
+	_, err := q.db.ExecContext(ctx, insertReviewedWatchlistItem,
+		arg.ID,
+		arg.ProviderProfileID,
+		arg.TitleID,
+		arg.ExternalItemKey,
+		arg.FirstSeenAt,
+		arg.LastSeenAt,
+		arg.LastSyncRunID,
+	)
+	return err
 }
 
 const listActiveProviderWatchlistItems = `-- name: ListActiveProviderWatchlistItems :many
@@ -740,6 +808,65 @@ func (q *Queries) ListImportRecordsBySyncRun(ctx context.Context, syncRunID sql.
 			&i.MatchedEpisodeID,
 			&i.CreatedAt,
 			&i.ResolvedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingRemovalItems = `-- name: ListPendingRemovalItems :many
+SELECT wi.id, mt.title, mt.type, pp.display_name AS provider_profile,
+       pp.profile_id, p.pin_hash
+FROM sync_runs r
+JOIN connections c ON c.id = r.connection_id AND c.pending_removal_run_id = r.id
+JOIN json_each(r.proposed_removals_json) AS proposal
+JOIN provider_watchlist_items wi ON wi.id = json_extract(proposal.value, '$.id')
+    AND wi.removed_at IS NULL AND wi.last_sync_run_id IS json_extract(proposal.value, '$.previous_run_id')
+JOIN provider_profiles pp ON pp.id = wi.provider_profile_id
+JOIN media_titles mt ON mt.id = wi.title_id
+LEFT JOIN profiles p ON p.id = pp.profile_id
+WHERE r.id = ?1 AND c.id = ?2 AND pp.connection_id = c.id
+ORDER BY pp.display_name, mt.title, wi.id
+`
+
+type ListPendingRemovalItemsParams struct {
+	RunID        string `json:"run_id"`
+	ConnectionID string `json:"connection_id"`
+}
+
+type ListPendingRemovalItemsRow struct {
+	ID              string         `json:"id"`
+	Title           string         `json:"title"`
+	Type            string         `json:"type"`
+	ProviderProfile string         `json:"provider_profile"`
+	ProfileID       sql.NullString `json:"profile_id"`
+	PinHash         sql.NullString `json:"pin_hash"`
+}
+
+func (q *Queries) ListPendingRemovalItems(ctx context.Context, arg ListPendingRemovalItemsParams) ([]ListPendingRemovalItemsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingRemovalItems, arg.RunID, arg.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPendingRemovalItemsRow{}
+	for rows.Next() {
+		var i ListPendingRemovalItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Type,
+			&i.ProviderProfile,
+			&i.ProfileID,
+			&i.PinHash,
 		); err != nil {
 			return nil, err
 		}
@@ -896,33 +1023,57 @@ func (q *Queries) ListProviderProfilesByConnection(ctx context.Context, connecti
 	return items, nil
 }
 
-const listRemovalProposalProfiles = `-- name: ListRemovalProposalProfiles :many
-SELECT DISTINCT pp.profile_id
-FROM sync_runs r, json_each(r.proposed_removals_json) AS proposal
-JOIN provider_watchlist_items wi ON wi.id = json_extract(proposal.value, '$.id')
-JOIN provider_profiles pp ON pp.id = wi.provider_profile_id
-WHERE r.id = ? AND r.connection_id = ?2
-  AND pp.connection_id = ?2 AND pp.is_shared = 0 AND pp.profile_id IS NOT NULL
+const listSyncReviewRecords = `-- name: ListSyncReviewRecords :many
+SELECT ir.id, ir.sync_run_id, ir.sanitized_payload_json, ir.target_profile_id,
+       r.capability, c.provider_id, COALESCE(pp.display_name, '') AS provider_profile,
+       pp.profile_id AS current_profile_id, saved.pin_hash AS target_pin_hash, current.pin_hash AS current_pin_hash
+FROM import_records ir
+JOIN sync_runs r ON r.id = ir.sync_run_id
+JOIN connections c ON c.id = r.connection_id
+LEFT JOIN provider_profiles pp ON pp.id = ir.provider_profile_id AND pp.connection_id = c.id
+LEFT JOIN profiles saved ON saved.id = ir.target_profile_id
+LEFT JOIN profiles current ON current.id = pp.profile_id
+WHERE ir.match_status = 'needs_review'
+ORDER BY ir.created_at DESC, ir.id
 `
 
-type ListRemovalProposalProfilesParams struct {
-	ID           string `json:"id"`
-	ConnectionID string `json:"connection_id"`
+type ListSyncReviewRecordsRow struct {
+	ID                   string         `json:"id"`
+	SyncRunID            sql.NullString `json:"sync_run_id"`
+	SanitizedPayloadJson string         `json:"sanitized_payload_json"`
+	TargetProfileID      sql.NullString `json:"target_profile_id"`
+	Capability           string         `json:"capability"`
+	ProviderID           string         `json:"provider_id"`
+	ProviderProfile      string         `json:"provider_profile"`
+	CurrentProfileID     sql.NullString `json:"current_profile_id"`
+	TargetPinHash        sql.NullString `json:"target_pin_hash"`
+	CurrentPinHash       sql.NullString `json:"current_pin_hash"`
 }
 
-func (q *Queries) ListRemovalProposalProfiles(ctx context.Context, arg ListRemovalProposalProfilesParams) ([]sql.NullString, error) {
-	rows, err := q.db.QueryContext(ctx, listRemovalProposalProfiles, arg.ID, arg.ConnectionID)
+func (q *Queries) ListSyncReviewRecords(ctx context.Context) ([]ListSyncReviewRecordsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSyncReviewRecords)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []sql.NullString{}
+	items := []ListSyncReviewRecordsRow{}
 	for rows.Next() {
-		var profile_id sql.NullString
-		if err := rows.Scan(&profile_id); err != nil {
+		var i ListSyncReviewRecordsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SyncRunID,
+			&i.SanitizedPayloadJson,
+			&i.TargetProfileID,
+			&i.Capability,
+			&i.ProviderID,
+			&i.ProviderProfile,
+			&i.CurrentProfileID,
+			&i.TargetPinHash,
+			&i.CurrentPinHash,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, profile_id)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1355,6 +1506,33 @@ type SetRunProposedRemovalsParams struct {
 func (q *Queries) SetRunProposedRemovals(ctx context.Context, arg SetRunProposedRemovalsParams) error {
 	_, err := q.db.ExecContext(ctx, setRunProposedRemovals, arg.ProposedRemovalsJson, arg.ID)
 	return err
+}
+
+const setSyncReviewResolution = `-- name: SetSyncReviewResolution :execrows
+UPDATE import_records SET match_status = ?, matched_title_id = ?, matched_episode_id = ?, resolved_at = ?
+WHERE id = ? AND sync_run_id IS NOT NULL AND match_status = 'needs_review'
+`
+
+type SetSyncReviewResolutionParams struct {
+	MatchStatus      string         `json:"match_status"`
+	MatchedTitleID   sql.NullString `json:"matched_title_id"`
+	MatchedEpisodeID sql.NullString `json:"matched_episode_id"`
+	ResolvedAt       sql.NullString `json:"resolved_at"`
+	ID               string         `json:"id"`
+}
+
+func (q *Queries) SetSyncReviewResolution(ctx context.Context, arg SetSyncReviewResolutionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setSyncReviewResolution,
+		arg.MatchStatus,
+		arg.MatchedTitleID,
+		arg.MatchedEpisodeID,
+		arg.ResolvedAt,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateConnectionConfig = `-- name: UpdateConnectionConfig :one

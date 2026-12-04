@@ -70,10 +70,12 @@ type Querier interface {
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (Session, error)
 	GetSetting(ctx context.Context, key string) (Setting, error)
 	GetSubscription(ctx context.Context, id string) (Subscription, error)
+	GetSyncReviewRecord(ctx context.Context, id string) (ImportRecord, error)
 	GetSyncRun(ctx context.Context, id string) (SyncRun, error)
 	GetUnmappedEvent(ctx context.Context, id string) (WatchEvent, error)
 	GetWatchEvent(ctx context.Context, id string) (WatchEvent, error)
 	InsertProviderWatchEvent(ctx context.Context, arg InsertProviderWatchEventParams) (int64, error)
+	InsertReviewedWatchlistItem(ctx context.Context, arg InsertReviewedWatchlistItemParams) error
 	ListActiveProviderWatchlistItems(ctx context.Context, providerProfileID string) ([]ProviderWatchlistItem, error)
 	ListActiveWatchEventsByProfile(ctx context.Context, profileID sql.NullString) ([]WatchEvent, error)
 	ListActiveWatchEventsByProfileTitle(ctx context.Context, arg ListActiveWatchEventsByProfileTitleParams) ([]WatchEvent, error)
@@ -98,6 +100,7 @@ type Querier interface {
 	ListLibraryEntriesByProfile(ctx context.Context, profileID string) ([]LibraryEntry, error)
 	ListLibraryRowsByProfile(ctx context.Context, profileID string) ([]ListLibraryRowsByProfileRow, error)
 	ListMediaTitles(ctx context.Context) ([]MediaTitle, error)
+	ListPendingRemovalItems(ctx context.Context, arg ListPendingRemovalItemsParams) ([]ListPendingRemovalItemsRow, error)
 	ListPlaybackSnapshotsByProviderProfile(ctx context.Context, arg ListPlaybackSnapshotsByProviderProfileParams) ([]PlaybackSnapshot, error)
 	ListProfileMembers(ctx context.Context, householdProfileID string) ([]Profile, error)
 	ListProfileProviderWatchlist(ctx context.Context, profileID sql.NullString) ([]ListProfileProviderWatchlistRow, error)
@@ -105,12 +108,12 @@ type Querier interface {
 	ListProviderProfilesByConnection(ctx context.Context, connectionID string) ([]ProviderProfile, error)
 	ListProviderTMDBMappings(ctx context.Context, region string) ([]ProviderTmdbMapping, error)
 	ListProviders(ctx context.Context) ([]Provider, error)
-	ListRemovalProposalProfiles(ctx context.Context, arg ListRemovalProposalProfilesParams) ([]sql.NullString, error)
 	ListSettings(ctx context.Context) ([]Setting, error)
 	ListSubscriptionAvailabilityForRegion(ctx context.Context, region string) ([]ListSubscriptionAvailabilityForRegionRow, error)
 	ListSubscriptionEntitlements(ctx context.Context, subscriptionID string) ([]SubscriptionEntitlement, error)
 	ListSubscriptionPricePeriods(ctx context.Context, subscriptionID string) ([]SubscriptionPricePeriod, error)
 	ListSubscriptions(ctx context.Context) ([]Subscription, error)
+	ListSyncReviewRecords(ctx context.Context) ([]ListSyncReviewRecordsRow, error)
 	ListSyncRunsByConnection(ctx context.Context, arg ListSyncRunsByConnectionParams) ([]SyncRun, error)
 	ListUnmappedEvents(ctx context.Context, arg ListUnmappedEventsParams) ([]ListUnmappedEventsRow, error)
 	MapProviderProfile(ctx context.Context, arg MapProviderProfileParams) (ProviderProfile, error)
@@ -128,6 +131,7 @@ type Querier interface {
 	SetConnectionPendingRemoval(ctx context.Context, arg SetConnectionPendingRemovalParams) error
 	SetProviderProfileMapping(ctx context.Context, arg SetProviderProfileMappingParams) (ProviderProfile, error)
 	SetRunProposedRemovals(ctx context.Context, arg SetRunProposedRemovalsParams) error
+	SetSyncReviewResolution(ctx context.Context, arg SetSyncReviewResolutionParams) (int64, error)
 	SupersedeWatchEvent(ctx context.Context, arg SupersedeWatchEventParams) error
 	TouchLibraryEntry(ctx context.Context, arg TouchLibraryEntryParams) error
 	UpdateConnectionConfig(ctx context.Context, arg UpdateConnectionConfigParams) (Connection, error)

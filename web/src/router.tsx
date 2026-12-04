@@ -42,6 +42,7 @@ import { ActiveProfileContext } from './hooks/useLibrary';
 const IntegrationsPanel = lazy(() => import('./components/IntegrationsPanel').then((m) => ({ default: m.IntegrationsPanel })));
 const UnmappedHistory = lazy(() => import('./components/UnmappedHistory').then((m) => ({ default: m.UnmappedHistory })));
 const ProviderWatchlist = lazy(() => import('./components/ProviderWatchlist').then((m) => ({ default: m.ProviderWatchlist })));
+const SyncReview = lazy(() => import("./components/SyncReview").then((m) => ({ default: m.SyncReview })));
 
 const navItems = [
   { to: '/', label: 'Home' },
@@ -456,7 +457,7 @@ const libraryRoute = createRoute({
 const historyRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/history',
-  component: () => <ViewSwitcher label="History views" views={[["Profile history", <HistoryPage />], ["Unmapped inbox", <UnmappedHistory />]]} />,
+  component: () => <ViewSwitcher label="History views" views={[["Profile history", <HistoryPage />], ["Unmapped inbox", <UnmappedHistory />], ["Collector review", <SyncReview />]]} />,
 });
 
 const subscriptionsRoute = createRoute({
@@ -468,7 +469,7 @@ const subscriptionsRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings',
-  component: () => <ViewSwitcher label="Settings views" views={[["Backups and imports", <ImportsPage />], ["Integrations", <IntegrationsPanel />]]} />,
+  component: () => <ViewSwitcher label="Settings views" views={[["Backups and imports", <ImportsPage />], ["Integrations", <IntegrationsPanel />], ["Collector review", <SyncReview />]]} />,
 });
 
 const routeTree = rootRoute.addChildren([

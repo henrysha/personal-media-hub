@@ -64,11 +64,18 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	if _, err := sink.Commit(ctx, fence, syncpkg.ValidatedBatch{
 		SyncRunID: runID, Capability: syncpkg.CapabilityWatchlist,
 		StartedAt: now, FinishedAt: now, Status: syncpkg.StatusComplete,
-		Assertion:         &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/list"},
-		ProviderProfiles:  []syncpkg.ProviderProfileObservation{{ExternalProfileKey: "main"}},
-		StagedRecords:     []syncpkg.StagedObservation{{SourceKey: "item", ExternalProfileKey: "main", SanitizedPayloadJSON: json.RawMessage(`{"item":true}`)}},
+		Assertion:        &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/list"},
+		ProviderProfiles: []syncpkg.ProviderProfileObservation{{ExternalProfileKey: "main"}},
+		StagedRecords:    []syncpkg.StagedObservation{{SourceKey: "item", ExternalProfileKey: "main", SanitizedPayloadJSON: json.RawMessage(`{"item":true}`)}},
+		WatchlistItems:   []syncpkg.WatchlistObservation{{ExternalProfileKey: "main", TitleID: titleID}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sink.Commit(ctx, fence, syncpkg.ValidatedBatch{
+		SyncRunID: "archive-progress-run", Capability: syncpkg.CapabilityProgress,
+		StartedAt: now, FinishedAt: now, Status: syncpkg.StatusComplete,
+		Assertion:         &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://example.com/progress"},
 		PlaybackSnapshots: []syncpkg.PlaybackSnapshotObservation{{ExternalProfileKey: "main", TitleID: titleID}},
-		WatchlistItems:    []syncpkg.WatchlistObservation{{ExternalProfileKey: "main", TitleID: titleID}},
 	}); err != nil {
 		t.Fatal(err)
 	}

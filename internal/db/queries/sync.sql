@@ -301,9 +301,9 @@ SELECT EXISTS (
 -- name: InsertProviderWatchEvent :execrows
 INSERT INTO watch_events (
     id, profile_id, provider_profile_id, title_id, episode_id, provider_id, sync_run_id,
-    source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, created_at
+    source, external_event_key, watched_date, watched_at, progress_seconds, completion_state, created_at, import_record_id
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, 'collector', ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, 'collector', ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING;
 
 -- name: ListUnmappedEvents :many
@@ -355,10 +355,53 @@ UPDATE sync_runs SET counts_json = ?, commit_receipt_json = ? WHERE id = ?;
 SELECT DISTINCT title_id FROM media_title_aliases
 WHERE normalized_alias = ? LIMIT 2;
 
--- name: ListRemovalProposalProfiles :many
-SELECT DISTINCT pp.profile_id
-FROM sync_runs r, json_each(r.proposed_removals_json) AS proposal
+-- name: ListPendingRemovalItems :many
+SELECT wi.id, mt.title, mt.type, pp.display_name AS provider_profile,
+       pp.profile_id, p.pin_hash
+FROM sync_runs r
+JOIN connections c ON c.id = r.connection_id AND c.pending_removal_run_id = r.id
+JOIN json_each(r.proposed_removals_json) AS proposal
 JOIN provider_watchlist_items wi ON wi.id = json_extract(proposal.value, '$.id')
+    AND wi.removed_at IS NULL AND wi.last_sync_run_id IS json_extract(proposal.value, '$.previous_run_id')
 JOIN provider_profiles pp ON pp.id = wi.provider_profile_id
-WHERE r.id = ? AND r.connection_id = sqlc.arg(connection_id)
-  AND pp.connection_id = sqlc.arg(connection_id) AND pp.is_shared = 0 AND pp.profile_id IS NOT NULL;
+JOIN media_titles mt ON mt.id = wi.title_id
+LEFT JOIN profiles p ON p.id = pp.profile_id
+WHERE r.id = sqlc.arg(run_id) AND c.id = sqlc.arg(connection_id) AND pp.connection_id = c.id
+ORDER BY pp.display_name, mt.title, wi.id;
+
+-- name: ListSyncReviewRecords :many
+SELECT ir.id, ir.sync_run_id, ir.sanitized_payload_json, ir.target_profile_id,
+       r.capability, c.provider_id, COALESCE(pp.display_name, '') AS provider_profile,
+       pp.profile_id AS current_profile_id, saved.pin_hash AS target_pin_hash, current.pin_hash AS current_pin_hash
+FROM import_records ir
+JOIN sync_runs r ON r.id = ir.sync_run_id
+JOIN connections c ON c.id = r.connection_id
+LEFT JOIN provider_profiles pp ON pp.id = ir.provider_profile_id AND pp.connection_id = c.id
+LEFT JOIN profiles saved ON saved.id = ir.target_profile_id
+LEFT JOIN profiles current ON current.id = pp.profile_id
+WHERE ir.match_status = 'needs_review'
+ORDER BY ir.created_at DESC, ir.id;
+
+-- name: GetSyncReviewRecord :one
+SELECT * FROM import_records WHERE id = ? AND sync_run_id IS NOT NULL;
+
+-- name: SetSyncReviewResolution :execrows
+UPDATE import_records SET match_status = ?, matched_title_id = ?, matched_episode_id = ?, resolved_at = ?
+WHERE id = ? AND sync_run_id IS NOT NULL AND match_status = 'needs_review';
+
+-- name: InsertReviewedWatchlistItem :exec
+INSERT INTO provider_watchlist_items (
+    id, provider_profile_id, title_id, external_item_key, first_seen_at, last_seen_at, last_sync_run_id
+) VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(provider_profile_id, title_id) DO UPDATE SET
+    external_item_key = COALESCE(excluded.external_item_key, provider_watchlist_items.external_item_key),
+    last_seen_at = excluded.last_seen_at,
+    removed_at = NULL,
+    last_sync_run_id = excluded.last_sync_run_id
+WHERE provider_watchlist_items.last_seen_at <= excluded.last_seen_at
+  AND (provider_watchlist_items.removed_at IS NULL OR provider_watchlist_items.removed_at < excluded.last_seen_at)
+  AND (
+      provider_watchlist_items.last_sync_run_id IS NULL
+      OR (SELECT lease_token FROM sync_runs WHERE id = provider_watchlist_items.last_sync_run_id)
+         < (SELECT lease_token FROM sync_runs WHERE id = excluded.last_sync_run_id)
+  );

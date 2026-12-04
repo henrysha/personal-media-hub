@@ -120,6 +120,7 @@ function ConnectionCard({ connection, name, profiles }: { connection: Connection
     queryFn: ({ signal }) => getSyncRun(pendingId!, signal),
     enabled: Boolean(pendingId) && !offline,
     retry: false,
+    gcTime: 0,
   });
   const refresh = async () => {
     await Promise.all([
@@ -127,6 +128,7 @@ function ConnectionCard({ connection, name, profiles }: { connection: Connection
       queryClient.invalidateQueries({ queryKey: ['connection-profiles', connection.id] }),
       queryClient.invalidateQueries({ queryKey: ['provider-watchlist'] }),
       queryClient.invalidateQueries({ queryKey: ['unmapped-history'] }),
+      queryClient.invalidateQueries({ queryKey: ['sync-review'] }),
       invalidateTracking(),
     ]);
   };
@@ -138,6 +140,7 @@ function ConnectionCard({ connection, name, profiles }: { connection: Connection
   });
   const busy = offline || update.isPending || sync.isPending || map.isPending;
   const breakerOpen = connection.health_state === 'circuit_open' || Boolean(pendingId);
+  const proposedCount = (proposal.data?.proposed_removals?.length ?? 0) + (proposal.data?.locked_removal_count ?? 0);
   return (
     <article className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -161,13 +164,23 @@ function ConnectionCard({ connection, name, profiles }: { connection: Connection
         <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
           {pendingId && (
             <p className="text-sm text-amber-100">
-              {proposal.data ? `${proposal.data.counts?.watchlist_pending ?? 0} provider watchlist removals awaiting review.` : 'Provider watchlist removals are awaiting review.'}
+              {proposal.data ? `${proposedCount} provider watchlist removals awaiting review.` : 'Provider watchlist removals are awaiting review.'}
             </p>
           )}
           {proposal.isError && <ErrorAlert message={errorMessage(proposal.error, 'Could not load the removal proposal.')} />}
+          {proposal.data?.proposed_removals?.length ? (
+            <ul aria-label="Proposed removals" className="max-h-56 space-y-1 overflow-auto text-sm text-amber-100">
+              {proposal.data.proposed_removals.map((item) => (
+                <li key={item.id}><span className="font-medium">{item.title}</span> · {item.type === 'tv' ? 'Series' : 'Movie'} · {item.provider_profile}</li>
+              ))}
+            </ul>
+          ) : null}
+          {Boolean(proposal.data?.locked_removal_count) && (
+            <p className="text-sm text-amber-100">{proposal.data?.locked_removal_count} removals hidden. Unlock the affected profiles to review and confirm.</p>
+          )}
           <div className="flex flex-wrap gap-2">
             {pendingId && (
-              <button className={button} disabled={busy || !proposal.data?.removal_pending}
+              <button className={button} disabled={busy || !proposal.data?.removal_pending || Boolean(proposal.data.locked_removal_count)}
                 onClick={() => update.mutate({ circuit_action: 'confirm', run_id: pendingId })}>
                 Confirm removals
               </button>

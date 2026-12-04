@@ -735,6 +735,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sync/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List collector catalog matches awaiting review */
+        get: operations["list-sync-review"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sync/review/{recordId}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve or skip a staged collector observation */
+        post: operations["resolve-sync-review"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/titles/tmdb/{mediaType}/{tmdbId}": {
         parameters: {
             query?: never;
@@ -1426,6 +1460,13 @@ export interface components {
             /** @description Last update timestamp (UTC RFC3339) */
             updated_at: string;
         };
+        ProposedRemovalDTO: {
+            id: string;
+            provider_profile: string;
+            title: string;
+            /** @enum {string} */
+            type: "movie" | "tv";
+        };
         ProviderDTO: {
             account_url?: string;
             display_name: string;
@@ -1558,6 +1599,11 @@ export interface components {
             rewatch: boolean;
             /** @description Stale-only entitled candidates separated from confirmed subscription-only recommendations */
             stale_items: components["schemas"]["RecommendationItemDTO"][] | null;
+        };
+        ResolveSyncReviewInputBody: {
+            episode_id?: string;
+            skip?: boolean;
+            title_id?: string;
         };
         ResolveUnmappedEventInputBody: {
             dismiss?: boolean;
@@ -1785,6 +1831,20 @@ export interface components {
              */
             reporting_fx_rate: number;
         };
+        SyncReviewItem: {
+            capability: string;
+            id: string;
+            provider_id: string;
+            provider_profile?: string;
+            requires_episode: boolean;
+            run_id: string;
+            title?: string;
+        };
+        SyncReviewOutputBody: {
+            items: components["schemas"]["SyncReviewItem"][] | null;
+            /** Format: int64 */
+            locked_count: number;
+        };
         SyncRunDTO: {
             capability: string;
             checkpoint_saved: boolean;
@@ -1794,6 +1854,9 @@ export interface components {
             };
             finished_at?: string;
             id: string;
+            /** Format: int64 */
+            locked_removal_count: number;
+            proposed_removals: components["schemas"]["ProposedRemovalDTO"][] | null;
             removal_pending: boolean;
             sanitized_error?: string;
             started_at: string;
@@ -3732,6 +3795,68 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SyncRunDTO"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-sync-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncReviewOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "resolve-sync-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recordId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveSyncReviewInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

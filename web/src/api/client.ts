@@ -900,3 +900,14 @@ export function promoteProviderWatchlistItem(profileId: string, itemId: string):
     { method: 'POST' },
   );
 }
+
+export type SyncReviewItem = components['schemas']['SyncReviewItem'];
+export type ResolveSyncReviewBody = components['schemas']['ResolveSyncReviewInputBody'];
+
+export function listSyncReview(signal?: AbortSignal): Promise<components['schemas']['SyncReviewOutputBody']> {
+  return apiRequest('/api/sync/review', { method: 'GET', signal });
+}
+
+export function resolveSyncReview(id: string, body: ResolveSyncReviewBody): Promise<void> {
+  return apiRequest(`/api/sync/review/${encodeURIComponent(id)}/resolve`, { method: 'POST', body });
+}

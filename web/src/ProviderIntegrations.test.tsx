@@ -65,7 +65,11 @@ describe('Provider integrations', () => {
     mockAPI((path, method, body) => {
       if (path === '/api/providers') return json({ providers: [{ id: 'netflix', display_name: 'Netflix' }] });
       if (path === '/api/connections') return json({ connections: [connection] });
-      if (path === '/api/sync-runs/run-1') return json({ removal_pending: true, counts: { watchlist_pending: 4 } });
+      if (path === '/api/sync-runs/run-1') return json({
+        removal_pending: true, counts: { watchlist_pending: 4 }, locked_removal_count: 0,
+        proposed_removals: ['Example Show', 'Series A', 'Series B', 'Series C']
+          .map((title, id) => ({ id: String(id), title, type: 'tv', provider_profile: 'Lounge' })),
+      });
       if (path === '/api/connections/netflix-1' && method === 'PATCH') {
         confirm(body);
         connection = { ...connection, health_state: 'unknown', health_detail: '', pending_removal_run_id: undefined };
@@ -85,6 +89,7 @@ describe('Provider integrations', () => {
     renderApp('/settings');
     fireEvent.click(await screen.findByRole('button', { name: 'Integrations' }));
     await screen.findByText('4 provider watchlist removals awaiting review.');
+    expect(within(screen.getByRole('list', { name: 'Proposed removals' })).getByText('Example Show')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Sync now' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm removals' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled());
@@ -101,6 +106,60 @@ describe('Provider integrations', () => {
     expect(sync).toHaveBeenCalledOnce();
     act(() => setHostUnavailable(true));
     expect(screen.getByRole('button', { name: 'Sync now' })).toBeDisabled();
+  });
+
+  it('shows the unlocked preview and disables confirmation when other removals are PIN-locked', async () => {
+    mockAPI((path) => {
+      if (path === '/api/providers') return json({ providers: [{ id: 'netflix', display_name: 'Netflix' }] });
+      if (path === '/api/connections') return json({ connections: [{
+        id: 'netflix-1', provider_id: 'netflix', adapter: 'aside', enabled: true,
+        browser_profile_ref: 'dedicated', enabled_capabilities: ['watchlist'],
+        available_capabilities: ['watchlist'], health_state: 'circuit_open', pending_removal_run_id: 'locked-run',
+      }] });
+      if (path === '/api/sync-runs/locked-run') return json({
+        removal_pending: true, counts: { watchlist_pending: 3 }, locked_removal_count: 2,
+        proposed_removals: [{ id: 'movie-1', title: 'Visible Movie', type: 'movie', provider_profile: 'Lounge' }],
+      });
+    });
+    renderApp('/settings');
+    fireEvent.click(await screen.findByRole('button', { name: 'Integrations' }));
+    await screen.findByText('2 removals hidden. Unlock the affected profiles to review and confirm.');
+    const list = screen.getByRole('list', { name: 'Proposed removals' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1);
+    expect(list).toHaveTextContent('Visible Movie · Movie · Lounge');
+    expect(screen.getByRole('button', { name: 'Confirm removals' })).toBeDisabled();
+  });
+});
+
+describe('Collector review', () => {
+  it('shows the PIN-filtered queue, resolves a catalog match, and skips a second observation', async () => {
+    let items = [
+      { id: 'r1', run_id: 'run-1', title: 'Collector Film', provider_id: 'netflix', provider_profile: 'Lounge', capability: 'history', requires_episode: false },
+      { id: 'r2', run_id: 'run-2', title: 'Another Observation', provider_id: 'netflix', provider_profile: 'Lounge', capability: 'watchlist', requires_episode: false },
+    ];
+    const results = vi.fn();
+    mockAPI((path, method, body) => {
+      if (path === '/api/sync/review') return json({ items, locked_count: 1 });
+      if (path.startsWith('/api/search?')) return json({ results: [{ id: 'movie-id', title: 'Canonical Film', type: 'movie' }] });
+      const id = path.split('/')[4];
+      if (path.startsWith('/api/sync/review/') && path.endsWith('/resolve') && method === 'POST') {
+        results(id, body);
+        items = items.filter((item) => item.id !== id);
+        return new Response(null, { status: 204 });
+      }
+    });
+    renderApp('/history');
+    fireEvent.click(await screen.findByRole('button', { name: 'Collector review' }));
+    await screen.findByText('1 record hidden. Unlock the affected profiles to review them.');
+    const film = screen.getByText('Collector Film').closest('li')!;
+    fireEvent.click(within(film).getByRole('button', { name: 'Search catalog' }));
+    fireEvent.click(await within(film).findByRole('button', { name: 'Canonical Film' }));
+    await waitFor(() => expect(within(film).getByRole('button', { name: 'Resolve match' })).toBeEnabled());
+    fireEvent.click(within(film).getByRole('button', { name: 'Resolve match' }));
+    await waitFor(() => expect(screen.queryByText('Collector Film')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(screen.queryByText('Another Observation')).not.toBeInTheDocument());
+    expect(results.mock.calls).toEqual([['r1', { title_id: 'movie-id' }], ['r2', { skip: true }]]);
   });
 });
 

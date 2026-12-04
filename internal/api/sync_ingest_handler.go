@@ -110,6 +110,10 @@ func (s *Server) handleInternalSyncResults(w http.ResponseWriter, r *http.Reques
 			writeSyncProblem(w, http.StatusConflict, syncpkg.ErrSyncRunConflict.Error())
 		case errors.Is(err, syncpkg.ErrConnectionDisabled):
 			writeSyncProblem(w, http.StatusConflict, syncpkg.ErrConnectionDisabled.Error())
+		case errors.Is(err, syncpkg.ErrCapabilityDisabled):
+			writeSyncProblem(w, http.StatusConflict, syncpkg.ErrCapabilityDisabled.Error())
+		case errors.Is(err, syncpkg.ErrMixedCapabilities):
+			writeSyncProblem(w, http.StatusUnprocessableEntity, syncpkg.ErrMixedCapabilities.Error())
 		case errors.Is(err, syncpkg.ErrConnectionNotFound):
 			writeSyncProblem(w, http.StatusNotFound, "connection not found")
 		default:

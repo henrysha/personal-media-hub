@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -104,6 +105,16 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 		}
 		if conn.Enabled == 0 {
 			return ErrConnectionDisabled
+		}
+		capabilities, err := Capabilities(conn)
+		if err != nil {
+			return fmt.Errorf("read enabled connection capabilities: %w", err)
+		}
+		if !slices.Contains(capabilities, batch.Capability) {
+			return ErrCapabilityDisabled
+		}
+		if err := validateBatchCapability(batch); err != nil {
+			return err
 		}
 
 		// 2. Upsert observed provider profiles and index them by external_profile_key.
@@ -249,76 +260,22 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 
 		for _, event := range batch.WatchEvents {
 			pp := profileMap[strings.TrimSpace(event.ExternalProfileKey)]
-			externalKey := nullString(event.ExternalEventKey)
-			exists, err := q.ProviderWatchEventExists(ctx, sqlc.ProviderWatchEventExistsParams{
-				ProviderProfileID: nullString(pp.ID), ProviderID: nullString(conn.ProviderID), ExternalEventKey: externalKey,
-			})
+			inserted, err := insertWatchObservation(ctx, q, conn.ProviderID, syncRunID, pp, event, nowStr, "")
 			if err != nil {
-				return fmt.Errorf("deduplicate provider watch event: %w", err)
-			}
-			if exists != 0 {
-				continue
-			}
-			state := event.CompletionState
-			if state == "" {
-				state = "completed"
-			}
-			watchedAt := nullString(event.WatchedAt)
-			if watchedAt.Valid {
-				instant, _ := time.Parse(time.RFC3339, watchedAt.String)
-				watchedAt.String = instant.UTC().Format(time.RFC3339Nano)
-			}
-			inserted, err := q.InsertProviderWatchEvent(ctx, sqlc.InsertProviderWatchEventParams{
-				ID: uuid.NewString(), ProfileID: localProfile(pp), ProviderProfileID: nullString(pp.ID),
-				TitleID: event.TitleID, EpisodeID: nullString(event.EpisodeID), ProviderID: nullString(conn.ProviderID),
-				SyncRunID: nullString(syncRunID), ExternalEventKey: externalKey,
-				WatchedDate: event.WatchedDate, WatchedAt: watchedAt, ProgressSeconds: nullInt64Ptr(event.ProgressSeconds),
-				CompletionState: state, CreatedAt: nowStr,
-			})
-			if err != nil {
-				return fmt.Errorf("insert provider watch event: %w", err)
+				return err
 			}
 			summary.WatchEventsInserted += int(inserted)
 		}
 
-		// 5. Insert playback_snapshots.
 		for _, snap := range batch.PlaybackSnapshots {
-			pp, ok := profileMap[strings.TrimSpace(snap.ExternalProfileKey)]
-			if !ok {
-				return fmt.Errorf("playback snapshot references unknown provider profile %q", snap.ExternalProfileKey)
-			}
-			obsTime := snap.ObservedAt
-			if obsTime.IsZero() {
-				obsTime = batch.FinishedAt
-			}
-			observedAt := obsTime.UTC().Format(time.RFC3339Nano)
-			episode := nullString(snap.EpisodeID)
-			progress, duration := nullInt64Ptr(snap.ProgressSeconds), nullInt64Ptr(snap.DurationSeconds)
-			exists, err := q.PlaybackSnapshotExists(ctx, sqlc.PlaybackSnapshotExistsParams{
-				ProviderProfileID: nullString(pp.ID), TitleID: snap.TitleID, EpisodeID: episode,
-				ObservedAt: observedAt, ProgressSeconds: progress, DurationSeconds: duration,
-			})
+			pp := profileMap[strings.TrimSpace(snap.ExternalProfileKey)]
+			inserted, err := insertPlaybackObservation(ctx, q, conn.ProviderID, pp, snap, batch.FinishedAt)
 			if err != nil {
-				return fmt.Errorf("deduplicate playback snapshot: %w", err)
+				return err
 			}
-			if exists != 0 {
-				continue
+			if inserted {
+				summary.SnapshotsInserted++
 			}
-			_, err = q.CreatePlaybackSnapshot(ctx, sqlc.CreatePlaybackSnapshotParams{
-				ID:                uuid.NewString(),
-				ProfileID:         localProfile(pp),
-				ProviderProfileID: sql.NullString{String: pp.ID, Valid: true},
-				TitleID:           snap.TitleID,
-				EpisodeID:         episode,
-				ProviderID:        conn.ProviderID,
-				ProgressSeconds:   progress,
-				DurationSeconds:   duration,
-				ObservedAt:        observedAt,
-			})
-			if err != nil {
-				return fmt.Errorf("create playback snapshot for title %q: %w", snap.TitleID, err)
-			}
-			summary.SnapshotsInserted++
 		}
 
 		// 6. Upsert provider_watchlist_items.
@@ -432,6 +389,74 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 		return CommitSummary{}, err
 	}
 	return summary, nil
+}
+
+func insertWatchObservation(ctx context.Context, q *sqlc.Queries, providerID, runID string, pp sqlc.ProviderProfile, event WatchEventObservation, now, recordID string) (int64, error) {
+	externalKey := nullString(event.ExternalEventKey)
+	exists, err := q.ProviderWatchEventExists(ctx, sqlc.ProviderWatchEventExistsParams{
+		ProviderProfileID: nullString(pp.ID), ProviderID: nullString(providerID), ExternalEventKey: externalKey,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("deduplicate provider watch event: %w", err)
+	}
+	if exists != 0 {
+		return 0, nil
+	}
+	state := event.CompletionState
+	if state == "" {
+		state = "completed"
+	}
+	watchedAt := nullString(event.WatchedAt)
+	if watchedAt.Valid {
+		instant, _ := time.Parse(time.RFC3339, watchedAt.String)
+		watchedAt.String = instant.UTC().Format(time.RFC3339Nano)
+	}
+	inserted, err := q.InsertProviderWatchEvent(ctx, sqlc.InsertProviderWatchEventParams{
+		ID: uuid.NewString(), ProfileID: localProfile(pp), ProviderProfileID: nullString(pp.ID),
+		TitleID: event.TitleID, EpisodeID: nullString(event.EpisodeID), ProviderID: nullString(providerID),
+		SyncRunID: nullString(runID), ExternalEventKey: externalKey,
+		WatchedDate: event.WatchedDate, WatchedAt: watchedAt, ProgressSeconds: nullInt64Ptr(event.ProgressSeconds),
+		CompletionState: state, CreatedAt: now, ImportRecordID: nullString(recordID),
+	})
+	if err != nil {
+		return 0, fmt.Errorf("insert provider watch event: %w", err)
+	}
+	return inserted, nil
+}
+
+func insertPlaybackObservation(ctx context.Context, q *sqlc.Queries, providerID string, pp sqlc.ProviderProfile, snap PlaybackSnapshotObservation, finishedAt time.Time) (bool, error) {
+	obsTime := snap.ObservedAt
+	if obsTime.IsZero() {
+		obsTime = finishedAt
+	}
+	observedAt := obsTime.UTC().Format(time.RFC3339Nano)
+	episode := nullString(snap.EpisodeID)
+	progress, duration := nullInt64Ptr(snap.ProgressSeconds), nullInt64Ptr(snap.DurationSeconds)
+	exists, err := q.PlaybackSnapshotExists(ctx, sqlc.PlaybackSnapshotExistsParams{
+		ProviderProfileID: nullString(pp.ID), TitleID: snap.TitleID, EpisodeID: episode,
+		ObservedAt: observedAt, ProgressSeconds: progress, DurationSeconds: duration,
+	})
+	if err != nil {
+		return false, fmt.Errorf("deduplicate playback snapshot: %w", err)
+	}
+	if exists != 0 {
+		return false, nil
+	}
+	_, err = q.CreatePlaybackSnapshot(ctx, sqlc.CreatePlaybackSnapshotParams{
+		ID:                uuid.NewString(),
+		ProfileID:         localProfile(pp),
+		ProviderProfileID: sql.NullString{String: pp.ID, Valid: true},
+		TitleID:           snap.TitleID,
+		EpisodeID:         episode,
+		ProviderID:        providerID,
+		ProgressSeconds:   progress,
+		DurationSeconds:   duration,
+		ObservedAt:        observedAt,
+	})
+	if err != nil {
+		return false, fmt.Errorf("create playback snapshot for title %q: %w", snap.TitleID, err)
+	}
+	return true, nil
 }
 
 func nullString(s string) sql.NullString {

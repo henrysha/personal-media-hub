@@ -33,6 +33,8 @@ Use **Settings → Integrations** to add a connection, enable capabilities, and 
 
 After **Sync now**, check the connection card for the result. A mass-drop warning preserves the proposed removals for review. Choose **Confirm removals** to apply the pending proposal or **Discard removals and reset** to leave the provider list intact and resume collection. Assign or dismiss shared and unmapped viewings in **History → Unmapped inbox**. Promote provider titles from **Library → Provider watchlists** to add them to the local watchlist.
 
+Use **Collector review** in History or Settings to match unresolved provider observations to catalog titles and episodes, or skip them. Unlock the affected local profiles before reviewing protected observations or confirming their removals.
+
 ## Backups & Restore
 
 Settings can create and list SQLite snapshots, download a versioned household JSON archive, and restore an archive up to 10 MiB. Unlock every PIN-protected profile in the current session before creating a snapshot, exporting, or restoring. JSON archives exclude profile PIN hashes, sessions, application secrets, and transient availability.

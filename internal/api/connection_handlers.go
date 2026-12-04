@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
+	"github.com/henrysha/personal-media-hub/internal/auth"
 	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
 	collect "github.com/henrysha/personal-media-hub/internal/sync"
 )
@@ -89,17 +90,26 @@ type PatchProviderProfileInput struct {
 }
 
 type SyncRunDTO struct {
-	ID              string         `json:"id"`
-	ConnectionID    string         `json:"connection_id"`
-	Capability      string         `json:"capability"`
-	Status          string         `json:"status"`
-	StartedAt       string         `json:"started_at"`
-	FinishedAt      string         `json:"finished_at,omitempty"`
-	Warnings        []string       `json:"warnings"`
-	Counts          map[string]int `json:"counts"`
-	SanitizedError  string         `json:"sanitized_error,omitempty"`
-	RemovalPending  bool           `json:"removal_pending"`
-	CheckpointSaved bool           `json:"checkpoint_saved"`
+	ID                 string               `json:"id"`
+	ConnectionID       string               `json:"connection_id"`
+	Capability         string               `json:"capability"`
+	Status             string               `json:"status"`
+	StartedAt          string               `json:"started_at"`
+	FinishedAt         string               `json:"finished_at,omitempty"`
+	Warnings           []string             `json:"warnings"`
+	Counts             map[string]int       `json:"counts"`
+	SanitizedError     string               `json:"sanitized_error,omitempty"`
+	RemovalPending     bool                 `json:"removal_pending"`
+	CheckpointSaved    bool                 `json:"checkpoint_saved"`
+	ProposedRemovals   []ProposedRemovalDTO `json:"proposed_removals"`
+	LockedRemovalCount int                  `json:"locked_removal_count"`
+}
+
+type ProposedRemovalDTO struct {
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Type            string `json:"type" enum:"movie,tv"`
+	ProviderProfile string `json:"provider_profile"`
 }
 
 type SyncRunOutput struct{ Body SyncRunDTO }
@@ -240,13 +250,13 @@ func (s *Server) handlePatchConnection(ctx context.Context, in *PatchConnectionI
 				return huma.Error409Conflict(collect.ErrRemovalProposalChanged.Error())
 			}
 			if body.CircuitAction == "confirm" {
-				profiles, err := q.ListRemovalProposalProfiles(ctx, sqlc.ListRemovalProposalProfilesParams{ID: body.RunID, ConnectionID: row.ID})
+				items, err := q.ListPendingRemovalItems(ctx, sqlc.ListPendingRemovalItemsParams{RunID: body.RunID, ConnectionID: row.ID})
 				if err != nil {
 					return err
 				}
-				for _, profile := range profiles {
-					if _, err := s.authorizeProfile(ctx, q, profile.String); err != nil {
-						return err
+				for _, item := range items {
+					if lockedSyncProfile(ctx, item.ProfileID, item.PinHash) {
+						return huma.Error403Forbidden("unlock the affected profiles before confirming removals")
 					}
 				}
 			}
@@ -361,7 +371,8 @@ func (s *Server) loadSyncRun(ctx context.Context, id string) (SyncRunDTO, error)
 		ID: run.ID, ConnectionID: run.ConnectionID, Capability: run.Capability, Status: run.Status,
 		StartedAt: run.StartedAt, FinishedAt: run.FinishedAt.String, Warnings: []string{}, Counts: map[string]int{},
 		SanitizedError: run.SanitizedError.String, RemovalPending: conn.PendingRemovalRunID.String == run.ID,
-		CheckpointSaved: run.CheckpointCursor.Valid,
+		CheckpointSaved:  run.CheckpointCursor.Valid,
+		ProposedRemovals: []ProposedRemovalDTO{},
 	}
 	if err := json.Unmarshal([]byte(run.WarningsJson), &out.Warnings); err != nil {
 		return SyncRunDTO{}, err
@@ -369,7 +380,30 @@ func (s *Server) loadSyncRun(ctx context.Context, id string) (SyncRunDTO, error)
 	if err := json.Unmarshal([]byte(run.CountsJson), &out.Counts); err != nil {
 		return SyncRunDTO{}, err
 	}
+	if out.RemovalPending {
+		items, err := q.ListPendingRemovalItems(ctx, sqlc.ListPendingRemovalItemsParams{RunID: id, ConnectionID: conn.ID})
+		if err != nil {
+			return SyncRunDTO{}, err
+		}
+		for _, item := range items {
+			if lockedSyncProfile(ctx, item.ProfileID, item.PinHash) {
+				out.LockedRemovalCount++
+				continue
+			}
+			out.ProposedRemovals = append(out.ProposedRemovals, ProposedRemovalDTO{
+				ID: item.ID, Title: item.Title, Type: item.Type, ProviderProfile: item.ProviderProfile,
+			})
+		}
+	}
 	return out, nil
+}
+
+func lockedSyncProfile(ctx context.Context, profileID, pinHash sql.NullString) bool {
+	if !profileID.Valid || !pinHash.Valid || pinHash.String == "" {
+		return false
+	}
+	sess, ok := auth.SessionFromContext(ctx)
+	return !ok || !sess.HasUnlockedProfile(profileID.String, pinHash.String)
 }
 
 func (s *Server) handleSyncRun(ctx context.Context, in *ConnectionPath) (*SyncRunOutput, error) {
@@ -388,7 +422,7 @@ func (s *Server) handleManualSync(ctx context.Context, in *ConnectionPath) (*Man
 			return nil, huma.Error404NotFound(err.Error())
 		case errors.Is(err, collect.ErrRuntimeUnavailable):
 			return nil, huma.Error503ServiceUnavailable(err.Error())
-		case errors.Is(err, collect.ErrConnectionDisabled), errors.Is(err, collect.ErrCircuitOpen), errors.Is(err, collect.ErrLeaseHeld), errors.Is(err, collect.ErrLeaseFenced):
+		case errors.Is(err, collect.ErrConnectionDisabled), errors.Is(err, collect.ErrCircuitOpen), errors.Is(err, collect.ErrLeaseHeld), errors.Is(err, collect.ErrLeaseFenced), errors.Is(err, collect.ErrBrowserProfileChanged):
 			return nil, huma.Error409Conflict(err.Error())
 		default:
 			return nil, huma.Error500InternalServerError("failed to run connection sync")

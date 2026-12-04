@@ -19,6 +19,40 @@ const (
 
 var ErrRemovalProposalChanged = errors.New("the pending removal proposal has changed")
 
+var (
+	ErrCapabilityDisabled = errors.New("sync capability is disabled for this connection")
+	ErrMixedCapabilities  = errors.New("sync observations do not match the batch capability")
+)
+
+func validateBatchCapability(batch ValidatedBatch) error {
+	if (len(batch.WatchEvents) > 0 && batch.Capability != CapabilityHistory) ||
+		(len(batch.WatchlistItems) > 0 && batch.Capability != CapabilityWatchlist) ||
+		(len(batch.PlaybackSnapshots) > 0 && batch.Capability != CapabilityProgress) {
+		return ErrMixedCapabilities
+	}
+	for _, staged := range batch.StagedRecords {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(staged.SanitizedPayloadJSON, &fields) != nil {
+			continue
+		}
+		has := func(keys ...string) bool {
+			for _, key := range keys {
+				if value := fields[key]; len(value) > 0 && string(value) != "null" && string(value) != "\"\"" {
+					return true
+				}
+			}
+			return false
+		}
+		if !allowsCollectorFields(batch.Capability,
+			has("external_event_key", "watched_date", "watched_at", "completion_state"),
+			has("progress_seconds", "duration_seconds"),
+			has("observed_at"), has("external_item_key"), has("episode_id", "external_episode_id")) {
+			return ErrMixedCapabilities
+		}
+	}
+	return nil
+}
+
 type proposedRemoval struct {
 	ID            string  `json:"id"`
 	PreviousRunID *string `json:"previous_run_id,omitempty"`

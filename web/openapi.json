@@ -2101,6 +2101,34 @@
         ],
         "type": "object"
       },
+      "ProposedRemovalDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider_profile": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "type",
+          "provider_profile"
+        ],
+        "type": "object"
+      },
       "ProviderDTO": {
         "additionalProperties": false,
         "properties": {
@@ -2591,6 +2619,21 @@
           "stale_items",
           "attribution"
         ],
+        "type": "object"
+      },
+      "ResolveSyncReviewInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "episode_id": {
+            "type": "string"
+          },
+          "skip": {
+            "type": "boolean"
+          },
+          "title_id": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ResolveUnmappedEventInputBody": {
@@ -3386,6 +3429,63 @@
         ],
         "type": "object"
       },
+      "SyncReviewItem": {
+        "additionalProperties": false,
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_profile": {
+            "type": "string"
+          },
+          "requires_episode": {
+            "type": "boolean"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "capability",
+          "provider_id",
+          "requires_episode"
+        ],
+        "type": "object"
+      },
+      "SyncReviewOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SyncReviewItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "locked_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "locked_count"
+        ],
+        "type": "object"
+      },
       "SyncRunDTO": {
         "additionalProperties": false,
         "properties": {
@@ -3410,6 +3510,19 @@
           },
           "id": {
             "type": "string"
+          },
+          "locked_removal_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "proposed_removals": {
+            "items": {
+              "$ref": "#/components/schemas/ProposedRemovalDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "removal_pending": {
             "type": "boolean"
@@ -3442,7 +3555,9 @@
           "warnings",
           "counts",
           "removal_pending",
-          "checkpoint_saved"
+          "checkpoint_saved",
+          "proposed_removals",
+          "locked_removal_count"
         ],
         "type": "object"
       },
@@ -6771,6 +6886,81 @@
             "description": "Error"
           }
         },
+        "tags": [
+          "Integrations"
+        ]
+      }
+    },
+    "/api/sync/review": {
+      "get": {
+        "operationId": "list-sync-review",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncReviewOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List collector catalog matches awaiting review",
+        "tags": [
+          "Integrations"
+        ]
+      }
+    },
+    "/api/sync/review/{recordId}/resolve": {
+      "post": {
+        "operationId": "resolve-sync-review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recordId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveSyncReviewInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Resolve or skip a staged collector observation",
         "tags": [
           "Integrations"
         ]

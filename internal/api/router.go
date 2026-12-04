@@ -326,4 +326,5 @@ func (s *Server) registerRoutes() {
 	s.registerSyncIngestRoutes()
 	s.registerConnectionRoutes()
 	s.registerProviderObservationRoutes()
+	s.registerSyncReviewRoutes()
 }

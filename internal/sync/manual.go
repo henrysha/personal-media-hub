@@ -18,9 +18,10 @@ import (
 )
 
 var (
-	ErrRuntimeUnavailable = errors.New("browser runtime is unavailable for this connection")
-	ErrConnectionDisabled = errors.New("connection is disabled or has no enabled capabilities")
-	ErrCircuitOpen        = errors.New("review or reset the connection circuit breaker before syncing")
+	ErrRuntimeUnavailable    = errors.New("browser runtime is unavailable for this connection")
+	ErrConnectionDisabled    = errors.New("connection is disabled or has no enabled capabilities")
+	ErrCircuitOpen           = errors.New("review or reset the connection circuit breaker before syncing")
+	ErrBrowserProfileChanged = errors.New("the browser profile changed while sync was queued")
 )
 
 // RuntimeFactory selects the configured runtime and the connection's dedicated browser profile.
@@ -59,6 +60,12 @@ func (r ManualRunner) Run(ctx context.Context, connectionID string) ([]CommitSum
 	if _, _, err := r.ready(conn); err != nil {
 		return nil, err
 	}
+	browserKey := strings.TrimSpace(conn.BrowserProfileRef)
+	release, err := acquireBrowserProfile(ctx, browserKey)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	leases := NewLeaseManager(r.DB, r.Now)
 	const ttl = DefaultSubprocessTimeout + 30*time.Second
 	fence, _, err := leases.Acquire(ctx, conn.ID, uuid.NewString(), ttl)
@@ -76,6 +83,9 @@ func (r ManualRunner) Run(ctx context.Context, connectionID string) ([]CommitSum
 	conn, err = q.GetConnection(ctx, connectionID)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(conn.BrowserProfileRef) != browserKey {
+		return nil, ErrBrowserProfileChanged
 	}
 	runtime, caps, err := r.ready(conn)
 	if err != nil {
@@ -165,6 +175,27 @@ type collectorRecord struct {
 	CompletionState    string `json:"completion_state,omitempty"`
 	ProgressSeconds    *int64 `json:"progress_seconds,omitempty"`
 	DurationSeconds    *int64 `json:"duration_seconds,omitempty"`
+	ObservedAt         string `json:"observed_at,omitempty"`
+}
+
+func (rec collectorRecord) supports(capability Capability) bool {
+	return allowsCollectorFields(capability,
+		rec.ExternalEventKey != "" || rec.WatchedDate != "" || rec.WatchedAt != "" || rec.CompletionState != "",
+		rec.ProgressSeconds != nil || rec.DurationSeconds != nil,
+		rec.ObservedAt != "", rec.ExternalItemKey != "", rec.EpisodeID != "" || rec.ExternalEpisodeID != "")
+}
+
+func allowsCollectorFields(capability Capability, hasHistory, hasPlayback, hasObservedAt, hasItemKey, hasEpisode bool) bool {
+	switch capability {
+	case CapabilityHistory:
+		return !hasObservedAt && !hasItemKey
+	case CapabilityProgress:
+		return !hasHistory && !hasItemKey
+	case CapabilityWatchlist:
+		return !hasHistory && !hasPlayback && !hasObservedAt && !hasEpisode
+	default:
+		return !hasHistory && !hasPlayback && !hasObservedAt && !hasItemKey && !hasEpisode
+	}
 }
 
 func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.Connection, result CollectionResult, batch *ValidatedBatch) error {
@@ -186,7 +217,7 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 		var rec *collectorRecord
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&rec); err != nil || rec == nil || decoder.Decode(new(any)) != io.EOF {
+		if err := decoder.Decode(&rec); err != nil || rec == nil || decoder.Decode(new(any)) != io.EOF || !rec.supports(batch.Capability) {
 			return fmt.Errorf("record %d is invalid", i)
 		}
 		if strings.TrimSpace(rec.ExternalProfileKey) == "" {
@@ -208,6 +239,9 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 				return err
 			}
 			rec.WatchedDate, rec.WatchedAt = moment.Date, moment.At
+		}
+		if batch.Capability == CapabilityProgress {
+			rec.ObservedAt = result.ObservedAt.UTC().Format(time.RFC3339Nano)
 		}
 		if err := rec.resolve(ctx, q, conn.ProviderID); err != nil {
 			return err

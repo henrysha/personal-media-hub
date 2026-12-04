@@ -212,9 +212,18 @@ func TestManualSyncAndConfirmRemoval(t *testing.T) {
 	if len(details.Warnings) != 1 || details.Warnings[0] != collect.MassDropWarning {
 		t.Fatalf("proposal diagnostics = %+v", details)
 	}
+	if len(details.ProposedRemovals) != 4 || details.ProposedRemovals[0].Title != "movie-2" ||
+		details.ProposedRemovals[0].ProviderProfile != "Main" || details.ProposedRemovals[0].Type != "movie" || details.LockedRemovalCount != 0 {
+		t.Fatalf("unlocked preview = %+v", details)
+	}
 	h.must(http.MethodPatch, path, `{"circuit_action":"confirm","run_id":"outdated-proposal"}`, http.StatusConflict, nil)
 	confirm := fmt.Sprintf(`{"circuit_action":"confirm","run_id":%q}`, run.ID)
-	h.newSession().must(http.MethodPatch, path, confirm, http.StatusForbidden, nil)
+	lockedSession := h.newSession()
+	lockedSession.must(http.MethodGet, "/api/sync-runs/"+run.ID, "", http.StatusOK, &details)
+	if len(details.ProposedRemovals) != 0 || details.LockedRemovalCount != 4 {
+		t.Fatalf("locked preview exposed titles or profiles: %+v", details)
+	}
+	lockedSession.must(http.MethodPatch, path, confirm, http.StatusForbidden, nil)
 	h.must(http.MethodPatch, path, confirm, http.StatusOK, &conn)
 	if conn.PendingRemovalRunID != "" || conn.HealthState != "unknown" {
 		t.Fatalf("confirmed connection = %+v", conn)
