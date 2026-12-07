@@ -123,6 +123,8 @@ func (s *Server) registerConnectionRoutes() {
 	const connections = "/api/connections"
 	huma.Register(s.api, huma.Operation{OperationID: "list-connections", Method: http.MethodGet, Path: connections, Tags: []string{"Integrations"}}, s.handleListConnections)
 	huma.Register(s.api, huma.Operation{OperationID: "create-connection", Method: http.MethodPost, Path: connections, DefaultStatus: http.StatusCreated, Tags: []string{"Integrations"}}, s.handleCreateConnection)
+	huma.Register(s.api, huma.Operation{OperationID: "sync-all-connections", Method: http.MethodPost, Path: connections + "/sync-all", DefaultStatus: http.StatusAccepted, Tags: []string{"Integrations"}}, s.handleSyncAll)
+	huma.Register(s.api, huma.Operation{OperationID: "get-sync-all-status", Method: http.MethodGet, Path: connections + "/sync-all/status", Tags: []string{"Integrations"}}, s.handleSyncAllStatus)
 	huma.Register(s.api, huma.Operation{OperationID: "update-connection", Method: http.MethodPatch, Path: connections + "/{id}", Tags: []string{"Integrations"}}, s.handlePatchConnection)
 	huma.Register(s.api, huma.Operation{OperationID: "list-connection-profiles", Method: http.MethodGet, Path: connections + "/{id}/profiles", Tags: []string{"Integrations"}}, s.handleConnectionProfiles)
 	huma.Register(s.api, huma.Operation{OperationID: "map-connection-profile", Method: http.MethodPatch, Path: connections + "/{id}/profiles/{providerProfileId}", Tags: []string{"Integrations"}}, s.handleMapConnectionProfile)

@@ -3532,6 +3532,129 @@
         ],
         "type": "object"
       },
+      "SyncAllConnectionResultDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "health_state": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/SyncRunDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "degraded",
+              "auth_required",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection_id",
+          "provider_id",
+          "status",
+          "started_at",
+          "finished_at",
+          "runs"
+        ],
+        "type": "object"
+      },
+      "SyncAllStatusDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_required": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "batch_id": {
+            "type": "string"
+          },
+          "completed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "current_connection_id": {
+            "type": "string"
+          },
+          "current_provider_id": {
+            "type": "string"
+          },
+          "degraded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SyncAllConnectionResultDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "idle",
+              "running",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "succeeded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "batch_id",
+          "status",
+          "total",
+          "completed",
+          "succeeded",
+          "degraded",
+          "auth_required",
+          "failed",
+          "results"
+        ],
+        "type": "object"
+      },
       "SyncReviewItem": {
         "additionalProperties": false,
         "properties": {
@@ -4401,6 +4524,66 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Integrations"
+        ]
+      }
+    },
+    "/api/connections/sync-all": {
+      "post": {
+        "operationId": "sync-all-connections",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncAllStatusDTO"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Integrations"
+        ]
+      }
+    },
+    "/api/connections/sync-all/status": {
+      "get": {
+        "operationId": "get-sync-all-status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncAllStatusDTO"
+                }
+              }
+            },
+            "description": "OK"
           },
           "default": {
             "content": {

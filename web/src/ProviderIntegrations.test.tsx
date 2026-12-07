@@ -111,6 +111,7 @@ describe('Provider integrations', () => {
   it('shows the unlocked preview and disables confirmation when other removals are PIN-locked', async () => {
     mockAPI((path) => {
       if (path === '/api/providers') return json({ providers: [{ id: 'netflix', display_name: 'Netflix' }] });
+      if (path === '/api/connections/sync-all/status') return json({ batch_id: '', status: 'idle', total: 0, completed: 0, succeeded: 0, degraded: 0, auth_required: 0, failed: 0, results: [] });
       if (path === '/api/connections') return json({ connections: [{
         id: 'netflix-1', provider_id: 'netflix', adapter: 'aside', enabled: true,
         browser_profile_ref: 'dedicated', enabled_capabilities: ['watchlist'],
@@ -128,6 +129,178 @@ describe('Provider integrations', () => {
     expect(within(list).getAllByRole('listitem')).toHaveLength(1);
     expect(list).toHaveTextContent('Visible Movie · Movie · Lounge');
     expect(screen.getByRole('button', { name: 'Confirm removals' })).toBeDisabled();
+  });
+
+  it('disables Sync All when there are zero enabled connections', async () => {
+    mockAPI((path) => {
+      if (path === '/api/providers') return json({ providers: [{ id: 'netflix', display_name: 'Netflix' }] });
+      if (path === '/api/connections/sync-all/status') {
+        return json({ batch_id: '', status: 'idle', total: 0, completed: 0, succeeded: 0, degraded: 0, auth_required: 0, failed: 0, results: [] });
+      }
+      if (path === '/api/connections') {
+        return json({
+          connections: [{
+            id: 'netflix-1', provider_id: 'netflix', adapter: 'aside', enabled: false,
+            browser_profile_ref: 'dedicated', enabled_capabilities: ['watchlist'],
+            available_capabilities: ['watchlist'], health_state: 'unknown', health_detail: '',
+          }],
+        });
+      }
+    });
+    renderApp('/settings');
+    fireEvent.click(await screen.findByRole('button', { name: 'Integrations' }));
+    await screen.findByRole('heading', { name: 'Netflix' });
+    expect(screen.getByRole('button', { name: 'Sync All' })).toBeDisabled();
+  });
+
+  it('triggers Sync All, polls progress until completion, shows summary, and invalidates connections, profiles, and review counts', async () => {
+    let statusCalls = 0;
+    let connectionsCalls = 0;
+    let profilesCalls = 0;
+    let reviewCalls = 0;
+    let syncAllStarted = false;
+    let healthState: Connection['health_state'] = 'unknown';
+
+    mockAPI((path, method) => {
+      if (path === '/api/providers') {
+        return json({
+          providers: [
+            { id: 'netflix', display_name: 'Netflix' },
+            { id: 'disney-plus', display_name: 'Disney+' },
+          ],
+        });
+      }
+      if (path === '/api/connections') {
+        connectionsCalls++;
+        return json({
+          connections: [
+            {
+              id: 'netflix-1', provider_id: 'netflix', adapter: 'aside', enabled: true,
+              browser_profile_ref: 'shared', enabled_capabilities: ['watchlist'],
+              available_capabilities: ['watchlist'], health_state: healthState, health_detail: '',
+            },
+            {
+              id: 'disney-1', provider_id: 'disney-plus', adapter: 'aside', enabled: true,
+              browser_profile_ref: 'shared', enabled_capabilities: ['watchlist'],
+              available_capabilities: ['watchlist'], health_state: 'unknown', health_detail: '',
+            },
+          ],
+        });
+      }
+      if (path === '/api/connections/netflix-1/profiles') {
+        profilesCalls++;
+        return json({ profiles: [{ id: 'p1', external_profile_key: 'id:1', display_name: 'Lounge', is_shared: false, is_kids: false }] });
+      }
+      if (path === '/api/sync/review') {
+        reviewCalls++;
+        return json({ items: [], locked_count: 0 });
+      }
+      if (path === '/api/connections/sync-all' && method === 'POST') {
+        syncAllStarted = true;
+        return json({
+          batch_id: 'batch-1', status: 'running', started_at: '2026-07-01T12:00:00Z',
+          total: 2, completed: 0, succeeded: 0, degraded: 0, auth_required: 0, failed: 0,
+          current_connection_id: 'netflix-1', current_provider_id: 'netflix', results: [],
+        }, 202);
+      }
+      if (path === '/api/connections/sync-all/status' && method === 'GET') {
+        statusCalls++;
+        if (!syncAllStarted) {
+          return json({
+            batch_id: '', status: 'idle', total: 0, completed: 0,
+            succeeded: 0, degraded: 0, auth_required: 0, failed: 0, results: [],
+          });
+        }
+        healthState = 'healthy';
+        return json({
+          batch_id: 'batch-1', status: 'completed',
+          started_at: '2026-07-01T12:00:00Z', finished_at: '2026-07-01T12:00:05Z',
+          total: 2, completed: 2, succeeded: 1, degraded: 0, auth_required: 1, failed: 0,
+          results: [],
+        });
+      }
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // Pre-populate sync-review in cache so we can observe invalidation on completion.
+    queryClient.setQueryData(['sync-review'], { items: [{ id: 'old' }], locked_count: 0 });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    const router = createAppRouter(createMemoryHistory({ initialEntries: ['/settings'] }));
+    render(<QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Integrations' }));
+    const syncAllButton = await screen.findByRole('button', { name: 'Sync All' });
+    await waitFor(() => expect(syncAllButton).toBeEnabled());
+
+    // Expand Netflix connection so its provider profiles query is active.
+    const summaries = screen.getAllByText('Connection settings and profile mapping');
+    fireEvent.click(summaries[0]);
+    await waitFor(() => expect(profilesCalls).toBe(1));
+
+    const initialConnectionsCalls = connectionsCalls;
+    fireEvent.click(syncAllButton);
+
+    // Shows running progress indicator and disables Sync All while running.
+    await screen.findByText(/Syncing all connections \(0\/2 completed\) · Current: Netflix/);
+    expect(screen.getByRole('button', { name: 'Syncing all…' })).toBeDisabled();
+
+    // Polls status and transitions to completed summary.
+    await waitFor(
+      () => expect(screen.getByText('Sync all complete (2/2): 1 succeeded, 1 sign-in required.')).toBeInTheDocument(),
+      { timeout: 3000 },
+    );
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('button', { name: 'Sync All' })).toBeEnabled();
+
+    // Verifies invalidation / refresh of connections, provider profiles, and Collector review counts.
+    await waitFor(() => expect(connectionsCalls).toBeGreaterThan(initialConnectionsCalls));
+    await waitFor(() => expect(profilesCalls).toBeGreaterThan(1));
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['connections'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['connection-profiles'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sync-review'] });
+    expect(reviewCalls).toBeGreaterThanOrEqual(0);
+  });
+
+  it('detects an already-running Sync All batch on page load', async () => {
+    let polls = 0;
+    mockAPI((path) => {
+      if (path === '/api/providers') return json({ providers: [{ id: 'netflix', display_name: 'Netflix' }] });
+      if (path === '/api/connections') {
+        return json({
+          connections: [{
+            id: 'netflix-1', provider_id: 'netflix', adapter: 'aside', enabled: true,
+            browser_profile_ref: 'shared', enabled_capabilities: ['watchlist'],
+            available_capabilities: ['watchlist'], health_state: 'unknown', health_detail: '',
+          }],
+        });
+      }
+      if (path === '/api/connections/sync-all/status') {
+        polls++;
+        if (polls === 1) {
+          return json({
+            batch_id: 'existing-batch', status: 'running', started_at: '2026-07-01T12:00:00Z',
+            total: 1, completed: 0, succeeded: 0, degraded: 0, auth_required: 0, failed: 0,
+            current_connection_id: 'netflix-1', current_provider_id: 'netflix', results: [],
+          });
+        }
+        return json({
+          batch_id: 'existing-batch', status: 'completed',
+          started_at: '2026-07-01T12:00:00Z', finished_at: '2026-07-01T12:00:02Z',
+          total: 1, completed: 1, succeeded: 1, degraded: 0, auth_required: 0, failed: 0,
+          results: [],
+        });
+      }
+    });
+
+    renderApp('/settings');
+    fireEvent.click(await screen.findByRole('button', { name: 'Integrations' }));
+    await screen.findByText(/Syncing all connections \(0\/1 completed\) · Current: Netflix/);
+    expect(screen.getByRole('button', { name: 'Syncing all…' })).toBeDisabled();
+    await waitFor(
+      () => expect(screen.getByText('Sync all complete (1/1): 1 succeeded.')).toBeInTheDocument(),
+      { timeout: 3000 },
+    );
   });
 });
 
