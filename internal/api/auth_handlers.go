@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"strconv"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/henrysha/personal-media-hub/internal/auth"
+	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
 )
 
 type LoginInput struct {
@@ -41,6 +45,19 @@ type LogoutOutput struct {
 	Body          struct {
 		LoggedOut        bool `json:"logged_out" doc:"Confirms the server-side session was deleted"`
 		ClearClientCache bool `json:"clear_client_cache" doc:"Instructs the PWA client to wipe IndexedDB and CacheStorage"`
+	}
+}
+
+type ChangePasswordInput struct {
+	Body struct {
+		CurrentPassword string `json:"current_password" minLength:"1" maxLength:"1024" doc:"Current household password"`
+		NewPassword     string `json:"new_password" minLength:"8" maxLength:"1024" doc:"New household password (at least 8 characters)"`
+	}
+}
+
+type ChangePasswordOutput struct {
+	Body struct {
+		PasswordChanged bool `json:"password_changed" doc:"Confirms the household password was updated and other active sessions were revoked"`
 	}
 }
 
@@ -85,10 +102,44 @@ func (s *Server) registerAuthRoutes() {
 		Description: "Returns authenticated session metadata including active profile, unlocked profile IDs, and CSRF token.",
 		Tags:        []string{"Auth"},
 	}, s.handleGetSession)
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "auth-change-password",
+		Method:      http.MethodPost,
+		Path:        "/api/auth/password",
+		Summary:     "Change household password",
+		Description: "Verifies the current household password, persists a new Argon2id hash in SQLite, and revokes all other active sessions while keeping the caller signed in.",
+		Tags:        []string{"Auth"},
+	}, s.handleChangePassword)
+}
+
+// activeHouseholdPasswordHash returns the persisted SQLite Argon2id override
+// when present, falling back to the configured HOUSEHOLD_PASSWORD_HASH from .env.
+func (s *Server) activeHouseholdPasswordHash(ctx context.Context) (string, error) {
+	if s.db != nil {
+		row, err := s.db.ReadQueries().GetSetting(ctx, auth.HouseholdPasswordHashSettingKey)
+		if err == nil {
+			var storedHash string
+			if unmarshalErr := json.Unmarshal([]byte(row.ValueJson), &storedHash); unmarshalErr != nil {
+				return "", errors.New("stored household password hash is invalid")
+			}
+			if err := auth.ValidatePHCHash(storedHash); err != nil {
+				return "", errors.New("stored household password hash is invalid")
+			}
+			return storedHash, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
+	if s.householdPasswordHash == "" {
+		return "", errors.New("authentication is not configured")
+	}
+	return s.householdPasswordHash, nil
 }
 
 func (s *Server) handleLogin(ctx context.Context, input *LoginInput) (*LoginOutput, error) {
-	if s.sessions == nil || s.householdPasswordHash == "" {
+	if s.sessions == nil {
 		return nil, huma.Error500InternalServerError("authentication is not configured")
 	}
 
@@ -109,7 +160,16 @@ func (s *Server) handleLogin(ctx context.Context, input *LoginInput) (*LoginOutp
 		)
 	}
 
-	ok, err := auth.VerifyPassword(input.Body.Password, s.householdPasswordHash)
+	activeHash, err := s.activeHouseholdPasswordHash(ctx)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("authentication is not configured")
+	}
+
+	if len(input.Body.Password) > auth.MaxPasswordLength {
+		return nil, huma.Error401Unauthorized("invalid household password")
+	}
+
+	ok, err := auth.VerifyPassword(input.Body.Password, activeHash)
 	if err != nil || !ok {
 		return nil, huma.Error401Unauthorized("invalid household password")
 	}
@@ -189,6 +249,79 @@ func (s *Server) handleGetSession(ctx context.Context, _ *struct{}) (*SessionOut
 			ExpiresAt:          sess.ExpiresAt.Format(time.RFC3339),
 		},
 	}, nil
+}
+
+func (s *Server) handleChangePassword(ctx context.Context, input *ChangePasswordInput) (*ChangePasswordOutput, error) {
+	sess, ok := auth.SessionFromContext(ctx)
+	if !ok {
+		return nil, huma.Error401Unauthorized("authentication required")
+	}
+	if s.db == nil || s.sessions == nil {
+		return nil, huma.Error500InternalServerError("authentication is not configured")
+	}
+
+	if err := auth.ValidatePassword(input.Body.NewPassword); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+
+	clientIP := ""
+	if req := requestFromContext(ctx); req != nil {
+		clientIP = s.trustedProxies.ClientIP(req)
+	}
+
+	allowed, retryAfter := s.passwordChangeLimiter.Allow(clientIP)
+	if !allowed {
+		secs := int(math.Ceil(retryAfter.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		return nil, huma.ErrorWithHeaders(
+			huma.Error429TooManyRequests("too many password change attempts; please try again later"),
+			http.Header{"Retry-After": []string{strconv.Itoa(secs)}},
+		)
+	}
+
+	activeHash, err := s.activeHouseholdPasswordHash(ctx)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("authentication is not configured")
+	}
+
+	if input.Body.CurrentPassword == "" || len(input.Body.CurrentPassword) > auth.MaxPasswordLength {
+		return nil, huma.Error400BadRequest("current household password is incorrect")
+	}
+
+	matched, err := auth.VerifyPassword(input.Body.CurrentPassword, activeHash)
+	if err != nil || !matched {
+		return nil, huma.Error400BadRequest("current household password is incorrect")
+	}
+
+	newHash, err := auth.HashPasswordWithParams(input.Body.NewPassword, s.argon2Params)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to update household password")
+	}
+	encodedHash, err := json.Marshal(newHash)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to update household password")
+	}
+
+	now := s.clock().UTC().Format(time.RFC3339)
+	if err := s.db.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		q := sqlc.New(tx)
+		if err := q.UpsertSetting(ctx, sqlc.UpsertSettingParams{
+			Key:       auth.HouseholdPasswordHashSettingKey,
+			ValueJson: string(encodedHash),
+			UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		return q.DeleteOtherSessions(ctx, sess.ID)
+	}); err != nil {
+		return nil, huma.Error500InternalServerError("failed to persist household password")
+	}
+
+	resp := &ChangePasswordOutput{}
+	resp.Body.PasswordChanged = true
+	return resp, nil
 }
 
 // validateSessionProfiles checks the session's active_profile_id and unlock

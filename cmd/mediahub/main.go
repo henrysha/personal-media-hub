@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -65,6 +66,8 @@ func run(
 		return runServe(ctx, subargs, getenv, spaFS, stdout, stderr)
 	case "hash-password":
 		return runHashPassword(subargs, stdin, stdout, stderr)
+	case "reset-password":
+		return runResetPassword(ctx, subargs, getenv, stdout, stderr)
 	case "backup":
 		return runBackup(ctx, subargs, getenv, stdout, stderr)
 	case "restore":
@@ -240,8 +243,8 @@ func runHashPassword(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		fmt.Fprintf(stderr, "hash-password error: %v\n", err)
 		return 1
 	}
-	if len(password) < auth.MinPasswordLength {
-		fmt.Fprintf(stderr, "hash-password error: password must be at least %d characters\n", auth.MinPasswordLength)
+	if err := auth.ValidatePassword(password); err != nil {
+		fmt.Fprintf(stderr, "hash-password error: %v\n", err)
 		return 1
 	}
 
@@ -252,6 +255,74 @@ func runHashPassword(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 	}
 
 	fmt.Fprintln(stdout, hash)
+	return 0
+}
+
+func runResetPassword(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("reset-password", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprintln(stderr, "Usage: mediahub reset-password") }
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fs.Usage()
+		return 2
+	}
+
+	cfg, err := config.Load(getenv, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "reset-password: %v\n", err)
+		return 1
+	}
+
+	releaseLock, err := acquireDaemonLock(cfg.DatabasePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "reset-password: another mediahub process holds the database lock; stop mediahub serve before resetting the household password (%v)\n", err)
+		return 1
+	}
+	defer releaseLock()
+
+	if _, err := os.Stat(cfg.DatabasePath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(stderr, "reset-password: database not found at %s\n", cfg.DatabasePath)
+			return 1
+		}
+		fmt.Fprintf(stderr, "reset-password: %v\n", err)
+		return 1
+	}
+
+	database, err := db.Open(ctx, db.Options{
+		DataDir:      cfg.DataDir,
+		DatabasePath: cfg.DatabasePath,
+		AutoMigrate:  true,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "reset-password: %v\n", err)
+		return 1
+	}
+	defer database.Close()
+
+	var cleared int64
+	if err := database.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		res, execErr := tx.ExecContext(ctx, "DELETE FROM settings WHERE key = ?", auth.HouseholdPasswordHashSettingKey)
+		if execErr != nil {
+			return execErr
+		}
+		cleared, _ = res.RowsAffected()
+		return nil
+	}); err != nil {
+		fmt.Fprintf(stderr, "reset-password: %v\n", err)
+		return 1
+	}
+
+	if cleared > 0 {
+		fmt.Fprintln(stdout, "Household password override cleared. HOUSEHOLD_PASSWORD_HASH from .env is now active.")
+	} else {
+		fmt.Fprintln(stdout, "No household password override was set. HOUSEHOLD_PASSWORD_HASH from .env is already active.")
+	}
 	return 0
 }
 
@@ -664,6 +735,7 @@ func printUsage(w io.Writer) {
 Commands:
   serve           Start the HTTP API and embedded PWA server
   hash-password   Generate an Argon2id household password hash
+  reset-password  Clear the SQLite household password override and restore .env fallback
   backup [--out <path>]        Create a consistent SQLite backup snapshot
   restore <archive.json>      Restore from a versioned JSON export bundle
   sync --once [--connection ID] [--capability CAP] [--force] [--timeout DUR]

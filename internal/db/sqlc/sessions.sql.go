@@ -91,6 +91,16 @@ func (q *Queries) DeleteExpiredSessions(ctx context.Context, expiresAt string) e
 	return err
 }
 
+const deleteOtherSessions = `-- name: DeleteOtherSessions :exec
+DELETE FROM sessions
+WHERE id <> ?
+`
+
+func (q *Queries) DeleteOtherSessions(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, deleteOtherSessions, id)
+	return err
+}
+
 const deleteSession = `-- name: DeleteSession :exec
 DELETE FROM sessions
 WHERE id = ?

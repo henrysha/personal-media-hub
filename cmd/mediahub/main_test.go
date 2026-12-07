@@ -400,3 +400,80 @@ func TestServeInitializesDBAndShutsDownCleanly(t *testing.T) {
 		t.Errorf("expected database file %s to exist: %v", dbPath, err)
 	}
 }
+
+func TestCLIResetPassword(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "db", "media.sqlite")
+
+	// 1. Fails cleanly if database does not exist yet.
+	var out, errs bytes.Buffer
+	if code := run(ctx, []string{"reset-password"}, testEnv(map[string]string{"DATA_DIR": dataDir}), nil, nil, &out, &errs); code != 1 {
+		t.Fatalf("reset-password on missing DB exit = %d, want 1", code)
+	}
+
+	// 2. Seed a database with a household_password_hash override and another setting.
+	live, err := db.Open(ctx, db.Options{DataDir: dataDir, DatabasePath: dbPath, AutoMigrate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := live.Write().ExecContext(ctx, `
+		INSERT INTO settings (key, value_json, updated_at) VALUES
+			(?, ?, '2026-12-07T00:00:00Z'),
+			('timezone', '"America/New_York"', '2026-12-07T00:00:00Z');
+	`, auth.HouseholdPasswordHashSettingKey, `"`+testValidHash+`"`); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Refuses to run while another process holds the daemon lock.
+	releaseLock, err := acquireDaemonLock(dbPath)
+	if err != nil {
+		t.Fatalf("acquireDaemonLock: %v", err)
+	}
+	out.Reset()
+	errs.Reset()
+	if code := run(ctx, []string{"reset-password"}, testEnv(map[string]string{"DATA_DIR": dataDir}), nil, nil, &out, &errs); code != 1 {
+		releaseLock()
+		t.Fatalf("reset-password while daemon lock held exit = %d, want 1 (stderr=%q)", code, errs.String())
+	}
+	releaseLock()
+
+	// 4. Clears the DB override while preserving other settings.
+	out.Reset()
+	errs.Reset()
+	if code := run(ctx, []string{"reset-password"}, testEnv(map[string]string{"DATA_DIR": dataDir}), nil, nil, &out, &errs); code != 0 {
+		t.Fatalf("reset-password exit = %d, want 0 (stderr=%q)", code, errs.String())
+	}
+	if !strings.Contains(out.String(), "cleared") {
+		t.Fatalf("unexpected stdout: %q", out.String())
+	}
+
+	readDB, err := db.OpenReadOnly(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readDB.Close()
+
+	var count int
+	if err := readDB.QueryRowContext(ctx, "SELECT count(*) FROM settings WHERE key = ?", auth.HouseholdPasswordHashSettingKey).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("household_password_hash rows = %d, want 0", count)
+	}
+
+	var tz string
+	if err := readDB.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key = 'timezone'").Scan(&tz); err != nil || tz != `"America/New_York"` {
+		t.Fatalf("timezone setting = %q (err=%v), want America/New_York", tz, err)
+	}
+
+	// 5. Running again when no override exists succeeds idempotently.
+	out.Reset()
+	errs.Reset()
+	if code := run(ctx, []string{"reset-password"}, testEnv(map[string]string{"DATA_DIR": dataDir}), nil, nil, &out, &errs); code != 0 {
+		t.Fatalf("second reset-password exit = %d, want 0 (stderr=%q)", code, errs.String())
+	}
+}

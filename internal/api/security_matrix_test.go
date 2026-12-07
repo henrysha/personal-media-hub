@@ -24,6 +24,7 @@ func TestSecurityMatrix_UnauthenticatedAPIBlocked(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/auth/session", ""},
 		{http.MethodPost, "/api/auth/logout", ""},
+		{http.MethodPost, "/api/auth/password", `{"current_password":"old","new_password":"new-password-123"}`},
 		{http.MethodGet, "/api/profiles", ""},
 		{http.MethodPost, "/api/profiles", `{"name":"Alice","kind":"individual"}`},
 		{http.MethodPatch, "/api/profiles/fake-id", `{"name":"Alice2"}`},

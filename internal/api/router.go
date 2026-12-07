@@ -39,10 +39,11 @@ type ServerOptions struct {
 	TrustedProxies        []string
 	AuthSecret            string
 	HouseholdPasswordHash string
-	SecureCookie          bool
-	LoginRateLimiter      *auth.LoginRateLimiter
-	PINRateLimiter        *auth.PINRateLimiter
-	Argon2Params          *auth.Argon2Params
+	SecureCookie              bool
+	LoginRateLimiter          *auth.LoginRateLimiter
+	PasswordChangeRateLimiter *auth.LoginRateLimiter
+	PINRateLimiter            *auth.PINRateLimiter
+	Argon2Params              *auth.Argon2Params
 
 	// Catalog, TMDB, poster cache, and async season hydration options.
 	TMDBReadToken           string
@@ -87,6 +88,7 @@ type Server struct {
 	sessions              *auth.SessionManager
 	trustedProxies        *auth.TrustedProxyList
 	loginLimiter          *auth.LoginRateLimiter
+	passwordChangeLimiter *auth.LoginRateLimiter
 	pinLimiter            *auth.PINRateLimiter
 	householdPasswordHash string
 	argon2Params          auth.Argon2Params
@@ -143,6 +145,11 @@ func NewServer(opts ServerOptions) *Server {
 	loginLimiter := opts.LoginRateLimiter
 	if loginLimiter == nil {
 		loginLimiter = auth.NewLoginRateLimiter(0, 0, 0)
+	}
+
+	passwordChangeLimiter := opts.PasswordChangeRateLimiter
+	if passwordChangeLimiter == nil {
+		passwordChangeLimiter = auth.NewLoginRateLimiter(5, 20, 5*time.Minute)
 	}
 
 	pinLimiter := opts.PINRateLimiter
@@ -244,6 +251,7 @@ func NewServer(opts ServerOptions) *Server {
 		sessions:              sessions,
 		trustedProxies:        trustedProxies,
 		loginLimiter:          loginLimiter,
+		passwordChangeLimiter: passwordChangeLimiter,
 		pinLimiter:            pinLimiter,
 		householdPasswordHash: opts.HouseholdPasswordHash,
 		argon2Params:          argonParams,

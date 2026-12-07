@@ -5,6 +5,8 @@ export type HealthResponse =
   paths['/api/health']['get']['responses']['200']['content']['application/json'];
 export type SessionResponse = components['schemas']['SessionResponseBody'];
 export type LogoutResponse = components['schemas']['LogoutOutputBody'];
+export type ChangePasswordBody = components['schemas']['ChangePasswordInputBody'];
+export type ChangePasswordResponse = components['schemas']['ChangePasswordOutputBody'];
 export type Profile = components['schemas']['ProfileDTO'];
 export type CreateProfileBody = components['schemas']['CreateProfileInputBody'];
 export type UpdateProfileBody = components['schemas']['UpdateProfileInputBody'];
@@ -240,6 +242,15 @@ export async function login(password: string): Promise<SessionResponse> {
 
 export function logout(): Promise<LogoutResponse> {
   return apiRequest<LogoutResponse>('/api/auth/logout', { method: 'POST' });
+}
+
+export function changePassword(
+  body: ChangePasswordBody,
+): Promise<ChangePasswordResponse> {
+  return apiRequest<ChangePasswordResponse>('/api/auth/password', {
+    method: 'POST',
+    body,
+  });
 }
 
 export async function listProfiles(signal?: AbortSignal): Promise<Profile[]> {
