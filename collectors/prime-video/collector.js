@@ -15,8 +15,27 @@ function inspectPage({ capability }) {
   const account = q('[data-testid="pv-nav-account-and-profiles-dropdown-trigger"]');
   const signedOut = /^\/ap\/signin(?:\/|$)/.test(location.pathname) || !!q('input[name="email"]');
   const blocked = !!q('form[action*="validateCaptcha"], #captchacharacters');
-  const page = { signedOut, blocked, authenticated: !!account, profile: text(account) || account?.getAttribute('aria-label'),
-    profileKey: account?.getAttribute('data-profile-id') };
+  const genericAccountLabel = /^(?:Profiles?,\s*Settings,\s*and\s*Account|Account\s*(?:&|and)\s*(?:Profiles?|Settings)|Profile|Account)$/i;
+  const cleanLabel = (raw) => {
+    const value = (raw || '').trim();
+    return !value || genericAccountLabel.test(value) ? '' : value;
+  };
+  const activeProfileNames = account ? [...new Set(
+    all('[data-testid^="active-profile-"]', account)
+      .map((el) => (el.getAttribute('data-testid') || '').slice('active-profile-'.length).trim())
+      .filter(Boolean),
+  )] : [];
+  const profileAmbiguous = activeProfileNames.length > 1;
+  const profile = profileAmbiguous ? '' :
+    (activeProfileNames[0] || cleanLabel(text(account)) || cleanLabel(account?.getAttribute('aria-label')));
+  const page = {
+    signedOut,
+    blocked,
+    authenticated: !!account,
+    profile,
+    profileKey: account?.getAttribute('data-profile-id') || '',
+    profileAmbiguous,
+  };
   if (signedOut || blocked) return page;
   const asin = (link) => link?.href.match(/^https:\/\/www\.amazon\.com\/gp\/video\/detail\/([A-Z0-9]+)(?:[/?#]|$)/i)?.[1];
 
@@ -261,7 +280,7 @@ async function collect(input, browser) {
   };
 
   async function selectProfile() {
-    await waitFor((page) => page.authenticated || page.gate || provider.openMenuForAuth && !!page.profile);
+    await waitFor((page) => page.authenticated || page.gate || provider.openMenuForAuth && (!!page.profile || !!page.menuTrigger));
     await inspectProfileMenu();
     if (!usable() || !requireRoster || profileReady(snapshot)) return;
     const issue = identityIssue(snapshot);

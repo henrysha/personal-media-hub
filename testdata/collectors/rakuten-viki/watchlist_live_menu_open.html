@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<body>
+  <nav>
+    <a href="/" aria-label="Go to homepage"></a>
+    <button data-slot="dropdown-menu-trigger" aria-haspopup="menu" aria-expanded="true" type="button">
+      <div aria-label="Expand Profile"></div>
+    </button>
+  </nav>
+  <div role="menu" data-slot="dropdown-menu-content">
+    <div role="menuitem"><a href="/user-account-settings" aria-label="Account Settings">Account Settings</a></div>
+    <div role="menuitem"><a href="/users/synthetic_user" aria-label="Profile">Profile</a></div>
+    <div role="menuitem"><a href="/users/synthetic_user/following" aria-label="Following">Following</a></div>
+    <div role="menuitem"><a href="/users/synthetic_user/collections" aria-label="My Collections">My Collections</a></div>
+    <div role="menuitem"><a href="/" aria-label="Log Out">Log Out</a></div>
+  </div>
+  <main>
+    <div data-testid="watchlist-page">
+      <div data-testid="page-header">
+        <h1 data-testid="page-header-title">Watchlist</h1>
+        <button data-testid="page-header-cta">Edit</button>
+      </div>
+      <div data-testid="content-grid-items">
+        <div data-testid="content-row">
+          <a href="/tv/90001c" aria-label="View Synthetic Harbor Romance"></a>
+          <div data-testid="content-row-fallback-image">Synthetic Harbor Romance</div>
+        </div>
+      </div>
+      <div data-testid="content-grid-sentinel"></div>
+    </div>
+  </main>
+</body>
+</html>

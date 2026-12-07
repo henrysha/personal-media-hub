@@ -802,3 +802,203 @@ func TestFixtureCollectorReconciliation_RakutenViki(t *testing.T) {
 		t.Fatalf("connection health_state = %q, want auth_required", conn.HealthState)
 	}
 }
+
+func TestManualRunnerRecoversPrimeVideoGenericPlaceholderProfile(t *testing.T) {
+	ctx := t.Context()
+	database, connID, titleID := openSyncTestDB(t)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339)
+	clock := func() time.Time { return now }
+	q := database.WriteQueries()
+
+	if _, err := database.Write().ExecContext(ctx,
+		"UPDATE connections SET provider_id = 'prime-video', enabled_capabilities = '[\"history\",\"watchlist\"]' WHERE id = ?", connID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+		ID:                 "prime-placeholder",
+		ConnectionID:       connID,
+		ExternalProfileKey: primeVideoGenericProfilePlaceholderKey,
+		DisplayName:        "Profile, Settings, and Account",
+		CreatedAt:          stamp,
+		UpdatedAt:          stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a historical watchlist item referencing the placeholder row so we verify it is preserved.
+	if _, err := database.Write().ExecContext(ctx, `
+		INSERT INTO provider_watchlist_items (
+			id, provider_profile_id, title_id, external_item_key, first_seen_at, last_seen_at
+		) VALUES ('hist-wl-1', 'prime-placeholder', ?, 'B00HIST0001', ?, ?)`,
+		titleID, stamp, stamp,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	var observedInputs []CollectInput
+	runner := ManualRunner{
+		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return browserRuntimeFunc(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+				observedInputs = append(observedInputs, input)
+				rec := json.RawMessage(`{"title":"Synthetic Unmapped Film","external_title_id":"B00NEW00001","external_event_key":"2026-12-01:amzn1.dv.gti.00000000-0000-4000-8000-000000000099:0","watched_date":"2026-12-01"}`)
+				url := "https://www.amazon.com/gp/video/settings/watch-history"
+				if input.Capability == CapabilityWatchlist {
+					rec = json.RawMessage(`{"title":"Synthetic Unmapped Show","external_title_id":"B00NEW00002","external_item_key":"B00NEW00002"}`)
+					url = "https://www.amazon.com/gp/video/mystuff/watchlist"
+				}
+				return CollectionResult{
+					Status:          StatusPartial,
+					ObservedAt:      now,
+					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: "name:Profile A", DisplayName: "Profile A"},
+					Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: url},
+					Records:         []json.RawMessage{rec},
+				}, nil
+			})
+		},
+	}
+
+	// 1. First sync runs untargeted for the placeholder, stages records, upserts the real unmapped profile,
+	//    and retires the placeholder row while preserving historical references.
+	first, err := runner.Run(ctx, connID)
+	if err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if len(first) != 2 || first[0].Status != string(StatusPartial) || first[0].RecordsStaged != 1 ||
+		first[1].Status != string(StatusPartial) || first[1].RecordsStaged != 1 {
+		t.Fatalf("first sync summaries = %+v, want 2 partial runs with 1 staged record each", first)
+	}
+	if len(observedInputs) != 2 ||
+		observedInputs[0].ProviderProfileKey != "" || observedInputs[0].ProfileName != "" ||
+		observedInputs[1].ProviderProfileKey != "name:Profile A" || observedInputs[1].ProfileName != "Profile A" {
+		t.Fatalf("first sync observed inputs = %+v, want untargeted history then name:Profile A watchlist", observedInputs)
+	}
+
+	profiles, err := database.ReadQueries().ListProviderProfilesByConnection(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var placeholder, recovered *sqlc.ProviderProfile
+	for i := range profiles {
+		switch profiles[i].ExternalProfileKey {
+		case primeVideoGenericProfilePlaceholderKey:
+			placeholder = &profiles[i]
+		case "name:Profile A":
+			recovered = &profiles[i]
+		}
+	}
+	if placeholder == nil || !placeholder.SupersededByProfileKey.Valid || placeholder.SupersededByProfileKey.String != "name:Profile A" {
+		t.Fatalf("placeholder profile was not retired cleanly: %+v", placeholder)
+	}
+	if recovered == nil || recovered.DisplayName != "Profile A" || recovered.ProfileID.Valid {
+		t.Fatalf("recovered profile should be unmapped Profile A, got %+v", recovered)
+	}
+	var histCount int
+	if err := database.Read().QueryRowContext(ctx,
+		"SELECT count(*) FROM provider_watchlist_items WHERE id = 'hist-wl-1' AND provider_profile_id = 'prime-placeholder'",
+	).Scan(&histCount); err != nil || histCount != 1 {
+		t.Fatalf("historical reference on placeholder row = %d, err = %v", histCount, err)
+	}
+
+	// 2. Second sync targets only the recovered profile once per capability (never re-collecting the placeholder).
+	now = now.Add(time.Minute)
+	observedInputs = nil
+	second, err := runner.Run(ctx, connID)
+	if err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if len(second) != 2 || len(observedInputs) != 2 ||
+		observedInputs[0].ProviderProfileKey != "name:Profile A" ||
+		observedInputs[1].ProviderProfileKey != "name:Profile A" {
+		t.Fatalf("second sync inputs = %+v, summaries = %+v", observedInputs, second)
+	}
+}
+
+func TestSinkRejectsPlaceholderRetirementForOtherProvidersOrNonPlaceholderKeys(t *testing.T) {
+	ctx := t.Context()
+	database, connID, _ := openSyncTestDB(t)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339)
+	clock := func() time.Time { return now }
+	q := database.WriteQueries()
+
+	// Seed a non-prime-video connection (default apple-tv) with the placeholder string,
+	// plus a second non-placeholder name: row on a prime-video connection.
+	if _, err := q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["progress"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+		ID: "other-provider-placeholder", ConnectionID: connID,
+		ExternalProfileKey: primeVideoGenericProfilePlaceholderKey,
+		DisplayName:        "Profile, Settings, and Account",
+		CreatedAt:          stamp, UpdatedAt: stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sink := NewLocalDBSyncSink(database, clock)
+	leases := NewLeaseManager(database, clock)
+	fence, _, err := leases.Acquire(ctx, connID, "worker-neg-test", 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = leases.Release(ctx, fence) }()
+
+	// Attempt to retire the placeholder on a non-prime-video provider must be ignored.
+	if _, err := sink.Commit(ctx, fence, ValidatedBatch{
+		SyncRunID: "neg-other-provider", Capability: CapabilityProgress, Status: StatusPartial,
+		StartedAt: now, FinishedAt: now,
+		Assertion:               &PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
+		SnapshotProfileKey:      "name:Profile A",
+		RetiredLegacyProfileKey: primeVideoGenericProfilePlaceholderKey,
+		ProviderProfiles:        []ProviderProfileObservation{{ExternalProfileKey: "name:Profile A", DisplayName: "Profile A"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := database.ReadQueries().ListProviderProfilesByConnection(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range profiles {
+		if p.ExternalProfileKey == primeVideoGenericProfilePlaceholderKey && p.SupersededByProfileKey.Valid {
+			t.Fatalf("non-prime-video provider must not retire placeholder key: %+v", p)
+		}
+	}
+
+	// Switch connection to prime-video and verify a non-placeholder name: row still cannot retire to another name: row.
+	if _, err := database.Write().ExecContext(ctx,
+		"UPDATE connections SET provider_id = 'prime-video', enabled_capabilities = '[\"watchlist\"]' WHERE id = ?", connID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+		ID: "prime-regular-name", ConnectionID: connID,
+		ExternalProfileKey: "name:Profile B", DisplayName: "Profile B",
+		CreatedAt: stamp, UpdatedAt: stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if _, err := sink.Commit(ctx, fence, ValidatedBatch{
+		SyncRunID: "neg-non-placeholder", Capability: CapabilityWatchlist, Status: StatusPartial,
+		StartedAt: now, FinishedAt: now,
+		Assertion:               &PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.amazon.com/gp/video/mystuff/watchlist"},
+		SnapshotProfileKey:      "name:Profile A",
+		RetiredLegacyProfileKey: "name:Profile B",
+		ProviderProfiles:        []ProviderProfileObservation{{ExternalProfileKey: "name:Profile A", DisplayName: "Profile A"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err = database.ReadQueries().ListProviderProfilesByConnection(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range profiles {
+		if p.ExternalProfileKey == "name:Profile B" && p.SupersededByProfileKey.Valid {
+			t.Fatalf("non-placeholder prime-video name: key must not be retired to another name: key: %+v", p)
+		}
+	}
+}

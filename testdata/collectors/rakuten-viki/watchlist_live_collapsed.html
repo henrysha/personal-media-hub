@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<body>
+  <nav>
+    <a href="/" aria-label="Go to homepage"></a>
+    <button data-slot="dropdown-menu-trigger" aria-haspopup="menu" aria-expanded="false" type="button">
+      <div aria-label="Expand Profile"></div>
+    </button>
+  </nav>
+  <main>
+    <div data-testid="watchlist-page">
+      <div data-testid="page-header">
+        <h1 data-testid="page-header-title">Watchlist</h1>
+        <button data-testid="page-header-cta">Edit</button>
+      </div>
+      <div data-testid="content-grid-items">
+        <div data-testid="content-row">
+          <a href="/tv/90001c" aria-label="View Synthetic Harbor Romance"></a>
+          <div data-testid="content-row-fallback-image">Synthetic Harbor Romance</div>
+        </div>
+      </div>
+      <div data-testid="content-grid-sentinel"></div>
+    </div>
+  </main>
+</body>
+</html>

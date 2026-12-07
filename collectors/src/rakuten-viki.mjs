@@ -4,6 +4,8 @@ export const provider = {
     progress: 'https://www.viki.com/continue-watching',
     watchlist: 'https://www.viki.com/watchlist',
   },
+  profileMenu: '[aria-label="Expand Profile"]',
+  openMenuForAuth: true,
 };
 
 export function inspectPage({ capability }) {
@@ -13,9 +15,13 @@ export function inspectPage({ capability }) {
   const cleanTitle = (raw) => (raw || '').replace(/^View\s+/i, '').trim();
 
   const header = q('header, nav') || document;
-  const hasLoginButton = all('button, a', header).some((el) =>
-    /^(?:log\s*in|sign\s*in)$/i.test(el.getAttribute('aria-label')?.trim() || text(el)),
-  );
+  const menu = q('[role="menu"][data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-content"]');
+  const isLoginControl = (el) =>
+    /^(?:log\s*in|sign\s*in|log\s*in\s+to\s+continue)$/i.test(el.getAttribute('aria-label')?.trim() || text(el));
+  const hasLoginButton =
+    all('button, a', header).some(isLoginControl) ||
+    (menu ? all('button, a, [role="menuitem"]', menu).some(isLoginControl) : false) ||
+    !!q('[data-what="login_button"]');
   const signedOut =
     /\/(?:users\/)?(?:sign[_-]?in|login)(?:\/|$)/i.test(location.pathname) ||
     hasLoginButton ||
@@ -24,6 +30,7 @@ export function inspectPage({ capability }) {
 
   const triggerSelector = '[data-testid="user-menu-button"], [data-testid="account-menu-trigger"], [data-testid="user-avatar"]';
   const triggers = all(triggerSelector, header);
+  const menuTrigger = !!q('[aria-label="Expand Profile"]', header);
   const unique = (values) => [...new Set(values.filter(Boolean))];
   const cleanProfileName = (raw) => {
     const name = (raw || '').trim()
@@ -47,6 +54,26 @@ export function inspectPage({ capability }) {
     const keys = unique(['data-user-id', 'data-profile-id'].map((attr) => el.getAttribute(attr)?.trim()));
     return { names, keys };
   });
+  const menuHasLogout = menu
+    ? all('a, button, [role="menuitem"]', menu).some((el) => /^log\s*out$/i.test(text(el)))
+    : false;
+  const menuUsernames = menu ? unique(all('a[href]', menu).map((a) => {
+    if (!a.href || !URL.canParse(a.href)) return '';
+    const url = new URL(a.href);
+    if (url.origin !== location.origin) return '';
+    const match = url.pathname.match(/^\/users\/([^/?#]+)(?:\/(?:following|collections))?\/?$/i);
+    if (!match) return '';
+    let segment = '';
+    try {
+      segment = decodeURIComponent(match[1]).trim();
+    } catch {
+      return '';
+    }
+    return /^(?:sign[_-]?in|login|sign[_-]?up|register)$/i.test(segment) ? '' : segment;
+  })) : [];
+  if (menuHasLogout && menuUsernames.length > 0) {
+    profiles.push({ names: menuUsernames, keys: [] });
+  }
   const observedNames = unique(profiles.flatMap(({ names }) => names));
   const observedKeys = unique(profiles.flatMap(({ keys }) => keys));
   const profileAmbiguous =
@@ -57,7 +84,8 @@ export function inspectPage({ capability }) {
   const page = {
     signedOut,
     blocked,
-    authenticated: triggers.length > 0 && !signedOut && !blocked,
+    authenticated: (triggers.length > 0 || menuHasLogout) && !signedOut && !blocked,
+    menuTrigger: menuTrigger && !signedOut && !blocked,
     profile: profileAmbiguous ? '' : (observedNames[0] || ''),
     profileKey: profileAmbiguous ? '' : (observedKeys[0] || ''),
     profileAmbiguous,
@@ -80,15 +108,15 @@ export function inspectPage({ capability }) {
   };
 
   if (capability === 'watchlist' && /^\/watchlist\/?$/i.test(location.pathname)) {
-    const grid = q('[data-testid="watchlist-grid"], [data-testid="watchlist-list"]');
-    const cards = grid ? all('[data-testid="watchlist-card"], [data-testid="content-card"], li', grid) : [];
+    const grid = q('[data-testid="watchlist-grid"], [data-testid="watchlist-list"], [data-testid="watchlist-page"] [data-testid="content-grid-items"]');
+    const cards = grid ? all('[data-testid="watchlist-card"], [data-testid="content-card"], [data-testid="content-row"], li', grid) : [];
     // A populated grid does not establish that lazy loading is complete.
     page.partial = cards.length > 0;
     page.rows = cards.map((card) => {
       const link = card.matches('a[href]') ? card : q('a[href]', card);
       const container = parseContainer(link?.href);
       const title = cleanTitle(
-        text(q('[data-testid="card-title"]', card)) ||
+        text(q('[data-testid="card-title"], [data-testid="content-row-fallback-image"]', card)) ||
         link?.getAttribute('aria-label') ||
         q('img[alt]', card)?.getAttribute('alt') ||
         text(link),
@@ -102,8 +130,8 @@ export function inspectPage({ capability }) {
   }
 
   if (capability === 'progress' && /^\/continue-watching\/?$/i.test(location.pathname)) {
-    const grid = q('[data-testid="continue-watching-grid"], [data-testid="continue-watching-list"]');
-    const cards = grid ? all('[data-testid="continue-watching-card"], [data-testid="content-card"], li', grid) : [];
+    const grid = q('[data-testid="continue-watching-grid"], [data-testid="continue-watching-list"], [data-testid="continue-watching-page"] [data-testid="content-grid-items"]');
+    const cards = grid ? all('[data-testid="continue-watching-card"], [data-testid="content-card"], [data-testid="content-row"], li', grid) : [];
     page.rows = cards.map((card) => {
       const links = card.matches('a[href]') ? [card] : all('a[href]', card);
       const videoLink = links.find((a) => parseVideo(a.href));
@@ -113,7 +141,7 @@ export function inspectPage({ capability }) {
       const attrContainerId = (card.getAttribute('data-container-id') || '').trim().toLowerCase();
       const titleId = container?.id || (/^\d+c$/.test(attrContainerId) ? attrContainerId : '');
       const title = cleanTitle(
-        text(q('[data-testid="card-title"]', card)) ||
+        text(q('[data-testid="card-title"], [data-testid="content-row-fallback-image"]', card)) ||
         containerLink?.getAttribute('aria-label') ||
         videoLink?.getAttribute('aria-label') ||
         q('img[alt]', card)?.getAttribute('alt') ||
@@ -149,6 +177,9 @@ export function inspectPage({ capability }) {
 
       return row;
     });
+    if (!cards.length && q('[data-testid="continue-watching-page"] [data-testid="editable-grid-empty"]')) {
+      page.empty = true;
+    }
   }
 
   return page;
