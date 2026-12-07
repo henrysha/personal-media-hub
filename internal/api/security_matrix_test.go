@@ -47,6 +47,8 @@ func TestSecurityMatrix_UnauthenticatedAPIBlocked(t *testing.T) {
 		{http.MethodGet, "/api/connections/fake-id/profiles", ""},
 		{http.MethodPatch, "/api/connections/fake-id/profiles/fake-provider-profile", "{}"},
 		{http.MethodPost, "/api/connections/fake-id/sync", ""},
+		{http.MethodPost, "/api/connections/sync-all", ""},
+		{http.MethodGet, "/api/connections/sync-all/status", ""},
 		{http.MethodGet, "/api/sync-runs/fake-run", ""},
 		{http.MethodGet, "/api/sync/review", ""},
 		{http.MethodPost, "/api/sync/review/fake-record/resolve", "{}"},

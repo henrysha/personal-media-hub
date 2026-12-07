@@ -118,6 +118,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/connections/sync-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["sync-all-connections"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/sync-all/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get-sync-all-status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/connections/{id}": {
         parameters: {
             query?: never;
@@ -1885,6 +1917,39 @@ export interface components {
              */
             reporting_fx_rate: number;
         };
+        SyncAllConnectionResultDTO: {
+            connection_id: string;
+            error?: string;
+            finished_at: string;
+            health_state?: string;
+            provider_id: string;
+            runs: components["schemas"]["SyncRunDTO"][] | null;
+            started_at: string;
+            /** @enum {string} */
+            status: "succeeded" | "degraded" | "auth_required" | "failed";
+        };
+        SyncAllStatusDTO: {
+            /** Format: int64 */
+            auth_required: number;
+            batch_id: string;
+            /** Format: int64 */
+            completed: number;
+            current_connection_id?: string;
+            current_provider_id?: string;
+            /** Format: int64 */
+            degraded: number;
+            /** Format: int64 */
+            failed: number;
+            finished_at?: string;
+            results: components["schemas"]["SyncAllConnectionResultDTO"][] | null;
+            started_at?: string;
+            /** @enum {string} */
+            status: "idle" | "running" | "completed";
+            /** Format: int64 */
+            succeeded: number;
+            /** Format: int64 */
+            total: number;
+        };
         SyncReviewItem: {
             capability: string;
             id: string;
@@ -2321,6 +2386,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectionDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "sync-all-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncAllStatusDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-sync-all-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncAllStatusDTO"];
                 };
             };
             /** @description Error */

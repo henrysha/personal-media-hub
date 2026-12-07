@@ -116,6 +116,7 @@ type Server struct {
 	operationMu      sync.Mutex
 	operationsClosed bool
 	operationWG      sync.WaitGroup
+	syncAll          syncAllManager
 }
 
 // HealthOutput is the response envelope for GET /api/health.

@@ -851,6 +851,8 @@ export type PatchConnectionBody = components['schemas']['PatchConnectionInputBod
 export type ProviderProfile = components['schemas']['ProviderProfileDTO'];
 export type ProviderProfileMapping = components['schemas']['PatchProviderProfileInputBody'];
 export type SyncRun = components['schemas']['SyncRunDTO'];
+export type SyncAllStatus = components['schemas']['SyncAllStatusDTO'];
+export type SyncAllConnectionResult = components['schemas']['SyncAllConnectionResultDTO'];
 export type ResolveUnmappedBody = components['schemas']['ResolveUnmappedEventInputBody'];
 export type UnmappedEvent = components['schemas']['UnmappedEventDTO'];
 export type ProviderWatchlistItem = components['schemas']['ProviderWatchlistItemDTO'];
@@ -884,6 +886,14 @@ export function updateConnectionProfile(id: string, profileId: string, body: Pro
 export async function triggerConnectionSync(id: string): Promise<SyncRun[]> {
   const result = await apiRequest<components['schemas']['ManualSyncOutputBody']>(`${connectionPath(id)}/sync`, { method: 'POST' });
   return result.runs ?? [];
+}
+
+export function triggerSyncAll(): Promise<SyncAllStatus> {
+  return apiRequest<SyncAllStatus>('/api/connections/sync-all', { method: 'POST' });
+}
+
+export function getSyncAllStatus(signal?: AbortSignal): Promise<SyncAllStatus> {
+  return apiRequest<SyncAllStatus>('/api/connections/sync-all/status', { method: 'GET', signal });
 }
 
 export function getSyncRun(id: string, signal?: AbortSignal): Promise<SyncRun> {

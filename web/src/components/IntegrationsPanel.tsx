@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  createConnection, getSyncRun, listConnectionProfiles, listConnections, listProfiles, listProviders,
-  triggerConnectionSync, updateConnection, updateConnectionProfile,
+  ApiError, createConnection, getSyncAllStatus, getSyncRun, listConnectionProfiles, listConnections,
+  listProfiles, listProviders, triggerConnectionSync, triggerSyncAll, updateConnection,
+  updateConnectionProfile,
   type Connection, type PatchConnectionBody, type Profile,
-  type ProviderProfile, type ProviderProfileMapping, type SyncRun,
+  type ProviderProfile, type ProviderProfileMapping, type SyncAllStatus, type SyncRun,
 } from '../api/client';
 import { useInvalidateTracking } from '../hooks/useLibrary';
 import { useOffline } from '../offline/connection';
@@ -103,7 +104,12 @@ function RunResults({ runs }: { runs: SyncRun[] }) {
   );
 }
 
-function ConnectionCard({ connection, name, profiles }: { connection: Connection; name: string; profiles: Profile[] }) {
+function ConnectionCard({ connection, name, profiles, syncAllRunning }: {
+  connection: Connection;
+  name: string;
+  profiles: Profile[];
+  syncAllRunning: boolean;
+}) {
   const offline = useOffline();
   const queryClient = useQueryClient();
   const invalidateTracking = useInvalidateTracking();
@@ -153,7 +159,7 @@ function ConnectionCard({ connection, name, profiles }: { connection: Connection
         </div>
         <button
           className={button}
-          disabled={busy || breakerOpen || !connection.enabled || !connection.enabled_capabilities?.length || connection.adapter === 'remote_push'}
+          disabled={busy || syncAllRunning || breakerOpen || !connection.enabled || !connection.enabled_capabilities?.length || connection.adapter === 'remote_push'}
           onClick={() => sync.mutate()}
         >
           {sync.isPending ? 'Syncing…' : 'Sync now'}
@@ -211,14 +217,81 @@ function ConnectionCard({ connection, name, profiles }: { connection: Connection
   );
 }
 
+function formatSyncAllSummary(status: SyncAllStatus): string {
+  if (status.total === 0) {
+    return 'Sync all complete: no enabled connections to sync.';
+  }
+  const parts: string[] = [`${status.succeeded} succeeded`];
+  if (status.degraded > 0) parts.push(`${status.degraded} degraded`);
+  if (status.auth_required > 0) parts.push(`${status.auth_required} sign-in required`);
+  if (status.failed > 0) parts.push(`${status.failed} failed`);
+  return `Sync all complete (${status.completed}/${status.total}): ${parts.join(', ')}.`;
+}
+
 export function IntegrationsPanel() {
   const offline = useOffline();
   const queryClient = useQueryClient();
+  const invalidateTracking = useInvalidateTracking();
   const [providerId, setProviderId] = useState('');
   const [adapter, setAdapter] = useState<Connection['adapter']>('aside');
   const connections = useQuery({ queryKey: ['connections'], queryFn: ({ signal }) => listConnections(signal), enabled: !offline, retry: false });
   const providers = useQuery({ queryKey: ['providers'], queryFn: ({ signal }) => listProviders(undefined, signal), enabled: !offline, retry: false });
   const profiles = useQuery({ queryKey: ['profiles'], queryFn: ({ signal }) => listProfiles(signal), enabled: !offline, retry: false });
+  const syncAllEpochRef = useRef(0);
+  const syncAllStatus = useQuery({
+    queryKey: ['connections-sync-all'],
+    queryFn: async ({ signal }) => {
+      const epoch = syncAllEpochRef.current;
+      const next = await getSyncAllStatus(signal);
+      if (epoch !== syncAllEpochRef.current) {
+        return queryClient.getQueryData<SyncAllStatus>(['connections-sync-all']) ?? next;
+      }
+      return next;
+    },
+    enabled: !offline,
+    retry: false,
+    refetchInterval: (query) => (query.state.data?.status === 'running' ? 1000 : false),
+  });
+  const syncAll = useMutation({
+    mutationFn: () => triggerSyncAll(),
+    onMutate: async () => {
+      syncAllEpochRef.current += 1;
+      await queryClient.cancelQueries({ queryKey: ['connections-sync-all'] });
+    },
+    onSuccess: async (data) => {
+      syncAllEpochRef.current += 1;
+      await queryClient.cancelQueries({ queryKey: ['connections-sync-all'] });
+      queryClient.setQueryData(['connections-sync-all'], data);
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: ['connections-sync-all'] });
+      }
+    },
+  });
+  const wasRunningRef = useRef(false);
+  const refreshedBatchRef = useRef<string | null>(null);
+  useEffect(() => {
+    const data = syncAllStatus.data;
+    if (!data) return;
+    if (data.status === 'running') {
+      wasRunningRef.current = true;
+      return;
+    }
+    if (data.status === 'completed' && wasRunningRef.current && data.batch_id && refreshedBatchRef.current !== data.batch_id) {
+      wasRunningRef.current = false;
+      refreshedBatchRef.current = data.batch_id;
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['connections'] }),
+        queryClient.invalidateQueries({ queryKey: ['connection-profiles'] }),
+        queryClient.invalidateQueries({ queryKey: ['provider-watchlist'] }),
+        queryClient.invalidateQueries({ queryKey: ['unmapped-history'] }),
+        queryClient.invalidateQueries({ queryKey: ['sync-review'] }),
+        invalidateTracking(),
+      ]);
+    }
+  }, [syncAllStatus.data, queryClient, invalidateTracking]);
+
   const create = useMutation({
     mutationFn: () => createConnection({ provider_id: providerId, adapter }),
     onSuccess: async () => {
@@ -230,11 +303,48 @@ export function IntegrationsPanel() {
     event.preventDefault();
     create.mutate();
   }
+
+  const enabledCount = (connections.data ?? []).filter(
+    (connection) => connection.enabled && connection.adapter !== 'remote_push',
+  ).length;
+  const batch = syncAllStatus.data;
+  const isSyncAllRunning = batch?.status === 'running';
+  const currentProviderName = batch?.current_provider_id
+    ? (providers.data?.providers?.find((provider) => provider.id === batch.current_provider_id)?.display_name ?? batch.current_provider_id)
+    : undefined;
+  const syncAllStatusError = syncAllStatus.error instanceof ApiError && syncAllStatus.error.status === 404
+    ? null
+    : syncAllStatus.error;
+
   return (
     <section className="space-y-4">
-      <h2 className="text-xl font-semibold text-white">Integrations</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-xl font-semibold text-white">Integrations</h2>
+        <button
+          type="button"
+          className={button}
+          disabled={offline || enabledCount === 0 || isSyncAllRunning || syncAll.isPending}
+          onClick={() => syncAll.mutate()}
+        >
+          {isSyncAllRunning || syncAll.isPending ? 'Syncing all…' : 'Sync All'}
+        </button>
+      </div>
       {offline && <p className="text-sm text-slate-400">Reconnect to change integrations or sync providers.</p>}
-      {[connections.error, providers.error, profiles.error, create.error].map((error, index) => error && <ErrorAlert key={index} message={errorMessage(error, 'Could not load integration settings.')} />)}
+      {isSyncAllRunning && batch && (
+        <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-sm text-sky-100">
+          <span className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-sky-300 border-t-transparent" aria-hidden="true" />
+          <span>
+            Syncing all connections ({batch.completed}/{batch.total} completed)
+            {currentProviderName ? ` · Current: ${currentProviderName}` : ''}
+          </span>
+        </div>
+      )}
+      {batch?.status === 'completed' && (
+        <div role="status" aria-live="polite" className="rounded-lg border border-slate-700 bg-slate-900/80 px-3 py-2 text-sm text-slate-200">
+          {formatSyncAllSummary(batch)}
+        </div>
+      )}
+      {[connections.error, providers.error, profiles.error, create.error, syncAll.error, syncAllStatusError].map((error, index) => error && <ErrorAlert key={index} message={errorMessage(error, 'Could not load integration settings.')} />)}
       <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1 text-sm text-slate-300">
           Provider
@@ -255,7 +365,7 @@ export function IntegrationsPanel() {
       </form>
       {connections.data?.length === 0 && <p className="text-sm text-slate-400">No provider connections yet.</p>}
       {connections.data?.map((connection) => (
-        <ConnectionCard key={connection.id} connection={connection} profiles={profiles.data ?? []}
+        <ConnectionCard key={connection.id} connection={connection} profiles={profiles.data ?? []} syncAllRunning={isSyncAllRunning}
           name={providers.data?.providers?.find((provider) => provider.id === connection.provider_id)?.display_name ?? connection.provider_id} />
       ))}
     </section>
