@@ -143,17 +143,20 @@ func TestFixtureCollectorReconciliation(t *testing.T) {
 	if err := database.Read().QueryRowContext(ctx, "SELECT count(*) FROM watch_events WHERE external_event_key IS NOT NULL").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("provider watch event count = %d, err = %v", count, err)
 	}
-	tests := []struct{ scenario, status, health, warning string }{
-		{"expired", "auth_required", "auth_required", ""},
-		{"broken", "failed", "degraded", "provider_selectors_changed"},
-		{"empty", "failed", "circuit_open", EmptyDOMWarning},
+	tests := []struct {
+		scenario, status, health, warning string
+		wantRuns                          int
+	}{
+		{"expired", "auth_required", "auth_required", "", 1},
+		{"broken", "failed", "degraded", "provider_selectors_changed", 2},
+		{"empty", "failed", "circuit_open", EmptyDOMWarning, 2},
 	}
 	for _, tc := range tests {
 		t.Run(tc.scenario, func(t *testing.T) {
 			scenario = tc.scenario
 			now = now.Add(time.Minute)
 			summaries := run()
-			if len(summaries) != 1 || summaries[0].Status != tc.status ||
+			if len(summaries) != tc.wantRuns || summaries[0].Status != tc.status ||
 				summaries[0].WatchlistRemoved != 0 || summaries[0].WatchlistPending != 0 {
 				t.Fatalf("unsafe result: %+v", summaries)
 			}
@@ -162,6 +165,9 @@ func TestFixtureCollectorReconciliation(t *testing.T) {
 				t.Fatalf("connection health = %q, err = %v", connection.HealthState, err)
 			}
 			if tc.warning != "" {
+				if !strings.Contains(connection.HealthDetail, tc.warning) || !strings.Contains(connection.HealthDetail, "watchlist") {
+					t.Fatalf("connection health_detail = %q, want capability and warning %q", connection.HealthDetail, tc.warning)
+				}
 				run, err := q.GetSyncRun(ctx, summaries[0].SyncRunID)
 				if err != nil {
 					t.Fatal(err)
@@ -391,5 +397,60 @@ func TestManualRunnerRefreshesPendingProgressReview(t *testing.T) {
 			payload.ObservedAt != latest.Format(time.RFC3339Nano) {
 			t.Fatalf("run %d did not retain the latest progress on the original review: %+v", i, rows[0])
 		}
+	}
+}
+
+func TestManualRunnerIsolatesCapabilityFailuresAndSurfacesHealthDetail(t *testing.T) {
+	ctx := t.Context()
+	database, connID, titleID := openSyncTestDB(t)
+	if _, err := database.WriteQueries().SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["progress","watchlist"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	runner := ManualRunner{
+		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return browserRuntimeFunc(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+				if input.Capability == CapabilityProgress {
+					return CollectionResult{
+						Status: StatusFailed, ObservedAt: now, Records: []json.RawMessage{},
+						Warnings:  []string{"provider_profile_unverified"},
+						Assertion: PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com/browse"},
+					}, nil
+				}
+				return CollectionResult{
+					Status: StatusPartial, ObservedAt: now,
+					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: "id:profile-1", DisplayName: "Profile A"},
+					Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com/browse/my-list"},
+					Records:         []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"title_id":%q,"external_item_key":"90000001"}`, titleID))},
+				}, nil
+			})
+		},
+	}
+	summaries, err := runner.Run(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 2 {
+		t.Fatalf("expected both capabilities to run, got %d summaries: %+v", len(summaries), summaries)
+	}
+	if summaries[0].Status != string(StatusFailed) {
+		t.Fatalf("first capability status = %q, want failed", summaries[0].Status)
+	}
+	if summaries[1].Status != string(StatusPartial) || summaries[1].WatchlistUpserted != 1 {
+		t.Fatalf("second capability should still succeed and upsert watchlist: %+v", summaries[1])
+	}
+	conn, err := database.ReadQueries().GetConnection(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conn.HealthState != "degraded" {
+		t.Fatalf("connection health_state = %q, want degraded", conn.HealthState)
+	}
+	if !strings.Contains(conn.HealthDetail, "progress") || !strings.Contains(conn.HealthDetail, "provider_profile_unverified") {
+		t.Fatalf("connection health_detail = %q, want progress and provider_profile_unverified", conn.HealthDetail)
 	}
 }

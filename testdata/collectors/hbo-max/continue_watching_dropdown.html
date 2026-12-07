@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head><title>My Stuff • HBO Max</title></head>
+<body>
+  <header data-testid="navigationMenu">
+    <a data-testid="my-stuff_button" href="/my-stuff">My Stuff</a>
+    <div data-testid="dropdownWrapper">
+      <button data-testid="profile_button" type="button"><img alt="" src="/placeholder-avatar.png" /></button>
+      <ul data-testid="drop-down-menu" role="listbox">
+        <button type="button"><img alt="" src="/placeholder-avatar.png" />Profile A<svg role="img"></svg></button>
+        <li data-testid="profile_icon" role="link" aria-checked="false" aria-label="Profile B">Profile B</li>
+        <hr data-testid="dropdown-separator" />
+        <li data-testid="manage_profiles_button" role="button">Manage Profiles</li>
+        <li data-testid="sign_out_button" role="button">Sign Out</li>
+      </ul>
+    </div>
+  </header>
+  <main>
+    <div data-testid="my-stuff-page-rail-tab-group_tabGroup" role="tablist">
+      <button data-testid="my-list_Tab" role="tab" aria-selected="false">My List</button>
+      <button data-testid="continue-watching_Tab" role="tab" aria-selected="true">Continue Watching</button>
+    </div>
+    <section data-testid="my-stuff-page-rail-continue-watching_grid">
+      <div data-testid="tileList">
+        <a data-testid="00000000-0000-4000-8000-000000000401_tile" href="/video/watch/00000000-0000-4000-8000-000000000401" aria-label="Sample Comedy Series. Season 1, Episode 3: Sample Episode Three. Row 1 of 1, Column 1 of 4. Rated TV-14">
+          <span>S1 E3 Sample Episode Three</span>
+        </a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

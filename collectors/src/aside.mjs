@@ -36,9 +36,19 @@ async function collect(input, browser) {
     if (!trusted(destination)) throw Error('unexpected navigation target');
     await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
   };
+  let verifiedHomeProfile = null;
   const inspect = async () => {
     url = await bounded(async () => tab.url());
     snapshot = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    // Subpages like Netflix /settings/viewed render no profile switcher menu or
+    // durable GUID, only the active profile's display name. If we already verified
+    // the full roster and durable key on provider.home and the subpage confirms the
+    // exact same display name, carry forward the verified roster & key.
+    if (verifiedHomeProfile && snapshot.noProfileMenu && snapshot.authenticated &&
+        snapshot.profile?.trim() === verifiedHomeProfile.name && !snapshot.profileAmbiguous) {
+      snapshot.profileRoster = true;
+      if (!snapshot.profileKey && verifiedHomeProfile.key) snapshot.profileKey = verifiedHomeProfile.key;
+    }
     return snapshot;
   };
   const pause = () => bounded(() => browser.sleep(200));
@@ -85,11 +95,13 @@ async function collect(input, browser) {
     await inspectProfileMenu();
   }
 
+  const paginationReserveMs = Math.min(8000, Math.floor(input.timeoutMs / 4));
   async function paginate() {
     if ((!provider.more && !provider.scroll) || !snapshot.rows?.length) return;
     // Compare the actual rows after each append. An unchanged page with a
     // remaining control stays partial. Never turn a stalled load into removals.
     while (snapshot.more && snapshot.rows.length < maxItems(input)) {
+      if (end - Date.now() <= paginationReserveMs) return;
       const priorLength = snapshot.rows.length;
       const prior = JSON.stringify(snapshot.rows);
       const control = tab.locator(provider.more || provider.scroll).first();
@@ -117,6 +129,7 @@ async function collect(input, browser) {
     await goto(needsHome ? provider.home : target);
     await selectProfile();
     if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
+      verifiedHomeProfile = { name: snapshot.profile?.trim() || '', key: snapshot.profileKey?.trim() || '' };
       identity = { ...input, profileName: snapshot.profile,
         provider_profile_key: observedProfileKey(snapshot) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;

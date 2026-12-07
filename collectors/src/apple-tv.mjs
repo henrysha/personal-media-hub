@@ -14,10 +14,22 @@ export function inspectPage({ capability }) {
   const signOut = q('[data-testid="popover-menu-item-signout"]');
   const signedOut = /\/(?:signin|sign-in|login)(?:\/|$)/.test(location.pathname) ||
     all('button, a', auth || document).some((el) => /^sign in$/i.test(el.getAttribute('aria-label') || text(el)));
+  const profileItems = all('[data-testid^="popover-menu-item-menu-item-"]', auth || document).map((el) => {
+    const btn = q('[data-testid="popover-menu-item-button"], button', el);
+    const id = el.getAttribute('data-testid')?.match(/^popover-menu-item-menu-item-([a-z0-9-]+)$/i)?.[1] || '';
+    const name = text(btn) || btn?.getAttribute('aria-label')?.trim() || text(el);
+    const selected = !!q('svg, [aria-checked="true"], [aria-current="true"]', el);
+    return { id, name, selected };
+  }).filter((item) => item.name);
+  const selectedItems = profileItems.filter((item) => item.selected);
+  const selectedItem = selectedItems.length === 1 ? selectedItems[0] :
+    (profileItems.length === 1 && selectedItems.length === 0 ? profileItems[0] : null);
+  const avatarName = avatar && (q('img[alt]', avatar)?.getAttribute('alt')?.trim() || avatar.getAttribute('alt')?.trim() || text(avatar));
   const page = {
     signedOut, authenticated: !!(avatar && signOut) && !signedOut,
-    profile: avatar && (q('img[alt]', avatar)?.getAttribute('alt') || text(avatar)),
-    profileKey: avatar?.getAttribute('data-profile-id'),
+    profile: selectedItem?.name || avatarName || '',
+    profileKey: selectedItem?.id || avatar?.getAttribute('data-profile-id') || '',
+    profileAmbiguous: selectedItems.length > 1,
     blocked: !!q('[data-testid="page-error-title"]'),
   };
   if (signedOut || page.blocked || !/^\/(?:[a-z]{2}\/?)?$/.test(location.pathname)) return page;

@@ -129,6 +129,69 @@ describe('provider parsers', () => {
     expect(parse('netflix', 'watchlist', 'my_netflix', { input: { profileName: 'Profile B' } }))
       .toMatchObject({ status: 'failed', warnings: ['provider_profile_unverified'], records: [] });
   });
+
+  it('extracts durable profile identity from Apple TV popover menu when avatar has no alt text', () => {
+    const result = parse('apple-tv', 'progress', 'continue_watching_popover_profile');
+    expect(result).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
+      records: [expect.objectContaining({ remaining_seconds: 1680, season_number: 1, episode_number: 2 })],
+    });
+    expect(parse('apple-tv', 'watchlist', 'continue_watching_popover_profile')).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
+      records: [expect.objectContaining({ title: 'Sample Thriller' })],
+    });
+  });
+
+  it('supports Prime Video grid-container watchlist layout', () => {
+    expect(parse('prime-video', 'watchlist', 'watchlist_grid_container')).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({ external_item_key: 'B00SAMPLE01', title: 'Sample Legal Drama Season 2' })],
+    });
+  });
+
+  it('parses Disney+ Continue Watching when heading is on set container and metadata uses divs with hours+minutes', () => {
+    expect(parse('disney-plus', 'progress', 'continue_watching_live_layout')).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({
+        title: '샘플 히어로 시리즈',
+        progress_percent: 51,
+        remaining_seconds: 4440,
+        external_episode_id: '00000000-0000-4000-8000-000000000101',
+      })],
+    });
+  });
+
+  it('parses HBO Max drop-down-menu profile listbox and Continue Watching aria-label without Watch prefix', () => {
+    expect(parse('hbo-max', 'progress', 'continue_watching_dropdown')).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({
+        title: 'Sample Comedy Series',
+        season_number: 1,
+        episode_number: 3,
+      })],
+    });
+  });
+
+  it('parses Netflix button-based profile switcher and /settings/viewed subtitle + span dates', () => {
+    expect(parse('netflix', 'progress', 'browse_switch_button', { url: netflix.provider.home })).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({ external_title_id: '90000001' })],
+    });
+    expect(parse('netflix', 'history', 'viewing_activity_live_layout')).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [
+        expect.objectContaining({ watched_date: '2026-12-01', external_episode_id: '90000101' }),
+        expect.objectContaining({ watched_date: '2026-11-20', external_title_id: '90000109', title: 'Netflix Title 90000109' }),
+      ],
+    });
+  });
 });
 
 async function run(id, input, routes) {
@@ -151,6 +214,19 @@ describe('bundled Aside collectors', () => {
     });
     expect(actions).toContainEqual(['click', profileOptions, 0]);
     expect(result).toMatchObject({ status: 'partial', records: [expect.objectContaining({ watched_date: '2025-01-15' })] });
+  });
+
+  it('carries verified Netflix home profile across /settings/viewed without a profile menu', async () => {
+    const { home, targets } = netflix.provider;
+    const { result } = await run('netflix', { capability: 'history', max_items: 1 }, {
+      [home]: { fixture: 'browse_switch_button', url: home },
+      [targets.history]: { fixture: 'viewing_activity_live_layout', url: actualURL('netflix', 'history') },
+    });
+    expect(result).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({ watched_date: '2026-12-01', external_episode_id: '90000101' })],
+    });
   });
 
   it("checks the profile menu before accepting an already-active display name", async () => {
