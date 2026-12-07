@@ -144,9 +144,10 @@ func (f LeaseFence) Validate() error {
 
 // ProviderProfileObservation describes a provider profile observed during a sync run.
 type ProviderProfileObservation struct {
-	ExternalProfileKey string `json:"external_profile_key"`
-	DisplayName        string `json:"display_name"`
-	IsKids             bool   `json:"is_kids"`
+	ExternalProfileKey  string `json:"external_profile_key"`
+	DisplayName         string `json:"display_name"`
+	IsKids              bool   `json:"is_kids"`
+	SupersededLegacyKey string `json:"superseded_legacy_key,omitempty"`
 }
 
 // StagedObservation is a schema-validated observation staged into import_records under a sync_run.

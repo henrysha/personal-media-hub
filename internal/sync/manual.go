@@ -190,25 +190,10 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 }
 
 func activeCollectionProfiles(profiles []sqlc.ProviderProfile) []sqlc.ProviderProfile {
-	durableNames := make(map[string]bool)
-	for _, p := range profiles {
-		if strings.HasPrefix(strings.TrimSpace(p.ExternalProfileKey), "id:") {
-			if name := strings.TrimSpace(p.DisplayName); name != "" {
-				durableNames[name] = true
-			}
-		}
-	}
-	if len(durableNames) == 0 {
-		return profiles
-	}
 	active := make([]sqlc.ProviderProfile, 0, len(profiles))
 	for _, p := range profiles {
-		key := strings.TrimSpace(p.ExternalProfileKey)
-		if IsNameOnlyProfileKey(key) {
-			legacyName := strings.TrimPrefix(key, "name:")
-			if durableNames[legacyName] || durableNames[strings.TrimSpace(p.DisplayName)] {
-				continue
-			}
+		if p.SupersededByProfileKey.Valid && strings.TrimSpace(p.SupersededByProfileKey.String) != "" {
+			continue
 		}
 		active = append(active, p)
 	}
@@ -308,7 +293,11 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 			return errors.New("collector returned a different profile")
 		}
 		batch.SnapshotProfileKey = key
-		batch.ProviderProfiles = append(batch.ProviderProfiles, *profile)
+		obs := *profile
+		if legacyUpgrade {
+			obs.SupersededLegacyKey = expected
+		}
+		batch.ProviderProfiles = append(batch.ProviderProfiles, obs)
 	}
 
 	for i, raw := range result.Records {

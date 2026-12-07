@@ -180,6 +180,7 @@ type ProviderProfile struct {
 	LastCompleteWatchlistAt         sql.NullString `json:"last_complete_watchlist_at"`
 	LastCompleteWatchlistLeaseToken sql.NullInt64  `json:"last_complete_watchlist_lease_token"`
 	LastCompleteWatchlistCommitSeq  sql.NullInt64  `json:"last_complete_watchlist_commit_seq"`
+	SupersededByProfileKey          sql.NullString `json:"superseded_by_profile_key"`
 }
 
 type ProviderTmdbMapping struct {

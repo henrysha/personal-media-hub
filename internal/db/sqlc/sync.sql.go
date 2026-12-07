@@ -485,7 +485,7 @@ func (q *Queries) GetProfileProviderWatchlistItem(ctx context.Context, arg GetPr
 }
 
 const getProviderProfile = `-- name: GetProviderProfile :one
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq, superseded_by_profile_key
 FROM provider_profiles
 WHERE id = ?
 `
@@ -506,12 +506,13 @@ func (q *Queries) GetProviderProfile(ctx context.Context, id string) (ProviderPr
 		&i.LastCompleteWatchlistAt,
 		&i.LastCompleteWatchlistLeaseToken,
 		&i.LastCompleteWatchlistCommitSeq,
+		&i.SupersededByProfileKey,
 	)
 	return i, err
 }
 
 const getProviderProfileByExternalKey = `-- name: GetProviderProfileByExternalKey :one
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq, superseded_by_profile_key
 FROM provider_profiles
 WHERE connection_id = ? AND external_profile_key = ?
 `
@@ -537,6 +538,7 @@ func (q *Queries) GetProviderProfileByExternalKey(ctx context.Context, arg GetPr
 		&i.LastCompleteWatchlistAt,
 		&i.LastCompleteWatchlistLeaseToken,
 		&i.LastCompleteWatchlistCommitSeq,
+		&i.SupersededByProfileKey,
 	)
 	return i, err
 }
@@ -1090,7 +1092,7 @@ func (q *Queries) ListProfileProviderWatchlist(ctx context.Context, profileID sq
 }
 
 const listProviderProfilesByConnection = `-- name: ListProviderProfilesByConnection :many
-SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
+SELECT id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq, superseded_by_profile_key
 FROM provider_profiles
 WHERE connection_id = ?
 ORDER BY display_name ASC, id ASC
@@ -1118,6 +1120,7 @@ func (q *Queries) ListProviderProfilesByConnection(ctx context.Context, connecti
 			&i.LastCompleteWatchlistAt,
 			&i.LastCompleteWatchlistLeaseToken,
 			&i.LastCompleteWatchlistCommitSeq,
+			&i.SupersededByProfileKey,
 		); err != nil {
 			return nil, err
 		}
@@ -1314,7 +1317,7 @@ UPDATE provider_profiles
 SET profile_id = ?,
     updated_at = ?
 WHERE id = ?
-RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
+RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq, superseded_by_profile_key
 `
 
 type MapProviderProfileParams struct {
@@ -1339,8 +1342,32 @@ func (q *Queries) MapProviderProfile(ctx context.Context, arg MapProviderProfile
 		&i.LastCompleteWatchlistAt,
 		&i.LastCompleteWatchlistLeaseToken,
 		&i.LastCompleteWatchlistCommitSeq,
+		&i.SupersededByProfileKey,
 	)
 	return i, err
+}
+
+const markProviderProfileSuperseded = `-- name: MarkProviderProfileSuperseded :exec
+UPDATE provider_profiles
+SET superseded_by_profile_key = ?, updated_at = ?
+WHERE connection_id = ? AND external_profile_key = ?
+`
+
+type MarkProviderProfileSupersededParams struct {
+	SupersededByProfileKey sql.NullString `json:"superseded_by_profile_key"`
+	UpdatedAt              string         `json:"updated_at"`
+	ConnectionID           string         `json:"connection_id"`
+	ExternalProfileKey     string         `json:"external_profile_key"`
+}
+
+func (q *Queries) MarkProviderProfileSuperseded(ctx context.Context, arg MarkProviderProfileSupersededParams) error {
+	_, err := q.db.ExecContext(ctx, markProviderProfileSuperseded,
+		arg.SupersededByProfileKey,
+		arg.UpdatedAt,
+		arg.ConnectionID,
+		arg.ExternalProfileKey,
+	)
+	return err
 }
 
 const markProviderWatchlistItemRemoved = `-- name: MarkProviderWatchlistItemRemoved :execrows
@@ -1596,7 +1623,7 @@ func (q *Queries) SetConnectionPendingRemoval(ctx context.Context, arg SetConnec
 
 const setProviderProfileMapping = `-- name: SetProviderProfileMapping :one
 UPDATE provider_profiles SET profile_id = ?, is_shared = ?, updated_at = ?
-WHERE id = ? AND connection_id = ? RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
+WHERE id = ? AND connection_id = ? RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq, superseded_by_profile_key
 `
 
 type SetProviderProfileMappingParams struct {
@@ -1629,6 +1656,7 @@ func (q *Queries) SetProviderProfileMapping(ctx context.Context, arg SetProvider
 		&i.LastCompleteWatchlistAt,
 		&i.LastCompleteWatchlistLeaseToken,
 		&i.LastCompleteWatchlistCommitSeq,
+		&i.SupersededByProfileKey,
 	)
 	return i, err
 }
@@ -1861,7 +1889,7 @@ ON CONFLICT(connection_id, external_profile_key) DO UPDATE SET
     display_name = excluded.display_name,
     is_kids = excluded.is_kids,
     updated_at = excluded.updated_at
-RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq
+RETURNING id, connection_id, external_profile_key, display_name, profile_id, is_kids, created_at, updated_at, is_shared, last_complete_watchlist_at, last_complete_watchlist_lease_token, last_complete_watchlist_commit_seq, superseded_by_profile_key
 `
 
 type UpsertProviderProfileParams struct {
@@ -1901,6 +1929,7 @@ func (q *Queries) UpsertProviderProfile(ctx context.Context, arg UpsertProviderP
 		&i.LastCompleteWatchlistAt,
 		&i.LastCompleteWatchlistLeaseToken,
 		&i.LastCompleteWatchlistCommitSeq,
+		&i.SupersededByProfileKey,
 	)
 	return i, err
 }

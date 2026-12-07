@@ -160,6 +160,16 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 				return fmt.Errorf("upsert provider profile %q: %w", key, err)
 			}
 			profileMap[pp.ExternalProfileKey] = pp
+			if legacyKey := strings.TrimSpace(obs.SupersededLegacyKey); IsNameOnlyProfileKey(legacyKey) && strings.HasPrefix(key, "id:") {
+				if err := q.MarkProviderProfileSuperseded(ctx, sqlc.MarkProviderProfileSupersededParams{
+					SupersededByProfileKey: nullString(key),
+					UpdatedAt:              nowStr,
+					ConnectionID:           conn.ID,
+					ExternalProfileKey:     legacyKey,
+				}); err != nil {
+					return fmt.Errorf("retire legacy provider profile %q: %w", legacyKey, err)
+				}
+			}
 		}
 
 		seen := completeWatchlistMemberships(batch)

@@ -584,14 +584,72 @@ func TestManualRunnerUpgradesLegacyNameProfileToDurableID(t *testing.T) {
 		t.Fatalf("expected unmapped upgraded durable profile, got %+v", upgraded)
 	}
 
-	// 3. Subsequent sync runs only once using the durable id: key (retired legacy name: key is excluded).
+	// 3. Subsequent sync runs only once using the durable id: key (retired legacy name: key is excluded),
+	// even if the durable profile's display name is later renamed.
 	now = now.Add(time.Minute)
+	if _, err := database.Write().ExecContext(ctx,
+		"UPDATE provider_profiles SET display_name = 'Profile A Renamed' WHERE connection_id = ? AND external_profile_key = 'id:durable-001'",
+		connID,
+	); err != nil {
+		t.Fatal(err)
+	}
 	observedKeys = nil
 	runs, err = upgradeRunner.Run(ctx, connID)
 	if err != nil || len(runs) != 1 || runs[0].Status != string(StatusComplete) {
-		t.Fatalf("subsequent sync after legacy upgrade should run once: runs=%+v err=%v", runs, err)
+		t.Fatalf("subsequent sync after durable rename should still run once: runs=%+v err=%v", runs, err)
 	}
 	if len(observedKeys) != 1 || observedKeys[0] != "id:durable-001" {
-		t.Fatalf("subsequent sync collected unexpected profile keys: %v", observedKeys)
+		t.Fatalf("subsequent sync after durable rename collected unexpected profile keys: %v", observedKeys)
+	}
+}
+
+func TestManualRunnerDoesNotSuppressUnupgradedLegacyProfileByNameCollision(t *testing.T) {
+	ctx := t.Context()
+	database, connID, titleID := openSyncTestDB(t)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339)
+	clock := func() time.Time { return now }
+	q := database.WriteQueries()
+	if _, err := q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["progress"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed both an un-upgraded legacy name:Profile A row and an unrelated durable id: row
+	// that happens to share the same display name.
+	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+		ID: "legacy-profile", ConnectionID: connID, ExternalProfileKey: "name:Profile A",
+		DisplayName: "Profile A", CreatedAt: stamp, UpdatedAt: stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+		ID: "unrelated-durable", ConnectionID: connID, ExternalProfileKey: "id:unrelated-002",
+		DisplayName: "Profile A", CreatedAt: stamp, UpdatedAt: stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var observedKeys []string
+	runner := ManualRunner{
+		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return browserRuntimeFunc(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+				observedKeys = append(observedKeys, input.ProviderProfileKey)
+				return CollectionResult{
+					Status: StatusComplete, ObservedAt: now,
+					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: input.ProviderProfileKey, DisplayName: "Profile A"},
+					Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
+					Records:         []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"title_id":%q,"remaining_seconds":600}`, titleID))},
+				}, nil
+			})
+		},
+	}
+	runs, err := runner.Run(ctx, connID)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("unrelated durable profile must not suppress un-upgraded legacy profile: runs=%+v err=%v", runs, err)
+	}
+	if !slices.Contains(observedKeys, "name:Profile A") || !slices.Contains(observedKeys, "id:unrelated-002") {
+		t.Fatalf("expected both legacy and unrelated durable keys to be collected, got %v", observedKeys)
 	}
 }

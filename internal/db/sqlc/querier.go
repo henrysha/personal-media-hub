@@ -120,6 +120,7 @@ type Querier interface {
 	ListSyncRunsByConnection(ctx context.Context, arg ListSyncRunsByConnectionParams) ([]SyncRun, error)
 	ListUnmappedEvents(ctx context.Context, arg ListUnmappedEventsParams) ([]ListUnmappedEventsRow, error)
 	MapProviderProfile(ctx context.Context, arg MapProviderProfileParams) (ProviderProfile, error)
+	MarkProviderProfileSuperseded(ctx context.Context, arg MarkProviderProfileSupersededParams) error
 	MarkProviderWatchlistItemRemoved(ctx context.Context, arg MarkProviderWatchlistItemRemovedParams) (int64, error)
 	PlaybackSnapshotExists(ctx context.Context, arg PlaybackSnapshotExistsParams) (int64, error)
 	PromoteProviderWatchlistItem(ctx context.Context, arg PromoteProviderWatchlistItemParams) error
