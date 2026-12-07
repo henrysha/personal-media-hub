@@ -108,6 +108,13 @@ func DefaultProviders() []DefaultProviderSeed {
 				{Region: "US", TMDBProviderID: 258, TierKind: "standard", IncludeByDefault: true},
 			},
 		},
+		{
+			ID: "rakuten-viki", DisplayName: "Rakuten Viki",
+			HomeURL: "https://www.viki.com", AccountURL: "https://www.viki.com/user-account-settings",
+			Mappings: []DefaultTMDBMappingSeed{
+				{Region: "US", TMDBProviderID: 344, TierKind: "standard", IncludeByDefault: true},
+			},
+		},
 	}
 }
 

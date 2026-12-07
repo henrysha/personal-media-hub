@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -34,7 +35,11 @@ func TestCLIBackupAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer live.Close()
-	if _, err := live.Write().ExecContext(ctx, `INSERT INTO settings VALUES ('timezone', '"Asia/Seoul"', '2026-01-01T00:00:00Z')`); err != nil {
+	if _, err := live.Write().ExecContext(ctx, `
+		INSERT INTO settings VALUES ('timezone', '"Asia/Seoul"', '2026-01-01T00:00:00Z');
+		INSERT INTO subscriptions (id, name, billing_interval, interval_months, started_on, status, created_at, updated_at)
+		VALUES ('synthetic-sub', 'Synthetic Subscription', 'monthly', 1, '2026-01-01', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+	`); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := backup.Export(ctx, live.Read(), nil)
@@ -47,6 +52,21 @@ func TestCLIBackupAndRestore(t *testing.T) {
 	}
 	archivePath := filepath.Join(t.TempDir(), "archive.json")
 	if err := os.WriteFile(archivePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive.Tables["providers"] = slices.DeleteFunc(archive.Tables["providers"], func(row map[string]any) bool {
+		return row["id"] == "rakuten-viki"
+	})
+	archive.Tables["provider_tmdb_mappings"] = slices.DeleteFunc(archive.Tables["provider_tmdb_mappings"], func(row map[string]any) bool {
+		return row["provider_id"] == "rakuten-viki"
+	})
+	delete(archive.Tables["subscriptions"][0], "plan_tier")
+	legacyRaw, err := json.Marshal(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyArchivePath := filepath.Join(t.TempDir(), "archive-pre-0013.json")
+	if err := os.WriteFile(legacyArchivePath, legacyRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -79,12 +99,12 @@ func TestCLIBackupAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, target := range []string{dir, t.TempDir()} {
-		output := runCLI(target, 0, "restore", archivePath)
+	for _, tc := range []struct{ target, archive string }{{dir, archivePath}, {t.TempDir(), legacyArchivePath}} {
+		output := runCLI(tc.target, 0, "restore", tc.archive)
 		if !strings.Contains(output, "pre-restore-") || !strings.Contains(output, "bytes, SHA-256") {
 			t.Fatalf("unexpected restore CLI output: %s", output)
 		}
-		read, err := db.OpenReadOnly(ctx, filepath.Join(target, "db", "media.sqlite"))
+		read, err := db.OpenReadOnly(ctx, filepath.Join(tc.target, "db", "media.sqlite"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,10 +113,24 @@ func TestCLIBackupAndRestore(t *testing.T) {
 		if err != nil || zone != `"Asia/Seoul"` {
 			t.Fatalf("CLI restore zone = %q, error %v", zone, err)
 		}
+		var mapped int
+		err = read.QueryRowContext(ctx, `
+			SELECT count(*) FROM providers p JOIN provider_tmdb_mappings m ON p.id = m.provider_id
+			WHERE p.id = 'rakuten-viki' AND p.is_active = 1 AND m.region = 'US'
+				AND m.tmdb_provider_id = 344 AND m.tier_kind = 'standard' AND m.include_by_default = 1
+		`).Scan(&mapped)
+		if err != nil || mapped != 1 {
+			t.Fatalf("CLI restore canonical Rakuten Viki mappings = %d, error %v", mapped, err)
+		}
+		var tier string
+		err = read.QueryRowContext(ctx, "SELECT plan_tier FROM subscriptions WHERE id = 'synthetic-sub'").Scan(&tier)
+		if err != nil || tier != "paid" {
+			t.Fatalf("CLI restore plan tier = %q, error %v", tier, err)
+		}
 		var restoredID string
 		err = read.QueryRowContext(ctx, readBackupID).Scan(&restoredID)
 		_ = read.Close()
-		if err != nil || restoredID == "" || (restoredID == backupID) != (target == dir) || !strings.Contains(output, "-"+restoredID+".sqlite") {
+		if err != nil || restoredID == "" || (restoredID == backupID) != (tc.target == dir) || !strings.Contains(output, "-"+restoredID+".sqlite") {
 			t.Fatalf("CLI restore used the wrong backup identity: %s, error %v", output, err)
 		}
 	}

@@ -8,10 +8,11 @@ import * as prime from '../../collectors/src/prime-video.mjs';
 import * as disney from '../../collectors/src/disney-plus.mjs';
 import * as hbo from '../../collectors/src/hbo-max.mjs';
 import * as apple from '../../collectors/src/apple-tv.mjs';
+import * as viki from '../../collectors/src/rakuten-viki.mjs';
 
 const now = '2026-12-03T12:00:00.000Z';
 const modules = {
-  netflix, 'prime-video': prime, 'disney-plus': disney, 'hbo-max': hbo, 'apple-tv': apple,
+  netflix, 'prime-video': prime, 'disney-plus': disney, 'hbo-max': hbo, 'apple-tv': apple, 'rakuten-viki': viki,
 };
 const normal = [
   ['netflix', 'history', 'viewing_activity', 3, 'partial', { watched_date: '2025-01-15', external_episode_id: '90000101' }],
@@ -25,6 +26,8 @@ const normal = [
   ['hbo-max', 'watchlist', 'watchlist', 1, 'partial', { title: 'Synthetic Saved Series' }],
   ['apple-tv', 'progress', 'continue_watching', 2, 'complete', { remaining_seconds: 1680, external_episode_id: 'umc.cmc.sampleep000000000001', season_number: 1, episode_number: 2 }],
   ['apple-tv', 'watchlist', 'continue_watching', 1, 'partial', { title: 'Sample Thriller' }],
+  ['rakuten-viki', 'progress', 'continue_watching', 2, 'complete', { title: 'Synthetic Harbor Romance', external_title_id: '90001c', external_episode_id: '900101v', season_number: 1, episode_number: 3, progress_percent: 45, remaining_seconds: 1440 }],
+  ['rakuten-viki', 'watchlist', 'watchlist', 2, 'partial', { title: 'Synthetic Harbor Romance', external_title_id: '90001c', external_item_key: '90001c' }],
 ];
 const actualURL = (id, capability) => id === 'netflix' && capability === 'history' ?
   'https://www.netflix.com/settings/viewed' : id === 'disney-plus' ?
@@ -320,5 +323,60 @@ describe('bundled Aside collectors', () => {
       [targets.watchlist]: { fixture: 'watchlist', hang: true },
     });
     expect(result).toMatchObject({ status: 'failed', records: [], warnings: ['collector_deadline_exceeded'] });
+  });
+
+  it('fails closed on Rakuten Viki when signed out on /watchlist or profile is ambiguous/missing', () => {
+    expect(parse('rakuten-viki', 'watchlist', 'login', { url: 'https://www.viki.com/watchlist' })).toMatchObject({
+      status: 'auth_required', records: [],
+      assertion: { authenticated_marker_seen: false, empty_state_sentinel_seen: false, observed_url: 'https://www.viki.com/watchlist' },
+    });
+    expect(parse('rakuten-viki', 'watchlist', 'ambiguous_profile')).toMatchObject({
+      status: 'failed', records: [], warnings: ['ambiguous_profile'],
+    });
+    const url = actualURL('rakuten-viki', 'watchlist');
+    const dom = fixtureDOM('rakuten-viki', 'watchlist', url);
+    try {
+      const btn = dom.window.document.querySelector('[data-testid="user-menu-button"]');
+      btn.setAttribute('aria-label', 'Account');
+      btn.querySelector('img').removeAttribute('alt');
+      dom.window.arg = { capability: 'watchlist' };
+      const page = dom.window.eval('(' + viki.inspectPage.toString() + ')(arg)');
+      expect(collectionResult(page, { capability: 'watchlist' }, url, viki.provider.home, now)).toMatchObject({
+        status: 'failed', records: [], warnings: ['provider_profile_unverified'],
+      });
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('rejects a Rakuten Viki name and durable ID from separate account triggers', () => {
+    const result = parse('rakuten-viki', 'watchlist', 'uncorrelated_profile', {
+      input: { profileName: 'Profile A', provider_profile_key: 'name:Profile A' },
+    });
+    expect(result).toMatchObject({ status: 'failed', records: [], warnings: ['ambiguous_profile'] });
+    expect(result).not.toHaveProperty('provider_profile');
+  });
+
+  it('uses a Rakuten Viki durable ID only when the active trigger binds it to its name', () => {
+    const url = actualURL('rakuten-viki', 'watchlist');
+    const dom = fixtureDOM('rakuten-viki', 'watchlist', url);
+    try {
+      const trigger = dom.window.document.querySelector('[data-testid="user-menu-button"]');
+      trigger.querySelector('img').setAttribute('data-user-id', 'synthetic-unverified-id');
+      dom.window.arg = { capability: 'watchlist' };
+      const inspect = () => dom.window.eval('(' + viki.inspectPage.toString() + ')(arg)');
+      expect(inspect()).toMatchObject({ profile: 'Profile A', profileKey: '' });
+
+      trigger.setAttribute('data-profile-id', 'synthetic-bound-id');
+      expect(collectionResult(inspect(), dom.window.arg, url, viki.provider.home, now)).toMatchObject({
+        status: 'partial',
+        provider_profile: { display_name: 'Profile A', external_profile_key: 'id:synthetic-bound-id' },
+      });
+
+      trigger.setAttribute('data-user-id', 'synthetic-conflicting-id');
+      expect(inspect()).toMatchObject({ profileAmbiguous: true, profile: '', profileKey: '' });
+    } finally {
+      dom.window.close();
+    }
   });
 });

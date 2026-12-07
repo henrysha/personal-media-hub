@@ -96,6 +96,9 @@ function SubscriptionFormModal({
   const [status, setStatus] = useState<'active' | 'paused' | 'canceled' | 'expired'>(
     initial?.status ?? 'active',
   );
+  const [planTier, setPlanTier] = useState<'paid' | 'free'>(
+    initial?.plan_tier ?? 'paid',
+  );
   const [startedOn, setStartedOn] = useState(initial?.started_on ?? todayISO());
   const [endedOn, setEndedOn] = useState(initial?.ended_on ?? '');
   const [nextRenewalOn, setNextRenewalOn] = useState(initial?.next_renewal_on ?? '');
@@ -174,6 +177,7 @@ function SubscriptionFormModal({
           ended_on: endedOn || undefined,
           next_renewal_on: nextRenewalOn || undefined,
           status,
+          plan_tier: planTier,
           must_keep: mustKeep,
           commitment_until: commitmentUntil || undefined,
           notes: notes.trim() || undefined,
@@ -202,6 +206,7 @@ function SubscriptionFormModal({
         ended_on: endedOn,
         next_renewal_on: nextRenewalOn,
         status,
+        plan_tier: planTier,
         must_keep: mustKeep,
         commitment_until: commitmentUntil,
         notes: notes.trim(),
@@ -269,7 +274,7 @@ function SubscriptionFormModal({
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           {formError && <ErrorAlert message={formError} />}
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-3">
             <label className="block space-y-1 text-xs text-slate-300">
               <span>Plan name</span>
               <input
@@ -297,6 +302,24 @@ function SubscriptionFormModal({
                 <option value="paused">Paused</option>
                 <option value="canceled">Canceled</option>
                 <option value="expired">Expired</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1 text-xs text-slate-300">
+              <span>Plan tier</span>
+              <select
+                value={planTier}
+                onChange={(e) => {
+                  const next = e.target.value as 'paid' | 'free';
+                  setPlanTier(next);
+                  if (!isEdit && next === 'free' && Number(amountMajor) === 15.99) {
+                    setAmountMajor((0).toFixed(currencyFractionDigits(currency)));
+                  }
+                }}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              >
+                <option value="paid">Paid (flatrate + ads)</option>
+                <option value="free">Free (free + ads only)</option>
               </select>
             </label>
           </div>
@@ -904,6 +927,11 @@ export function SubscriptionsPage() {
                       <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-300">
                         {sub.status}
                       </span>
+                      {sub.plan_tier === 'free' && (
+                        <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-xs font-medium text-sky-300">
+                          Free tier
+                        </span>
+                      )}
                       {sub.must_keep && (
                         <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-300">
                           Must keep

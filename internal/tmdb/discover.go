@@ -48,11 +48,38 @@ type ResolvedEntitlements struct {
 	Region                  string
 	Today                   string
 	EntitledProviders       map[string]bool               // canonical provider_id -> true
+	ProviderOfferTypes      map[string]map[string]bool    // canonical provider_id -> allowed offer types
 	EligibleTMDBMappings    map[int64]string              // eligible tmdb_provider_id -> canonical provider_id
+	TMDBOfferTypes          map[int64]map[string]bool     // eligible tmdb_provider_id -> allowed offer types
 	EntitledTMDBProviderIDs []int64                       // sorted keys of EligibleTMDBMappings
+	PaidTMDBProviderIDs     []int64                       // sorted eligible TMDB IDs allowing flatrate+ads
+	FreeTMDBProviderIDs     []int64                       // sorted eligible TMDB IDs allowing free+ads
 	MappingsByTMDB          map[int64]sqlc.ProviderTmdbMapping
 	ProviderNames           map[string]string
 	Summaries               []EntitledProviderSummary
+}
+
+func (e *ResolvedEntitlements) allowsOffer(providerID string, tmdbID int64, offerType string) bool {
+	if e == nil {
+		return false
+	}
+	if len(e.TMDBOfferTypes) > 0 || len(e.ProviderOfferTypes) > 0 {
+		if offers, ok := e.TMDBOfferTypes[tmdbID]; ok {
+			return offers[offerType]
+		}
+		if offers, ok := e.ProviderOfferTypes[providerID]; ok {
+			return offers[offerType]
+		}
+		return false
+	}
+	return offerType == "flatrate" || offerType == "ads"
+}
+
+func offerTypesForPlanTier(planTier string) []string {
+	if strings.EqualFold(strings.TrimSpace(planTier), subscriptions.PlanTierFree) {
+		return []string{"free", "ads"}
+	}
+	return []string{"flatrate", "ads"}
 }
 
 // ReconciledTitleAvailability groups a title's regional availability with
@@ -170,29 +197,47 @@ func ResolveEntitledProviders(ctx context.Context, q *sqlc.Queries, region, toda
 		providerNames[p.ID] = p.DisplayName
 	}
 
-	activeSubIDs := make(map[string]bool)
+	activeSubPlanTier := make(map[string]string)
 	for _, s := range subs {
 		endedOn := ""
 		if s.EndedOn.Valid {
 			endedOn = s.EndedOn.String
 		}
 		if subscriptions.IsActiveOn(s.Status, s.StartedOn, endedOn, today) {
-			activeSubIDs[s.ID] = true
+			tier := s.PlanTier
+			if tier == "" {
+				tier = subscriptions.PlanTierPaid
+			}
+			activeSubPlanTier[s.ID] = tier
 		}
 	}
 
-	// Map entitled provider_id -> set of explicitly targeted TMDB mapping IDs.
-	entitledExplicitTMDBIDs := make(map[string]map[int64]bool)
+	// Map entitled provider_id -> allowed offer types and explicitly targeted TMDB mapping IDs.
+	providerOfferTypes := make(map[string]map[string]bool)
+	entitledExplicitTMDBOffers := make(map[string]map[int64]map[string]bool)
 	for _, e := range allEnts {
-		if !activeSubIDs[e.SubscriptionID] {
+		tier, active := activeSubPlanTier[e.SubscriptionID]
+		if !active {
 			continue
 		}
-		if entitledExplicitTMDBIDs[e.ProviderID] == nil {
-			entitledExplicitTMDBIDs[e.ProviderID] = make(map[int64]bool)
+		allowedOffers := offerTypesForPlanTier(tier)
+		if providerOfferTypes[e.ProviderID] == nil {
+			providerOfferTypes[e.ProviderID] = make(map[string]bool)
+		}
+		for _, ot := range allowedOffers {
+			providerOfferTypes[e.ProviderID][ot] = true
+		}
+		if entitledExplicitTMDBOffers[e.ProviderID] == nil {
+			entitledExplicitTMDBOffers[e.ProviderID] = make(map[int64]map[string]bool)
 		}
 		if e.PlanTier.Valid {
 			for _, id := range parseExplicitMappingIDs(e.PlanTier.String) {
-				entitledExplicitTMDBIDs[e.ProviderID][id] = true
+				if entitledExplicitTMDBOffers[e.ProviderID][id] == nil {
+					entitledExplicitTMDBOffers[e.ProviderID][id] = make(map[string]bool)
+				}
+				for _, ot := range allowedOffers {
+					entitledExplicitTMDBOffers[e.ProviderID][id][ot] = true
+				}
 			}
 		}
 	}
@@ -200,14 +245,16 @@ func ResolveEntitledProviders(ctx context.Context, q *sqlc.Queries, region, toda
 	res := &ResolvedEntitlements{
 		Region:               region,
 		Today:                today,
-		EntitledProviders:    make(map[string]bool, len(entitledExplicitTMDBIDs)),
+		EntitledProviders:    make(map[string]bool, len(providerOfferTypes)),
+		ProviderOfferTypes:   providerOfferTypes,
 		EligibleTMDBMappings: make(map[int64]string),
+		TMDBOfferTypes:       make(map[int64]map[string]bool),
 		MappingsByTMDB:       make(map[int64]sqlc.ProviderTmdbMapping, len(mappings)),
 		ProviderNames:        providerNames,
 		Summaries:            []EntitledProviderSummary{},
 	}
 
-	for pid := range entitledExplicitTMDBIDs {
+	for pid := range providerOfferTypes {
 		res.EntitledProviders[pid] = true
 	}
 
@@ -216,24 +263,56 @@ func ResolveEntitledProviders(ctx context.Context, q *sqlc.Queries, region, toda
 	for _, m := range mappings {
 		res.MappingsByTMDB[m.TmdbProviderID] = m
 
-		explicitIDs, isEntitled := entitledExplicitTMDBIDs[m.ProviderID]
+		defaultOffers, isEntitled := providerOfferTypes[m.ProviderID]
 		if !isEntitled {
 			continue
 		}
 
-		eligible := m.IncludeByDefault == 1 || explicitIDs[m.TmdbProviderID]
-		if eligible {
-			res.EligibleTMDBMappings[m.TmdbProviderID] = m.ProviderID
-			tmdbIDsByProvider[m.ProviderID] = append(tmdbIDsByProvider[m.ProviderID], m.TmdbProviderID)
+		explicitOffers := entitledExplicitTMDBOffers[m.ProviderID][m.TmdbProviderID]
+		if m.IncludeByDefault != 1 && len(explicitOffers) == 0 {
+			continue
 		}
+
+		offerSet := make(map[string]bool)
+		if m.IncludeByDefault == 1 {
+			for ot := range defaultOffers {
+				offerSet[ot] = true
+			}
+		}
+		for ot := range explicitOffers {
+			offerSet[ot] = true
+		}
+		if len(offerSet) == 0 {
+			continue
+		}
+
+		res.EligibleTMDBMappings[m.TmdbProviderID] = m.ProviderID
+		res.TMDBOfferTypes[m.TmdbProviderID] = offerSet
+		tmdbIDsByProvider[m.ProviderID] = append(tmdbIDsByProvider[m.ProviderID], m.TmdbProviderID)
 	}
 
 	res.EntitledTMDBProviderIDs = make([]int64, 0, len(res.EligibleTMDBMappings))
+	res.PaidTMDBProviderIDs = make([]int64, 0, len(res.EligibleTMDBMappings))
+	res.FreeTMDBProviderIDs = make([]int64, 0, len(res.EligibleTMDBMappings))
 	for id := range res.EligibleTMDBMappings {
 		res.EntitledTMDBProviderIDs = append(res.EntitledTMDBProviderIDs, id)
+		if offers := res.TMDBOfferTypes[id]; offers != nil {
+			if offers["flatrate"] {
+				res.PaidTMDBProviderIDs = append(res.PaidTMDBProviderIDs, id)
+			}
+			if offers["free"] {
+				res.FreeTMDBProviderIDs = append(res.FreeTMDBProviderIDs, id)
+			}
+		}
 	}
 	sort.Slice(res.EntitledTMDBProviderIDs, func(i, j int) bool {
 		return res.EntitledTMDBProviderIDs[i] < res.EntitledTMDBProviderIDs[j]
+	})
+	sort.Slice(res.PaidTMDBProviderIDs, func(i, j int) bool {
+		return res.PaidTMDBProviderIDs[i] < res.PaidTMDBProviderIDs[j]
+	})
+	sort.Slice(res.FreeTMDBProviderIDs, func(i, j int) bool {
+		return res.FreeTMDBProviderIDs[i] < res.FreeTMDBProviderIDs[j]
 	})
 
 	entitledPIDs := make([]string, 0, len(res.EntitledProviders))
@@ -395,7 +474,7 @@ func ReconcileAvailabilityForRegion(
 			rec.TransactionalOffers = append(rec.TransactionalOffers, offer)
 		case "flatrate", "ads", "free":
 			rec.StreamingOffers = append(rec.StreamingOffers, offer)
-			if (av.OfferType == "flatrate" || av.OfferType == "ads") && eligibleForEntitlement {
+			if eligibleForEntitlement && ent.allowsOffer(resolvedPID, av.TmdbProviderID, av.OfferType) {
 				if offerStale {
 					rec.StaleEntitledOffers = append(rec.StaleEntitledOffers, offer)
 					rec.HasStaleEntitled = true
@@ -486,7 +565,6 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		return resp, nil
 	}
 
-	tmdbDiscoveredIDs := make(map[string]bool)
 	tmdbOrder := make(map[string]int)
 	upstreamRuntimeFiltered := make(map[string]bool)
 	upstreamCompletedFiltered := false
@@ -516,80 +594,131 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		}
 
 		var tmdbErr error
-		orderIdx := 0
+
+		type discoverBucket struct {
+			providers    []int64
+			monetization []string
+		}
+		var buckets []discoverBucket
+		if entitledOnly {
+			if len(ent.PaidTMDBProviderIDs) > 0 {
+				buckets = append(buckets, discoverBucket{
+					providers:    ent.PaidTMDBProviderIDs,
+					monetization: []string{"flatrate", "ads"},
+				})
+			}
+			if len(ent.FreeTMDBProviderIDs) > 0 {
+				buckets = append(buckets, discoverBucket{
+					providers:    ent.FreeTMDBProviderIDs,
+					monetization: []string{"free", "ads"},
+				})
+			}
+		} else {
+			buckets = append(buckets, discoverBucket{})
+		}
+
+		var candidates []DiscoverResult
+		for _, mt := range typesToFetch {
+			for _, bucket := range buckets {
+				params := DiscoverParams{
+					WatchRegion:          region,
+					Language:             displayLang,
+					WithOriginalLanguage: origLangFilter,
+					RuntimeLTE:           query.MaxRuntime,
+					YearMin:              query.YearMin,
+					YearMax:              query.YearMax,
+					SortBy:               "popularity.desc",
+					Page:                 1,
+				}
+				if entitledOnly {
+					params.WithWatchProviders = bucket.providers
+					params.WithWatchMonetizationTypes = bucket.monetization
+				}
+				if genreFilter != "" {
+					if gids := resolveTMDBGenreIDs(mt, genreFilter); len(gids) > 0 {
+						params.WithGenres = gids
+					}
+				}
+				if mt == "tv" && query.CompletedOnly {
+					params.WithStatus = "3|4" // Ended | Canceled
+				}
+
+				var dResp *DiscoverResponse
+				if mt == "movie" {
+					dResp, tmdbErr = s.client.DiscoverMovies(ctx, params)
+				} else {
+					dResp, tmdbErr = s.client.DiscoverTV(ctx, params)
+				}
+				if tmdbErr != nil {
+					continue
+				}
+				tmdbSucceeded = true
+				if query.MaxRuntime > 0 {
+					upstreamRuntimeFiltered[mt] = true
+				}
+				if mt == "tv" && query.CompletedOnly {
+					upstreamCompletedFiltered = true
+				}
+
+				candidates = append(candidates, dResp.Results...)
+			}
+		}
+
+		if len(buckets) > 1 {
+			// Each tier has its own popularity-sorted response. Rank across
+			// tiers before deduplication, enrichment, and the result limit.
+			sort.SliceStable(candidates, func(i, j int) bool {
+				a, b := candidates[i], candidates[j]
+				if a.Popularity != b.Popularity {
+					return a.Popularity > b.Popularity
+				}
+				if a.VoteAverage != b.VoteAverage {
+					return a.VoteAverage > b.VoteAverage
+				}
+				if a.MediaType != b.MediaType {
+					return a.MediaType < b.MediaType
+				}
+				return a.ID < b.ID
+			})
+		}
+		type candidateKey struct {
+			mediaType string
+			id        int64
+		}
+		seen := make(map[candidateKey]bool)
+
+		// Give episode lookups their own budget after the Discover requests finish.
 		coldEpisodeLookups := 0
 		var enrichCtx context.Context
-		var cancelEnrich context.CancelFunc
-		if query.MaxEpisodes > 0 {
+		if query.MaxEpisodes > 0 && len(candidates) > 0 {
 			budget := s.coldEpisodeEnrichBudget
 			if budget <= 0 {
 				budget = DefaultColdEpisodeEnrichBudget
 			}
+			var cancelEnrich context.CancelFunc
 			enrichCtx, cancelEnrich = context.WithTimeout(ctx, budget)
 			defer cancelEnrich()
 		}
 
-		for _, mt := range typesToFetch {
-			params := DiscoverParams{
-				WatchRegion:          region,
-				Language:             displayLang,
-				WithOriginalLanguage: origLangFilter,
-				RuntimeLTE:           query.MaxRuntime,
-				YearMin:              query.YearMin,
-				YearMax:              query.YearMax,
-				SortBy:               "popularity.desc",
-				Page:                 1,
+		for _, item := range candidates {
+			key := candidateKey{item.MediaType, item.ID}
+			if seen[key] {
+				continue
 			}
-			if entitledOnly {
-				params.WithWatchProviders = ent.EntitledTMDBProviderIDs
-				params.WithWatchMonetizationTypes = []string{"flatrate", "ads"}
+			stored, _, upsertErr := s.upsertLightweightDiscoverHit(ctx, item, displayLang, nowStr)
+			if upsertErr != nil {
+				continue
 			}
-			if genreFilter != "" {
-				if gids := resolveTMDBGenreIDs(mt, genreFilter); len(gids) > 0 {
-					params.WithGenres = gids
-				}
-			}
-			if mt == "tv" && query.CompletedOnly {
-				params.WithStatus = "3|4" // Ended | Canceled
-			}
+			seen[key] = true
+			tmdbOrder[stored.ID] = len(tmdbOrder)
 
-			var dResp *DiscoverResponse
-			if mt == "movie" {
-				dResp, tmdbErr = s.client.DiscoverMovies(ctx, params)
-			} else {
-				dResp, tmdbErr = s.client.DiscoverTV(ctx, params)
-			}
-			if tmdbErr != nil {
-				break
-			}
-			tmdbSucceeded = true
-			if query.MaxRuntime > 0 {
-				upstreamRuntimeFiltered[mt] = true
-			}
-			if mt == "tv" && query.CompletedOnly {
-				upstreamCompletedFiltered = true
-			}
-
-			for _, item := range dResp.Results {
-				stored, _, upsertErr := s.upsertLightweightDiscoverHit(ctx, item, displayLang, nowStr)
-				if upsertErr != nil {
-					continue
-				}
-				// Bounded, metadata-only TV details lookup under a shared short deadline
-				// for cold-cache max_episodes queries. Never downloads posters synchronously.
-				if mt == "tv" && query.MaxEpisodes > 0 && coldEpisodeLookups < maxColdEpisodeDetailsLookups && enrichCtx != nil && enrichCtx.Err() == nil {
-					meta := parseTitleMetadata(stored.MetadataJson)
-					if meta.EpisodeCount <= 0 && stored.TmdbID.Valid && stored.TmdbID.Int64 > 0 {
-						coldEpisodeLookups++
-						if refreshed, detErr := s.enrichColdTVMetadata(enrichCtx, stored, region, displayLang); detErr == nil {
-							stored = refreshed
-						}
-					}
-				}
-				if !tmdbDiscoveredIDs[stored.ID] {
-					tmdbDiscoveredIDs[stored.ID] = true
-					tmdbOrder[stored.ID] = orderIdx
-					orderIdx++
+			// Bounded, metadata-only TV details lookup under a shared short deadline
+			// for cold-cache max_episodes queries. Never downloads posters synchronously.
+			if item.MediaType == "tv" && enrichCtx != nil && enrichCtx.Err() == nil && coldEpisodeLookups < maxColdEpisodeDetailsLookups {
+				meta := parseTitleMetadata(stored.MetadataJson)
+				if meta.EpisodeCount <= 0 && stored.TmdbID.Valid && stored.TmdbID.Int64 > 0 {
+					coldEpisodeLookups++
+					_, _ = s.enrichColdTVMetadata(enrichCtx, stored, region, displayLang)
 				}
 			}
 		}
@@ -640,7 +769,7 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 			continue
 		}
 
-		fromTMDB := tmdbDiscoveredIDs[t.ID]
+		upstreamRank, fromTMDB := tmdbOrder[t.ID]
 		meta := parseTitleMetadata(t.MetadataJson)
 		genres := meta.Genres
 		if genres == nil {
@@ -811,7 +940,7 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		si := scoredItem{
 			item:       item,
 			fromTMDB:   fromTMDB,
-			tmdbRank:   tmdbOrder[t.ID],
+			tmdbRank:   upstreamRank,
 			popularity: meta.Popularity,
 			voteAvg:    meta.VoteAverage,
 		}

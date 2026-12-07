@@ -558,6 +558,14 @@
             "maxLength": 2000,
             "type": "string"
           },
+          "plan_tier": {
+            "description": "Entitlement tier for Discover filtering: 'paid' (default, flatrate+ads) or 'free' (free+ads only)",
+            "enum": [
+              "paid",
+              "free"
+            ],
+            "type": "string"
+          },
           "price_periods": {
             "items": {
               "$ref": "#/components/schemas/PricePeriodInput"
@@ -1986,6 +1994,13 @@
             "maxLength": 2000,
             "type": "string"
           },
+          "plan_tier": {
+            "enum": [
+              "paid",
+              "free"
+            ],
+            "type": "string"
+          },
           "started_on": {
             "type": "string"
           },
@@ -3114,6 +3129,13 @@
           "notes": {
             "type": "string"
           },
+          "plan_tier": {
+            "enum": [
+              "paid",
+              "free"
+            ],
+            "type": "string"
+          },
           "price_periods": {
             "items": {
               "$ref": "#/components/schemas/SubscriptionPricePeriodDTO"
@@ -3149,6 +3171,7 @@
           "interval_months",
           "started_on",
           "status",
+          "plan_tier",
           "must_keep",
           "notes",
           "reporting_currency",

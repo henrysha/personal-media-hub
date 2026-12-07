@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { runFixtureScript } from './fixture-browser.mjs';
 import { provider as prime } from '../../collectors/src/prime-video.mjs';
 import { provider as hbo } from '../../collectors/src/hbo-max.mjs';
+import { provider as viki } from '../../collectors/src/rakuten-viki.mjs';
 
 const [command, fileFlag, file, profileFlag, scenario, outputFlag] = process.argv.slice(2);
 if (command !== 'repl' || fileFlag !== '--file' || file !== '-' || profileFlag !== '--profile' || outputFlag !== '--json') {
@@ -14,10 +15,23 @@ const primeWatchlists = {
   broken: { fixture: 'broken' },
 };
 const hboWatchlists = { 'hbo-populated': { fixture: 'watchlist' }, 'hbo-empty': { fixture: 'my_stuff_empty' } };
+const vikiScenarios = {
+  'viki-populated': {
+    [viki.targets.watchlist]: { fixture: 'watchlist' },
+    [viki.targets.progress]: { fixture: 'continue_watching' },
+  },
+  'viki-expired': {
+    [viki.targets.watchlist]: { fixture: 'login' },
+    [viki.targets.progress]: { fixture: 'login' },
+  },
+};
 const watchlist = primeWatchlists[scenario] || hboWatchlists[scenario];
-if (!watchlist) throw Error('Unconfigured fake Aside scenario');
+if (!watchlist && !vikiScenarios[scenario]) throw Error('Unconfigured fake Aside scenario');
 
-const fixture = hboWatchlists[scenario] ? {
+const fixture = vikiScenarios[scenario] ? {
+  provider: 'rakuten-viki',
+  routes: vikiScenarios[scenario],
+} : hboWatchlists[scenario] ? {
   provider: 'hbo-max',
   routes: {
     [hbo.home]: { fixture: 'continue_watching' },

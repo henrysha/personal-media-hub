@@ -11,10 +11,11 @@ INSERT INTO subscriptions (
     must_keep,
     commitment_until,
     notes,
+    plan_tier,
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: GetSubscription :one
@@ -47,6 +48,7 @@ SET name = ?,
     must_keep = ?,
     commitment_until = ?,
     notes = ?,
+    plan_tier = ?,
     updated_at = ?
 WHERE id = ?
 RETURNING *;

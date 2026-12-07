@@ -121,7 +121,7 @@ func TestPhase1ToPhase2UpgradeAll18TablesAndForeignKeyCheck(t *testing.T) {
 			ID: "sub_bundle", Name: "Disney+ Hulu Bundle", BillingInterval: "monthly", IntervalMonths: 1,
 			StartedOn: "2026-01-01", NextRenewalOn: sql.NullString{String: "2026-12-15", Valid: true},
 			Status: "active", MustKeep: 0, CommitmentUntil: sql.NullString{String: "2027-01-01", Valid: true},
-			Notes: "Bundle plan", CreatedAt: now, UpdatedAt: now,
+			Notes: "Bundle plan", PlanTier: "paid", CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return fmt.Errorf("CreateSubscription: %w", err)
 		}
