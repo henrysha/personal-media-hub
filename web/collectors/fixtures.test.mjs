@@ -208,6 +208,37 @@ describe('provider parsers', () => {
     });
   });
 
+  it('extracts Prime Video active-profile span and rejects generic account trigger aria-labels', () => {
+    expect(parse('prime-video', 'watchlist', 'watchlist_active_profile_span')).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({ external_item_key: 'B00SAMPLE01', title: 'Sample Legal Drama Season 2' })],
+    });
+    const url = actualURL('prime-video', 'watchlist');
+    const dom = fixtureDOM('prime-video', 'watchlist_active_profile_span', url);
+    try {
+      const trigger = dom.window.document.querySelector('[data-testid="pv-nav-account-and-profiles-dropdown-trigger"]');
+      const activeSpan = trigger.querySelector('[data-testid^="active-profile-"]');
+      // Adding a conflicting second active-profile span fails closed as ambiguous.
+      const extra = dom.window.document.createElement('span');
+      extra.setAttribute('data-testid', 'active-profile-Profile B');
+      trigger.appendChild(extra);
+      dom.window.arg = { capability: 'watchlist' };
+      const inspect = () => dom.window.eval('(' + prime.inspectPage.toString() + ')(arg)');
+      expect(collectionResult(inspect(), { capability: 'watchlist' }, url, prime.provider.home, now)).toMatchObject({
+        status: 'failed', records: [], warnings: ['ambiguous_profile'],
+      });
+      // Removing all active-profile spans leaves only the generic aria-label and fails closed.
+      activeSpan.remove();
+      extra.remove();
+      expect(collectionResult(inspect(), { capability: 'watchlist' }, url, prime.provider.home, now)).toMatchObject({
+        status: 'failed', records: [], warnings: ['provider_profile_unverified'],
+      });
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it('parses Disney+ Continue Watching when heading is on set container and metadata uses divs with hours+minutes', () => {
     expect(parse('disney-plus', 'progress', 'continue_watching_live_layout')).toMatchObject({
       status: 'complete',
@@ -378,5 +409,54 @@ describe('bundled Aside collectors', () => {
     } finally {
       dom.window.close();
     }
+  });
+
+  it('opens the Rakuten Viki dropdown menu to verify live profile, watchlist, empty progress, and signed-out button', async () => {
+    const { targets, profileMenu } = viki.provider;
+    const { result, actions } = await run('rakuten-viki', { capability: 'watchlist' }, {
+      [targets.watchlist]: {
+        fixture: 'watchlist_live_collapsed',
+        actions: [{ selector: profileMenu, index: 0, target: 'open' }],
+      },
+      open: { fixture: 'watchlist_live_menu_open', url: targets.watchlist },
+    });
+    expect(actions).toContainEqual(['click', profileMenu, 0]);
+    expect(result).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'name:synthetic_user', display_name: 'synthetic_user' },
+      records: [expect.objectContaining({ title: 'Synthetic Harbor Romance', external_title_id: '90001c', external_item_key: '90001c' })],
+    });
+
+    expect(parse('rakuten-viki', 'progress', 'continue_watching_live_empty')).toMatchObject({
+      status: 'complete',
+      records: [],
+      provider_profile: { external_profile_key: 'name:synthetic_user', display_name: 'synthetic_user' },
+      assertion: { authenticated_marker_seen: true, empty_state_sentinel_seen: true },
+    });
+
+    expect(parse('rakuten-viki', 'watchlist', 'login_live_button')).toMatchObject({
+      status: 'auth_required',
+      records: [],
+      assertion: { authenticated_marker_seen: false, empty_state_sentinel_seen: false },
+    });
+  });
+
+  it('fails closed on Netflix profile gate without a target profile and recognizes locale-prefixed login URLs', async () => {
+    const { home } = netflix.provider;
+    const { result, actions } = await run('netflix', { capability: 'watchlist' }, {
+      [home]: { fixture: 'profile_gate' },
+    });
+    expect(actions.filter(([kind]) => kind === 'click')).toEqual([]);
+    expect(result).toMatchObject({
+      status: 'failed',
+      records: [],
+      warnings: ['provider_profile_unverified'],
+    });
+
+    expect(parse('netflix', 'watchlist', 'login', { url: 'https://www.netflix.com/kr/login?nextpage=synthetic' })).toMatchObject({
+      status: 'auth_required',
+      records: [],
+      assertion: { authenticated_marker_seen: false, observed_url: 'https://www.netflix.com/kr/login' },
+    });
   });
 });

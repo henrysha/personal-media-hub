@@ -38,7 +38,7 @@ function inspectPage({ capability, profileOptions }) {
   }));
   const selected = options.filter((option) => option.selected);
   const activeKey = trigger?.getAttribute('data-profile-guid') || avatar?.getAttribute('data-profile-guid');
-  const signedOut = /^\/(?:login|logout|signup)(?:\/|$)/.test(location.pathname) ||
+  const signedOut = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:login|logout|signup)(?:\/|$)/i.test(location.pathname) ||
     !!q('input[type="password"]') ||
     (location.pathname === '/' && !q(profileTrigger) && !isGate);
 
@@ -313,7 +313,7 @@ async function collect(input, browser) {
   };
 
   async function selectProfile() {
-    await waitFor((page) => page.authenticated || page.gate || provider.openMenuForAuth && !!page.profile);
+    await waitFor((page) => page.authenticated || page.gate || provider.openMenuForAuth && (!!page.profile || !!page.menuTrigger));
     await inspectProfileMenu();
     if (!usable() || !requireRoster || profileReady(snapshot)) return;
     const issue = identityIssue(snapshot);

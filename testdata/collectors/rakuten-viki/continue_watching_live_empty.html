@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<body>
+  <nav>
+    <a href="/" aria-label="Go to homepage"></a>
+    <button data-slot="dropdown-menu-trigger" aria-haspopup="menu" aria-expanded="true" type="button">
+      <div aria-label="Expand Profile"></div>
+    </button>
+  </nav>
+  <div role="menu" data-slot="dropdown-menu-content">
+    <div role="menuitem"><a href="/users/synthetic_user" aria-label="Profile">Profile</a></div>
+    <div role="menuitem"><a href="/" aria-label="Log Out">Log Out</a></div>
+  </div>
+  <main>
+    <div data-testid="continue-watching-page">
+      <div data-testid="page-header">
+        <h1 data-testid="page-header-title">Continue Watching</h1>
+      </div>
+      <div data-testid="editable-grid-empty">
+        <p>Nothing's here. Watch now and resume anytime.</p>
+        <a href="/explore">Explore shows</a>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
