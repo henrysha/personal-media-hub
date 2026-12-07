@@ -594,17 +594,6 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		}
 
 		var tmdbErr error
-		coldEpisodeLookups := 0
-		var enrichCtx context.Context
-		var cancelEnrich context.CancelFunc
-		if query.MaxEpisodes > 0 {
-			budget := s.coldEpisodeEnrichBudget
-			if budget <= 0 {
-				budget = DefaultColdEpisodeEnrichBudget
-			}
-			enrichCtx, cancelEnrich = context.WithTimeout(ctx, budget)
-			defer cancelEnrich()
-		}
 
 		type discoverBucket struct {
 			providers    []int64
@@ -697,6 +686,20 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 			id        int64
 		}
 		seen := make(map[candidateKey]bool)
+
+		// Give episode lookups their own budget after the Discover requests finish.
+		coldEpisodeLookups := 0
+		var enrichCtx context.Context
+		if query.MaxEpisodes > 0 && len(candidates) > 0 {
+			budget := s.coldEpisodeEnrichBudget
+			if budget <= 0 {
+				budget = DefaultColdEpisodeEnrichBudget
+			}
+			var cancelEnrich context.CancelFunc
+			enrichCtx, cancelEnrich = context.WithTimeout(ctx, budget)
+			defer cancelEnrich()
+		}
+
 		for _, item := range candidates {
 			key := candidateKey{item.MediaType, item.ID}
 			if seen[key] {
@@ -711,7 +714,7 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 
 			// Bounded, metadata-only TV details lookup under a shared short deadline
 			// for cold-cache max_episodes queries. Never downloads posters synchronously.
-			if item.MediaType == "tv" && query.MaxEpisodes > 0 && coldEpisodeLookups < maxColdEpisodeDetailsLookups && enrichCtx != nil && enrichCtx.Err() == nil {
+			if item.MediaType == "tv" && enrichCtx != nil && enrichCtx.Err() == nil && coldEpisodeLookups < maxColdEpisodeDetailsLookups {
 				meta := parseTitleMetadata(stored.MetadataJson)
 				if meta.EpisodeCount <= 0 && stored.TmdbID.Valid && stored.TmdbID.Int64 > 0 {
 					coldEpisodeLookups++

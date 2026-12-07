@@ -10,6 +10,70 @@ import (
 	"time"
 )
 
+func TestDiscover_MaxEpisodesEnrichesAfterSlowTierFailure(t *testing.T) {
+	ctx := t.Context()
+	database := openTestDB(t)
+	if _, err := database.Write().ExecContext(ctx, `
+		INSERT INTO subscriptions (id, name, billing_interval, started_on, plan_tier, created_at, updated_at) VALUES
+			('paid', 'Synthetic paid plan', 'monthly', '2026-01-01', 'paid', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			('free', 'Synthetic free plan', 'monthly', '2026-01-01', 'free', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+		INSERT INTO subscription_entitlements (subscription_id, provider_id, cost_weight) VALUES
+			('paid', 'netflix', 1), ('free', 'rakuten-viki', 1);
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	const budget = 400 * time.Millisecond
+	var freeRequests, detailRequests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/discover/tv":
+			switch r.URL.Query().Get("with_watch_monetization_types") {
+			case "flatrate|ads":
+				_, _ = w.Write([]byte(`{"results":[{"id":9601,"name":"Synthetic Miniseries","popularity":100}]}`))
+			case "free|ads":
+				freeRequests.Add(1)
+				time.Sleep(budget + 100*time.Millisecond)
+				w.WriteHeader(http.StatusServiceUnavailable)
+			default:
+				t.Errorf("unexpected Discover query: %s", r.URL.RawQuery)
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		case "/3/tv/9601":
+			detailRequests.Add(1)
+			_, _ = w.Write([]byte(`{
+				"id":9601,"name":"Synthetic Miniseries","number_of_episodes":6,
+				"watch/providers":{"results":{"US":{"flatrate":[{"provider_id":8,"provider_name":"Netflix"}]}}}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	catalog := NewCatalogService(CatalogServiceOptions{
+		DB:                      database,
+		Client:                  NewClient(ClientOptions{ReadToken: "test-token", BaseURL: upstream.URL}),
+		DefaultRegion:           "US",
+		ColdEpisodeEnrichBudget: budget,
+	})
+
+	out, err := catalog.Discover(ctx, DiscoverQuery{MediaType: "tv", MaxEpisodes: 8, Today: "2026-12-01"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if free, details := freeRequests.Load(), detailRequests.Load(); free != 1 || details != 1 {
+		t.Errorf("free-tier and episode-details requests = (%d, %d), want (1, 1)", free, details)
+	}
+	if out.Offline || out.Warning != nil || len(out.Results) != 1 {
+		t.Fatalf("Discover response = %+v, want one confirmed result from the successful paid tier", out)
+	}
+	result := out.Results[0]
+	if result.Title != "Synthetic Miniseries" || result.Source != "tmdb" || result.EpisodeCount == nil || *result.EpisodeCount != 6 {
+		t.Errorf("result = %+v, want Synthetic Miniseries with 6 episodes from TMDB", result)
+	}
+}
+
 func TestCatalogSearchBilingualShortAndOfflineFallback(t *testing.T) {
 	database := openTestDB(t)
 	posterJPG := makeTestJPEG(t, 12, 18)
