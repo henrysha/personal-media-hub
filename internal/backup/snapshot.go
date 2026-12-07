@@ -16,6 +16,7 @@ import (
 
 	"modernc.org/sqlite"
 
+	"github.com/henrysha/personal-media-hub/internal/auth"
 	"github.com/henrysha/personal-media-hub/internal/db"
 	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
 )
@@ -212,6 +213,7 @@ func verifySnapshot(ctx context.Context, uri string) error {
 		return err
 	}
 	defer database.Close()
+	database.SetMaxOpenConns(1)
 	// Switch the copy out of WAL mode so it opens as a standalone file
 	// even in a directory where SQLite cannot create sidecars.
 	var result string
@@ -221,7 +223,34 @@ func verifySnapshot(ctx context.Context, uri string) error {
 	if result != "delete" {
 		return errors.New("snapshot could not leave WAL mode")
 	}
+	if err := scrubSnapshotCredentials(ctx, database); err != nil {
+		return err
+	}
 	return checkIntegrity(ctx, database)
+}
+
+// scrubSnapshotCredentials removes household_password_hash from the temporary
+// snapshot and unconditionally compacts it with VACUUM so raw SQLite pages and
+// freelist remnants (e.g. after mediahub reset-password) do not retain old hashes.
+func scrubSnapshotCredentials(ctx context.Context, database *sql.DB) error {
+	if _, err := database.ExecContext(ctx, "PRAGMA secure_delete = ON"); err != nil {
+		return err
+	}
+	var hasSettings int
+	if err := database.QueryRowContext(ctx,
+		"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'settings'",
+	).Scan(&hasSettings); err != nil {
+		return err
+	}
+	if hasSettings > 0 {
+		if _, err := database.ExecContext(ctx, "DELETE FROM settings WHERE key = ?", auth.HouseholdPasswordHashSettingKey); err != nil {
+			return err
+		}
+	}
+	if _, err := database.ExecContext(ctx, "VACUUM"); err != nil {
+		return fmt.Errorf("vacuum scrubbed snapshot: %w", err)
+	}
+	return nil
 }
 
 func checkIntegrity(ctx context.Context, database *sql.DB) error {

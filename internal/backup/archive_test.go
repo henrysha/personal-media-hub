@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/henrysha/personal-media-hub/internal/auth"
 	"github.com/henrysha/personal-media-hub/internal/db"
 )
 
@@ -252,5 +253,117 @@ func TestArchiveRestorePre0013SubscriptionsPlanTierRoundTrip(t *testing.T) {
 		if got := restored.Tables[table]; !reflect.DeepEqual(got, want) {
 			t.Errorf("pre-0013 restored %s = %v, want %v", table, got, want)
 		}
+	}
+}
+
+func TestArchiveOmitsAndPreservesHouseholdPasswordHash(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	const (
+		srcHash      = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		dstHash      = "$argon2id$v=19$m=65536,t=3,p=2$BBBBBBBBBBBBBBBBBBBBBB$BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+		untrustedRow = "$argon2id$v=19$m=65536,t=3,p=2$CCCCCCCCCCCCCCCCCCCCCC$CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+		now          = "2026-12-07T18:00:00Z"
+	)
+
+	srcDir := t.TempDir()
+	src, err := db.Open(ctx, db.Options{
+		DataDir: srcDir, DatabasePath: filepath.Join(srcDir, "db", "media.sqlite"), AutoMigrate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+
+	if _, err := src.Write().ExecContext(ctx, `
+		INSERT INTO settings (key, value_json, updated_at) VALUES
+			(?, ?, ?),
+			('timezone', '"America/New_York"', ?);
+	`, auth.HouseholdPasswordHashSettingKey, `"`+srcHash+`"`, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Export must omit household_password_hash completely.
+	archive, err := Export(ctx, src.Read(), nil)
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	for _, row := range archive.Tables["settings"] {
+		if row["key"] == auth.HouseholdPasswordHashSettingKey {
+			t.Fatalf("Export leaked %s in settings table", auth.HouseholdPasswordHashSettingKey)
+		}
+	}
+	exportedBytes, err := json.Marshal(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(exportedBytes), srcHash) || strings.Contains(string(exportedBytes), auth.HouseholdPasswordHashSettingKey) {
+		t.Fatalf("Export JSON payload contains household password hash or key")
+	}
+
+	// 2. Inject an untrusted household_password_hash row into the archive JSON and
+	// verify both HTTP Apply and offline ApplyOffline preserve destination hash and ignore archive row.
+	archive.Tables["settings"] = append(archive.Tables["settings"], map[string]any{
+		"key":        auth.HouseholdPasswordHashSettingKey,
+		"value_json": `"` + untrustedRow + `"`,
+		"updated_at": now,
+	})
+	taintedBytes, err := json.Marshal(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mode := range []string{"http", "offline"} {
+		t.Run(mode, func(t *testing.T) {
+			dstDir := t.TempDir()
+			dst, err := db.Open(ctx, db.Options{
+				DataDir: dstDir, DatabasePath: filepath.Join(dstDir, "db", "media.sqlite"), AutoMigrate: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dst.Close()
+
+			if _, err := dst.Write().ExecContext(ctx, `
+				INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
+			`, auth.HouseholdPasswordHashSettingKey, `"`+dstHash+`"`, now); err != nil {
+				t.Fatal(err)
+			}
+
+			prepared, err := PrepareRestore(ctx, taintedBytes)
+			if err != nil {
+				t.Fatalf("PrepareRestore: %v", err)
+			}
+
+			if mode == "http" {
+				if _, err := prepared.Apply(ctx, dst, filepath.Join(dstDir, "backups"), nil); err != nil {
+					t.Fatalf("Apply: %v", err)
+				}
+			} else {
+				if _, err := prepared.ApplyOffline(ctx, dst, filepath.Join(dstDir, "backups")); err != nil {
+					t.Fatalf("ApplyOffline: %v", err)
+				}
+			}
+
+			var gotHashJSON string
+			if err := dst.Read().QueryRowContext(ctx,
+				"SELECT value_json FROM settings WHERE key = ?",
+				auth.HouseholdPasswordHashSettingKey,
+			).Scan(&gotHashJSON); err != nil {
+				t.Fatalf("destination household_password_hash missing after %s restore: %v", mode, err)
+			}
+			if gotHashJSON != `"`+dstHash+`"` {
+				t.Fatalf("destination household_password_hash = %q, want %q", gotHashJSON, `"`+dstHash+`"`)
+			}
+
+			var gotTZ string
+			if err := dst.Read().QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key = 'timezone'").Scan(&gotTZ); err != nil {
+				t.Fatalf("restored timezone missing: %v", err)
+			}
+			if gotTZ != `"America/New_York"` {
+				t.Fatalf("restored timezone = %q, want America/New_York", gotTZ)
+			}
+		})
 	}
 }

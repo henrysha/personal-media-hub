@@ -39,10 +39,11 @@ type ServerOptions struct {
 	TrustedProxies        []string
 	AuthSecret            string
 	HouseholdPasswordHash string
-	SecureCookie          bool
-	LoginRateLimiter      *auth.LoginRateLimiter
-	PINRateLimiter        *auth.PINRateLimiter
-	Argon2Params          *auth.Argon2Params
+	SecureCookie              bool
+	LoginRateLimiter          *auth.LoginRateLimiter
+	PasswordChangeRateLimiter *auth.LoginRateLimiter
+	PINRateLimiter            *auth.PINRateLimiter
+	Argon2Params              *auth.Argon2Params
 
 	// Catalog, TMDB, poster cache, and async season hydration options.
 	TMDBReadToken           string
@@ -87,6 +88,7 @@ type Server struct {
 	sessions              *auth.SessionManager
 	trustedProxies        *auth.TrustedProxyList
 	loginLimiter          *auth.LoginRateLimiter
+	passwordChangeLimiter *auth.LoginRateLimiter
 	pinLimiter            *auth.PINRateLimiter
 	householdPasswordHash string
 	argon2Params          auth.Argon2Params
@@ -105,6 +107,9 @@ type Server struct {
 	manualSync            syncpkg.ManualRunner
 	syncTrigger           func(ctx context.Context, req syncpkg.OnceRequest) (syncpkg.OnceReport, error)
 	onManualSync          func(connectionID string)
+	// beforeAuthWrite is an optional test hook invoked after Argon2id work and
+	// before the serialized SQLite write transaction in login/password-change.
+	beforeAuthWrite func(op string)
 
 	lifecycle        context.Context
 	cancelLifecycle  context.CancelFunc
@@ -143,6 +148,11 @@ func NewServer(opts ServerOptions) *Server {
 	loginLimiter := opts.LoginRateLimiter
 	if loginLimiter == nil {
 		loginLimiter = auth.NewLoginRateLimiter(0, 0, 0)
+	}
+
+	passwordChangeLimiter := opts.PasswordChangeRateLimiter
+	if passwordChangeLimiter == nil {
+		passwordChangeLimiter = auth.NewLoginRateLimiter(5, 20, 5*time.Minute)
 	}
 
 	pinLimiter := opts.PINRateLimiter
@@ -244,6 +254,7 @@ func NewServer(opts ServerOptions) *Server {
 		sessions:              sessions,
 		trustedProxies:        trustedProxies,
 		loginLimiter:          loginLimiter,
+		passwordChangeLimiter: passwordChangeLimiter,
 		pinLimiter:            pinLimiter,
 		householdPasswordHash: opts.HouseholdPasswordHash,
 		argon2Params:          argonParams,
@@ -284,6 +295,7 @@ func NewServer(opts ServerOptions) *Server {
 	r.Use(auth.SecurityHeadersMiddleware)
 	r.Use(auth.HostAllowlistMiddleware(secCfg))
 	r.Use(auth.APIAuthAndCSRFMiddleware(secCfg))
+	r.Use(redactAuthErrorResponsesMiddleware)
 
 	cfg := huma.DefaultConfig(APITitle, APIVersion)
 	cfg.OpenAPIPath = "/api/openapi"

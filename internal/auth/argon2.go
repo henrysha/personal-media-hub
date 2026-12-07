@@ -23,9 +23,25 @@ const (
 	DefaultArgon2KeyLength   uint32 = 32
 
 	MinPasswordLength = 8
+	MaxPasswordLength = 1024
 	MinPINLength      = 4
 	MaxPINLength      = 6
+
+	// HouseholdPasswordHashSettingKey is the SQLite settings table key storing
+	// an optional Argon2id PHC override for the household password.
+	HouseholdPasswordHashSettingKey = "household_password_hash"
 )
+
+// ValidatePassword checks that password meets the household password length bounds.
+func ValidatePassword(password string) error {
+	if len(password) < MinPasswordLength {
+		return fmt.Errorf("password must be at least %d characters", MinPasswordLength)
+	}
+	if len(password) > MaxPasswordLength {
+		return fmt.Errorf("password must be at most %d bytes", MaxPasswordLength)
+	}
+	return nil
+}
 
 // Argon2Params configures Argon2id key derivation parameters.
 type Argon2Params struct {

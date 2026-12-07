@@ -44,6 +44,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change household password
+         * @description Verifies the current household password, persists a new Argon2id hash in SQLite, and revokes all other active sessions while keeping the caller signed in.
+         */
+        post: operations["auth-change-password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/session": {
         parameters: {
             query?: never;
@@ -880,6 +900,16 @@ export interface components {
              * @description Episodes skipped by season/all_released because they had not aired by the viewing date
              */
             skipped_unreleased_count: number;
+        };
+        ChangePasswordInputBody: {
+            /** @description Current household password */
+            current_password: string;
+            /** @description New household password (at least 8 characters) */
+            new_password: string;
+        };
+        ChangePasswordOutputBody: {
+            /** @description Confirms the household password was updated and other active sessions were revoked */
+            password_changed: boolean;
         };
         ConfirmImportInputBody: {
             /**
@@ -2069,6 +2099,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LogoutOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-change-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePasswordInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangePasswordOutputBody"];
                 };
             };
             /** @description Error */

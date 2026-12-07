@@ -191,6 +191,41 @@
         ],
         "type": "object"
       },
+      "ChangePasswordInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "current_password": {
+            "description": "Current household password",
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "new_password": {
+            "description": "New household password (at least 8 characters)",
+            "maxLength": 1024,
+            "minLength": 8,
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "type": "object"
+      },
+      "ChangePasswordOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "password_changed": {
+            "description": "Confirms the household password was updated and other active sessions were revoked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "password_changed"
+        ],
+        "type": "object"
+      },
       "ConfirmImportInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -4117,6 +4152,48 @@
           }
         },
         "summary": "Sign out",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/auth/password": {
+      "post": {
+        "description": "Verifies the current household password, persists a new Argon2id hash in SQLite, and revokes all other active sessions while keeping the caller signed in.",
+        "operationId": "auth-change-password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangePasswordOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change household password",
         "tags": [
           "Auth"
         ]

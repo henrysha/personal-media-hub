@@ -40,6 +40,7 @@ type Querier interface {
 	DeleteLibraryEntry(ctx context.Context, arg DeleteLibraryEntryParams) error
 	DeleteMediaTitle(ctx context.Context, id string) error
 	DeleteMediaTitleAlias(ctx context.Context, id int64) error
+	DeleteOtherSessions(ctx context.Context, id string) error
 	DeleteProfile(ctx context.Context, id string) error
 	DeleteSession(ctx context.Context, id string) error
 	DeleteSetting(ctx context.Context, key string) error

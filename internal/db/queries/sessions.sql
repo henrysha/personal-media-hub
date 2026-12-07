@@ -45,6 +45,10 @@ WHERE active_profile_id = ? AND id <> ?;
 DELETE FROM sessions
 WHERE id = ?;
 
+-- name: DeleteOtherSessions :exec
+DELETE FROM sessions
+WHERE id <> ?;
+
 -- name: DeleteExpiredSessions :exec
 DELETE FROM sessions
 WHERE expires_at <= ?;

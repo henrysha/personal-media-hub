@@ -18,6 +18,7 @@ import {
 import { useActiveProfileId, useInvalidateTracking } from '../hooks/useLibrary';
 import { ErrorAlert, errorMessage } from './libraryUi';
 import { BackupsPanel } from './BackupsPanel';
+import { HouseholdPasswordCard } from './HouseholdPasswordCard';
 
 type UploadFormat = 'auto' | 'netflix_2col' | 'netflix_gdpr' | 'generic_json';
 
@@ -440,6 +441,7 @@ export function ImportsPage() {
 
   return (
     <div className="space-y-8">
+      <HouseholdPasswordCard />
       <BackupsPanel />
       <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-sm">
         <div className="space-y-1">

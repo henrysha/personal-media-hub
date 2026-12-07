@@ -27,6 +27,7 @@ Self-hosted personal and household web/PWA application for discovering movies an
   set -a && source .env && set +a
   ```
 - By default, `mediahub serve` binds strictly to loopback (`127.0.0.1:8080`), requires `AUTH_SECRET` and a valid Argon2id PHC `HOUSEHOLD_PASSWORD_HASH` before starting, and refuses non-loopback binding unless `APP_ORIGIN` (`https://...`) and `TRUSTED_PROXIES` are also explicitly configured and valid.
+- You can change the household password anytime in **Settings → Household Password**. Updated passwords are stored as an Argon2id hash in SQLite (`settings.household_password_hash`), take effect immediately across restarts, and revoke all other active sessions. If you ever get locked out, stop `mediahub serve` and run `./bin/mediahub reset-password` to clear the SQLite override so `HOUSEHOLD_PASSWORD_HASH` from `.env` takes effect again.
 - Mutable runtime state—SQLite database (`./data/db/media.sqlite`), cached poster thumbnails (`./data/posters/`), hot backups (`./data/backups/`), optional browser profiles (`./data/browser-profiles/`), and diagnostics (`./data/debug/`)—lives under `data/`, which is gitignored.
 
 ## Provider integrations

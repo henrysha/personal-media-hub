@@ -74,6 +74,10 @@ var optionalSyncTables = map[string]bool{
 	"playback_snapshots": true, "provider_watchlist_items": true,
 }
 
+func isLocalOnlySettingKey(key string) bool {
+	return key == instanceIDKey || key == auth.HouseholdPasswordHashSettingKey
+}
+
 func (t archiveTable) columns() []string {
 	fields := strings.Fields(t.fields)
 	for i, field := range fields {
@@ -114,8 +118,8 @@ func exportTable(ctx context.Context, tx *sql.Tx, table archiveTable) ([]map[str
 	query := "SELECT " + names + " FROM " + table.name
 	var args []any
 	if table.name == "settings" {
-		query += " WHERE key <> ?"
-		args = append(args, instanceIDKey)
+		query += " WHERE key NOT IN (?, ?)"
+		args = append(args, instanceIDKey, auth.HouseholdPasswordHashSettingKey)
 	}
 	rows, err := tx.QueryContext(ctx, query+" ORDER BY "+names, args...)
 	if err != nil {
@@ -336,9 +340,10 @@ func decodeArchive(payload []byte) (Archive, error) {
 	if knownTables != len(archive.Tables) {
 		return Archive{}, errors.New("archive contains unknown tables")
 	}
-	// The archive cannot supply an identity for the installation accepting it.
+	// The archive cannot supply local-only settings (installation identity or credentials).
 	archive.Tables["settings"] = slices.DeleteFunc(archive.Tables["settings"], func(row map[string]any) bool {
-		return row["key"] == instanceIDKey
+		key, _ := row["key"].(string)
+		return isLocalOnlySettingKey(key)
 	})
 	for i, row := range archive.Tables["providers"] {
 		for _, column := range []string{"home_url", "account_url"} {
@@ -507,8 +512,8 @@ func replaceTables(ctx context.Context, tx *sql.Tx, archive Archive, profiles ma
 		query := "DELETE FROM " + table
 		var args []any
 		if table == "settings" {
-			query += " WHERE key <> ?"
-			args = append(args, instanceIDKey)
+			query += " WHERE key NOT IN (?, ?)"
+			args = append(args, instanceIDKey, auth.HouseholdPasswordHashSettingKey)
 		}
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return err
