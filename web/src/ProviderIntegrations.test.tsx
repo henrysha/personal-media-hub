@@ -131,25 +131,40 @@ describe('Provider integrations', () => {
     expect(screen.getByRole('button', { name: 'Confirm removals' })).toBeDisabled();
   });
 
-  it('disables Sync All when there are zero enabled connections', async () => {
+  it('disables Sync All when there are zero enabled connections or only remote_push connections', async () => {
     mockAPI((path) => {
-      if (path === '/api/providers') return json({ providers: [{ id: 'netflix', display_name: 'Netflix' }] });
+      if (path === '/api/providers') {
+        return json({
+          providers: [
+            { id: 'netflix', display_name: 'Netflix' },
+            { id: 'prime-video', display_name: 'Prime Video' },
+          ],
+        });
+      }
       if (path === '/api/connections/sync-all/status') {
         return json({ batch_id: '', status: 'idle', total: 0, completed: 0, succeeded: 0, degraded: 0, auth_required: 0, failed: 0, results: [] });
       }
       if (path === '/api/connections') {
         return json({
-          connections: [{
-            id: 'netflix-1', provider_id: 'netflix', adapter: 'aside', enabled: false,
-            browser_profile_ref: 'dedicated', enabled_capabilities: ['watchlist'],
-            available_capabilities: ['watchlist'], health_state: 'unknown', health_detail: '',
-          }],
+          connections: [
+            {
+              id: 'netflix-1', provider_id: 'netflix', adapter: 'aside', enabled: false,
+              browser_profile_ref: 'dedicated', enabled_capabilities: ['watchlist'],
+              available_capabilities: ['watchlist'], health_state: 'unknown', health_detail: '',
+            },
+            {
+              id: 'prime-1', provider_id: 'prime-video', adapter: 'remote_push', enabled: true,
+              browser_profile_ref: '', enabled_capabilities: ['watchlist'],
+              available_capabilities: ['watchlist'], health_state: 'unknown', health_detail: '',
+            },
+          ],
         });
       }
     });
     renderApp('/settings');
     fireEvent.click(await screen.findByRole('button', { name: 'Integrations' }));
     await screen.findByRole('heading', { name: 'Netflix' });
+    await screen.findByRole('heading', { name: 'Prime Video' });
     expect(screen.getByRole('button', { name: 'Sync All' })).toBeDisabled();
   });
 
@@ -301,6 +316,99 @@ describe('Provider integrations', () => {
       () => expect(screen.getByText('Sync all complete (1/1): 1 succeeded.')).toBeInTheDocument(),
       { timeout: 3000 },
     );
+  });
+
+  it('ignores a delayed initial idle status response that resolves after Sync All starts running', async () => {
+    let resolveInitialStatus!: (resp: Response) => void;
+    let statusCalls = 0;
+    let connectionsCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const path = String(url);
+      const method = init?.method ?? 'GET';
+      if (path === '/api/health') return json({ status: 'ok' });
+      if (path === '/api/auth/session') return json(session);
+      if (path === '/api/profiles') return json({ profiles });
+      if (path === '/api/backups') return json({ snapshots: [] });
+      if (path.startsWith('/api/imports?')) return json({ jobs: [] });
+      if (path.startsWith('/api/profiles/alex/history?')) return json({ items: [], total: 0 });
+      if (path.startsWith('/api/profiles/alex/library?')) return json({ items: [], total: 0, counts: {} });
+      if (path === '/api/providers') return json({ providers: [{ id: 'netflix', display_name: 'Netflix' }] });
+      if (path === '/api/connections') {
+        connectionsCalls++;
+        return json({
+          connections: [{
+            id: 'netflix-1', provider_id: 'netflix', adapter: 'aside', enabled: true,
+            browser_profile_ref: 'shared', enabled_capabilities: ['watchlist'],
+            available_capabilities: ['watchlist'], health_state: 'unknown', health_detail: '',
+          }],
+        });
+      }
+      if (path === '/api/connections/sync-all' && method === 'POST') {
+        expect(new Headers(init?.headers).get('X-CSRF-Token')).toBe(session.csrf_token);
+        return json({
+          batch_id: 'batch-race', status: 'running', started_at: '2026-07-01T12:00:00Z',
+          total: 1, completed: 0, succeeded: 0, degraded: 0, auth_required: 0, failed: 0,
+          current_connection_id: 'netflix-1', current_provider_id: 'netflix', results: [],
+        }, 202);
+      }
+      if (path === '/api/connections/sync-all/status' && method === 'GET') {
+        statusCalls++;
+        if (statusCalls === 1) {
+          // Deliberately delay the initial idle response (ignoring abort signal)
+          // so it resolves after POST /api/connections/sync-all has returned running.
+          return new Promise<Response>((resolve) => {
+            resolveInitialStatus = resolve;
+          });
+        }
+        return json({
+          batch_id: 'batch-race', status: 'completed',
+          started_at: '2026-07-01T12:00:00Z', finished_at: '2026-07-01T12:00:02Z',
+          total: 1, completed: 1, succeeded: 1, degraded: 0, auth_required: 0, failed: 0,
+          results: [],
+        });
+      }
+      return json({ detail: `Unexpected request ${method} ${path}` }, 404);
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const router = createAppRouter(createMemoryHistory({ initialEntries: ['/settings'] }));
+    render(<QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Integrations' }));
+    const syncAllButton = await screen.findByRole('button', { name: 'Sync All' });
+    await waitFor(() => expect(syncAllButton).toBeEnabled());
+    await waitFor(() => expect(statusCalls).toBe(1));
+
+    const initialConnectionsCalls = connectionsCalls;
+    fireEvent.click(syncAllButton);
+
+    await screen.findByText(/Syncing all connections \(0\/1 completed\) · Current: Netflix/);
+    expect(screen.getByRole('button', { name: 'Syncing all…' })).toBeDisabled();
+
+    // Now resolve the stale initial GET with idle after POST already set running.
+    await act(async () => {
+      resolveInitialStatus(json({
+        batch_id: '', status: 'idle', total: 0, completed: 0,
+        succeeded: 0, degraded: 0, auth_required: 0, failed: 0, results: [],
+      }));
+      await Promise.resolve();
+    });
+
+    // Running state and disabled button must be preserved, polling must continue to completion.
+    expect(screen.getByText(/Syncing all connections \(0\/1 completed\) · Current: Netflix/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Syncing all…' })).toBeDisabled();
+
+    await waitFor(
+      () => expect(screen.getByText('Sync all complete (1/1): 1 succeeded.')).toBeInTheDocument(),
+      { timeout: 3000 },
+    );
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+    await waitFor(() => expect(connectionsCalls).toBeGreaterThan(initialConnectionsCalls));
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['connections'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['connection-profiles'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sync-review'] });
   });
 });
 

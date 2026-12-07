@@ -237,16 +237,30 @@ export function IntegrationsPanel() {
   const connections = useQuery({ queryKey: ['connections'], queryFn: ({ signal }) => listConnections(signal), enabled: !offline, retry: false });
   const providers = useQuery({ queryKey: ['providers'], queryFn: ({ signal }) => listProviders(undefined, signal), enabled: !offline, retry: false });
   const profiles = useQuery({ queryKey: ['profiles'], queryFn: ({ signal }) => listProfiles(signal), enabled: !offline, retry: false });
+  const syncAllEpochRef = useRef(0);
   const syncAllStatus = useQuery({
     queryKey: ['connections-sync-all'],
-    queryFn: ({ signal }) => getSyncAllStatus(signal),
+    queryFn: async ({ signal }) => {
+      const epoch = syncAllEpochRef.current;
+      const next = await getSyncAllStatus(signal);
+      if (epoch !== syncAllEpochRef.current) {
+        return queryClient.getQueryData<SyncAllStatus>(['connections-sync-all']) ?? next;
+      }
+      return next;
+    },
     enabled: !offline,
     retry: false,
     refetchInterval: (query) => (query.state.data?.status === 'running' ? 1000 : false),
   });
   const syncAll = useMutation({
     mutationFn: () => triggerSyncAll(),
-    onSuccess: (data) => {
+    onMutate: async () => {
+      syncAllEpochRef.current += 1;
+      await queryClient.cancelQueries({ queryKey: ['connections-sync-all'] });
+    },
+    onSuccess: async (data) => {
+      syncAllEpochRef.current += 1;
+      await queryClient.cancelQueries({ queryKey: ['connections-sync-all'] });
       queryClient.setQueryData(['connections-sync-all'], data);
     },
     onError: (error) => {
@@ -290,7 +304,9 @@ export function IntegrationsPanel() {
     create.mutate();
   }
 
-  const enabledCount = (connections.data ?? []).filter((connection) => connection.enabled).length;
+  const enabledCount = (connections.data ?? []).filter(
+    (connection) => connection.enabled && connection.adapter !== 'remote_push',
+  ).length;
   const batch = syncAllStatus.data;
   const isSyncAllRunning = batch?.status === 'running';
   const currentProviderName = batch?.current_provider_id

@@ -107,7 +107,7 @@ func (s *Server) handleSyncAll(ctx context.Context, _ *struct{}) (*SyncAllStatus
 
 	enabled := make([]sqlc.Connection, 0, len(rows))
 	for _, row := range rows {
-		if row.Enabled != 0 {
+		if row.Enabled != 0 && row.Adapter != "remote_push" {
 			enabled = append(enabled, row)
 		}
 	}
@@ -261,7 +261,7 @@ func classifySyncAllConnection(runs []SyncRunDTO, healthState string) string {
 	if healthState == "error" || (hasFailed && !hasComplete && !hasPartial) {
 		return "failed"
 	}
-	if hasFailed || hasPartial || healthState == "degraded" || healthState == "circuit_open" {
+	if hasFailed || healthState == "degraded" || healthState == "circuit_open" {
 		return "degraded"
 	}
 	return "succeeded"

@@ -403,3 +403,139 @@ func TestSyncAll_CloseDrainsInFlightBatch(t *testing.T) {
 		t.Fatal("srv.Close returned before in-flight sync-all goroutine observed cancellation")
 	}
 }
+
+func TestSyncAll_ExcludesRemotePushConnections(t *testing.T) {
+	t.Run("mixed aside and remote_push runs only local browser connections", func(t *testing.T) {
+		now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+		var mu sync.Mutex
+		var executed []string
+
+		srv, password := newTestServer(t, func(opts *ServerOptions) {
+			opts.Now = func() time.Time { return now }
+			opts.SyncRuntime = func(conn sqlc.Connection) collect.BrowserRuntime {
+				if conn.Adapter == "remote_push" {
+					return nil
+				}
+				return testBrowserRuntime(func(_ context.Context, _ string, _ collect.CollectInput) (collect.CollectionResult, error) {
+					mu.Lock()
+					executed = append(executed, conn.ProviderID)
+					mu.Unlock()
+					return collect.CollectionResult{
+						ProviderProfile: &collect.ProviderProfileObservation{
+							ExternalProfileKey: "id:main",
+							DisplayName:        "Main",
+						},
+						Status:     collect.StatusComplete,
+						Records:    []json.RawMessage{},
+						ObservedAt: now,
+						Assertion: collect.PageAssertion{
+							AuthenticatedMarkerSeen: true,
+							EmptyStateSentinelSeen:  true,
+							ObservedURL:             "https://example.com/" + conn.ProviderID,
+						},
+					}, nil
+				})
+			}
+		})
+		t.Cleanup(srv.Close)
+
+		h := &libHarness{t: t, srv: srv}
+		h.cookie, h.csrf = loginTestSession(t, srv, password)
+
+		h.must(http.MethodPost, "/api/connections",
+			`{"provider_id":"netflix","adapter":"aside","enabled":true,"browser_profile_ref":"p1","enabled_capabilities":["watchlist"]}`,
+			http.StatusCreated, nil)
+		h.must(http.MethodPost, "/api/connections",
+			`{"provider_id":"prime-video","adapter":"remote_push","enabled":true,"enabled_capabilities":["watchlist"]}`,
+			http.StatusCreated, nil)
+
+		var started SyncAllStatusDTO
+		h.must(http.MethodPost, "/api/connections/sync-all", "", http.StatusAccepted, &started)
+		if started.Status != "running" || started.Total != 1 {
+			t.Fatalf("started = %+v, want running with total 1", started)
+		}
+
+		final := waitForSyncAllCompleted(t, h)
+		if final.Total != 1 || final.Completed != 1 || final.Succeeded != 1 || final.Failed != 0 || final.Degraded != 0 {
+			t.Fatalf("final = %+v, want 1/1 succeeded and 0 failed", final)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(executed) != 1 || executed[0] != "netflix" {
+			t.Fatalf("executed = %v, want [netflix]", executed)
+		}
+	})
+
+	t.Run("remote_push only returns clean empty completed batch", func(t *testing.T) {
+		srv, password := newTestServer(t, nil)
+		t.Cleanup(srv.Close)
+
+		h := &libHarness{t: t, srv: srv}
+		h.cookie, h.csrf = loginTestSession(t, srv, password)
+
+		h.must(http.MethodPost, "/api/connections",
+			`{"provider_id":"prime-video","adapter":"remote_push","enabled":true,"enabled_capabilities":["watchlist"]}`,
+			http.StatusCreated, nil)
+
+		var resp SyncAllStatusDTO
+		h.must(http.MethodPost, "/api/connections/sync-all", "", http.StatusAccepted, &resp)
+		if resp.Status != "completed" || resp.Total != 0 || resp.Completed != 0 || resp.Failed != 0 {
+			t.Fatalf("remote_push-only response = %+v, want completed empty batch with 0 failures", resp)
+		}
+	})
+}
+
+func TestSyncAll_HealthyAdditivePartialCountsAsSucceeded(t *testing.T) {
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.Now = func() time.Time { return now }
+		opts.SyncRuntime = func(sqlc.Connection) collect.BrowserRuntime {
+			return testBrowserRuntime(func(_ context.Context, _ string, _ collect.CollectInput) (collect.CollectionResult, error) {
+				rec, err := json.Marshal(map[string]any{
+					"title":             "Additive Partial Movie",
+					"external_item_key": "item-1",
+				})
+				if err != nil {
+					return collect.CollectionResult{}, err
+				}
+				return collect.CollectionResult{
+					ProviderProfile: &collect.ProviderProfileObservation{
+						ExternalProfileKey: "id:main",
+						DisplayName:        "Main",
+					},
+					Status:     collect.StatusComplete,
+					Records:    []json.RawMessage{rec},
+					NextCursor: "page-2",
+					ObservedAt: now,
+					Assertion: collect.PageAssertion{
+						AuthenticatedMarkerSeen: true,
+						ObservedURL:             "https://www.netflix.com/browse/my-list",
+					},
+				}, nil
+			})
+		}
+	})
+	t.Cleanup(srv.Close)
+
+	h := &libHarness{t: t, srv: srv}
+	h.cookie, h.csrf = loginTestSession(t, srv, password)
+	h.seedTitle("partial-movie", "movie", "Additive Partial Movie", "", false)
+
+	h.must(http.MethodPost, "/api/connections",
+		`{"provider_id":"netflix","adapter":"aside","enabled":true,"browser_profile_ref":"p1","enabled_capabilities":["watchlist"]}`,
+		http.StatusCreated, nil)
+
+	h.must(http.MethodPost, "/api/connections/sync-all", "", http.StatusAccepted, nil)
+	final := waitForSyncAllCompleted(t, h)
+
+	if final.Total != 1 || final.Completed != 1 || final.Succeeded != 1 || final.Degraded != 0 || final.Failed != 0 {
+		t.Fatalf("final = %+v, want healthy additive partial run counted as succeeded", final)
+	}
+	if len(final.Results) != 1 || final.Results[0].HealthState != "healthy" || final.Results[0].Status != "succeeded" {
+		t.Fatalf("result = %+v, want health_state=healthy and status=succeeded", final.Results)
+	}
+	if len(final.Results[0].Runs) != 1 || final.Results[0].Runs[0].Status != string(collect.StatusPartial) {
+		t.Fatalf("runs = %+v, want underlying run status partial", final.Results[0].Runs)
+	}
+}
