@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -208,4 +209,231 @@ func TestChangePassword_ValidationCSRFAndRateLimit(t *testing.T) {
 			t.Fatalf("expected Retry-After header on 429 response")
 		}
 	})
+}
+
+func TestLogin_AbortsWhenPasswordRotatedBeforeSessionInsert(t *testing.T) {
+	srv, oldPassword := newTestServer(t, nil)
+	adminCookie, adminCSRF := loginTestSession(t, srv, oldPassword)
+
+	loginVerified := make(chan struct{})
+	resumeLogin := make(chan struct{})
+	srv.beforeAuthWrite = func(op string) {
+		if op == "login" {
+			close(loginVerified)
+			<-resumeLogin
+		}
+	}
+
+	loginRec := httptest.NewRecorder()
+	loginDone := make(chan struct{})
+	go func() {
+		defer close(loginDone)
+		req := newLocalRequest(http.MethodPost, "/api/auth/login", `{"password":"`+oldPassword+`"}`)
+		req.Header.Set("Origin", "http://127.0.0.1:8080")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		srv.Handler().ServeHTTP(loginRec, req)
+	}()
+
+	<-loginVerified
+
+	// Rotate password while the in-flight login has already verified the old password.
+	newPassword := "rotated-while-login-in-flight-2026"
+	rotRec := postChangePassword(t, srv, adminCookie, adminCSRF,
+		`{"current_password":"`+oldPassword+`","new_password":"`+newPassword+`"}`)
+	if rotRec.Code != http.StatusOK {
+		close(resumeLogin)
+		<-loginDone
+		t.Fatalf("password rotation status = %d, want 200 (body=%s)", rotRec.Code, rotRec.Body.String())
+	}
+
+	close(resumeLogin)
+	<-loginDone
+
+	if loginRec.Code != http.StatusUnauthorized {
+		t.Fatalf("stale in-flight login status = %d, want 401 (body=%s)", loginRec.Code, loginRec.Body.String())
+	}
+	if len(loginRec.Result().Cookies()) != 0 {
+		t.Fatalf("stale in-flight login unexpectedly set a session cookie")
+	}
+}
+
+func TestChangePassword_ConcurrentOverlappingChangesAllowAtMostOne(t *testing.T) {
+	srv, initialPassword := newTestServer(t, nil)
+	cookieA, csrfA := loginTestSession(t, srv, initialPassword)
+	cookieB, csrfB := loginTestSession(t, srv, initialPassword)
+
+	// Barrier ensures both handlers finish Argon2id verification & hashing before
+	// either enters the serialized SQLite write transaction.
+	var mu sync.Mutex
+	arrived := 0
+	bothReady := make(chan struct{})
+	srv.beforeAuthWrite = func(op string) {
+		if op != "change-password" {
+			return
+		}
+		mu.Lock()
+		arrived++
+		if arrived == 2 {
+			close(bothReady)
+		}
+		mu.Unlock()
+		<-bothReady
+	}
+
+	passA := "test-candidate-alpha"
+	passB := "test-candidate-beta"
+
+	bodyA, _ := json.Marshal(map[string]string{"current_password": initialPassword, "new_password": passA})
+	bodyB, _ := json.Marshal(map[string]string{"current_password": initialPassword, "new_password": passB})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var recA, recB *httptest.ResponseRecorder
+	go func() {
+		defer wg.Done()
+		recA = postChangePassword(t, srv, cookieA, csrfA, string(bodyA))
+	}()
+	go func() {
+		defer wg.Done()
+		recB = postChangePassword(t, srv, cookieB, csrfB, string(bodyB))
+	}()
+	wg.Wait()
+
+	srv.beforeAuthWrite = nil
+
+	var winnerPass, loserPass string
+	var winnerCookie, loserCookie *http.Cookie
+	switch {
+	case recA.Code == http.StatusOK && recB.Code == http.StatusUnauthorized:
+		winnerPass, loserPass = passA, passB
+		winnerCookie, loserCookie = cookieA, cookieB
+	case recB.Code == http.StatusOK && recA.Code == http.StatusUnauthorized:
+		winnerPass, loserPass = passB, passA
+		winnerCookie, loserCookie = cookieB, cookieA
+	default:
+		t.Fatalf("unexpected concurrent statuses: A=%d (%s), B=%d (%s); want exactly one 200 and one 401",
+			recA.Code, recA.Body.String(), recB.Code, recB.Body.String())
+	}
+
+	// Winner's session stays valid; loser's session was revoked.
+	reqW := newLocalRequest(http.MethodGet, "/api/auth/session", "")
+	reqW.AddCookie(winnerCookie)
+	recW := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recW, reqW)
+	if recW.Code != http.StatusOK {
+		t.Fatalf("winner session status = %d, want 200", recW.Code)
+	}
+
+	reqL := newLocalRequest(http.MethodGet, "/api/auth/session", "")
+	reqL.AddCookie(loserCookie)
+	recL := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recL, reqL)
+	if recL.Code != http.StatusUnauthorized {
+		t.Fatalf("loser session status = %d, want 401", recL.Code)
+	}
+
+	// Winner's password works on login; loser's password is rejected.
+	_, _ = loginTestSession(t, srv, winnerPass)
+
+	reqLoserLogin := newLocalRequest(http.MethodPost, "/api/auth/login", `{"password":"`+loserPass+`"}`)
+	reqLoserLogin.Header.Set("Origin", "http://127.0.0.1:8080")
+	reqLoserLogin.Header.Set("Sec-Fetch-Site", "same-origin")
+	recLoserLogin := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recLoserLogin, reqLoserLogin)
+	if recLoserLogin.Code != http.StatusUnauthorized {
+		t.Fatalf("loser password login status = %d, want 401", recLoserLogin.Code)
+	}
+}
+
+func TestAuthErrors_NeverEchoPlaintextPasswords(t *testing.T) {
+	srv, password := newTestServer(t, nil)
+	cookie, csrf := loginTestSession(t, srv, password)
+
+	mustJSON := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	sentinelOld := "sentinel-old-input"
+	sentinelNew := "sentinel-new-input-value"
+	sentinelShort := "tinyval"
+	sentinelKey := "sentinel_unknown_key"
+	sentinelVal := "sentinel_unknown_val"
+
+	cases := []struct {
+		name      string
+		path      string
+		body      string
+		forbidden []string
+	}{
+		{
+			name:      "short new_password on password change",
+			path:      "/api/auth/password",
+			body:      mustJSON(map[string]any{"current_password": sentinelOld, "new_password": sentinelShort}),
+			forbidden: []string{sentinelOld, sentinelShort},
+		},
+		{
+			name:      "empty current_password on password change",
+			path:      "/api/auth/password",
+			body:      mustJSON(map[string]any{"current_password": "", "new_password": sentinelNew}),
+			forbidden: []string{sentinelNew},
+		},
+		{
+			name:      "wrong field type on password change",
+			path:      "/api/auth/password",
+			body:      mustJSON(map[string]any{"current_password": 987654321, "new_password": sentinelNew}),
+			forbidden: []string{"987654321", sentinelNew},
+		},
+		{
+			name:      "malformed JSON on password change",
+			path:      "/api/auth/password",
+			body:      `{"current_password":"` + sentinelOld + `","new_password": ` + sentinelNew,
+			forbidden: []string{sentinelOld, sentinelNew},
+		},
+		{
+			name:      "unknown property with secret on password change",
+			path:      "/api/auth/password",
+			body:      mustJSON(map[string]any{sentinelKey: sentinelVal, "current_password": "a", "new_password": sentinelNew}),
+			forbidden: []string{sentinelKey, sentinelVal},
+		},
+		{
+			name:      "wrong field type on login",
+			path:      "/api/auth/login",
+			body:      mustJSON(map[string]any{"password": 987654321}),
+			forbidden: []string{"987654321"},
+		},
+		{
+			name:      "malformed JSON on login",
+			path:      "/api/auth/login",
+			body:      `{"password": ` + sentinelNew,
+			forbidden: []string{sentinelNew},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newLocalRequest(http.MethodPost, tc.path, tc.body)
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			if tc.path == "/api/auth/password" {
+				req.AddCookie(cookie)
+				req.Header.Set("X-CSRF-Token", csrf)
+			}
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+
+			if rec.Code < 400 || rec.Code >= 500 {
+				t.Fatalf("status = %d, want 4xx (body=%s)", rec.Code, rec.Body.String())
+			}
+			respBody := rec.Body.String()
+			for _, secret := range tc.forbidden {
+				if strings.Contains(respBody, secret) {
+					t.Errorf("error response leaked submitted secret %q in body: %s", secret, respBody)
+				}
+			}
+		})
+	}
 }

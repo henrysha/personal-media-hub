@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/henrysha/personal-media-hub/internal/auth"
 	"github.com/henrysha/personal-media-hub/internal/db"
 )
 
@@ -137,5 +139,81 @@ func TestOnlineSnapshotWithWALReadersAndWriters(t *testing.T) {
 	releaseWriter <- struct{}{}
 	if err := <-writerDone; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSnapshotScrubsHouseholdPasswordHash(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	dir := t.TempDir()
+	live, err := db.Open(ctx, db.Options{
+		DataDir: dir, DatabasePath: filepath.Join(dir, "db", "media.sqlite"), AutoMigrate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+
+	const (
+		secretHash = "$argon2id$v=19$m=65536,t=3,p=2$UNIQUEPASSWORDSALT1234$UNIQUEPASSWORDHASHVALUE1234567890ABCDEFGHIJ"
+		now        = "2026-12-07T18:00:00Z"
+	)
+	if _, err := live.Write().ExecContext(ctx, `
+		INSERT INTO settings (key, value_json, updated_at) VALUES
+			(?, ?, ?),
+			('timezone', '"America/New_York"', ?);
+	`, auth.HouseholdPasswordHashSettingKey, `"`+secretHash+`"`, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := Snapshot(ctx, live.Read(), live.Path(), filepath.Join(dir, "backups"), "", nil)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+
+	// 1. Raw snapshot file bytes must not contain the hash or setting key anywhere.
+	rawBytes, err := os.ReadFile(info.Path)
+	if err != nil {
+		t.Fatalf("read snapshot file: %v", err)
+	}
+	if bytes.Contains(rawBytes, []byte(secretHash)) {
+		t.Fatalf("raw SQLite snapshot bytes contain the household Argon2id hash")
+	}
+	if bytes.Contains(rawBytes, []byte(auth.HouseholdPasswordHashSettingKey)) {
+		t.Fatalf("raw SQLite snapshot bytes contain %q", auth.HouseholdPasswordHashSettingKey)
+	}
+
+	// 2. Snapshot DB must omit household_password_hash while retaining normal settings.
+	uri := (&url.URL{Scheme: "file", Path: info.Path, RawQuery: "mode=ro&immutable=1"}).String()
+	snapDB, err := sql.Open("sqlite", uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapDB.Close()
+
+	var hashCount int
+	if err := snapDB.QueryRowContext(ctx,
+		"SELECT count(*) FROM settings WHERE key = ?",
+		auth.HouseholdPasswordHashSettingKey,
+	).Scan(&hashCount); err != nil {
+		t.Fatal(err)
+	}
+	if hashCount != 0 {
+		t.Fatalf("snapshot settings household_password_hash count = %d, want 0", hashCount)
+	}
+
+	var tz string
+	if err := snapDB.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key = 'timezone'").Scan(&tz); err != nil || tz != `"America/New_York"` {
+		t.Fatalf("snapshot timezone = %q (err=%v), want America/New_York", tz, err)
+	}
+
+	// 3. Live DB must still retain its household_password_hash untouched.
+	var liveHash string
+	if err := live.Read().QueryRowContext(ctx,
+		"SELECT value_json FROM settings WHERE key = ?",
+		auth.HouseholdPasswordHashSettingKey,
+	).Scan(&liveHash); err != nil || liveHash != `"`+secretHash+`"` {
+		t.Fatalf("live DB household_password_hash = %q (err=%v), want %q", liveHash, err, `"`+secretHash+`"`)
 	}
 }

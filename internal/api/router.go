@@ -107,6 +107,9 @@ type Server struct {
 	manualSync            syncpkg.ManualRunner
 	syncTrigger           func(ctx context.Context, req syncpkg.OnceRequest) (syncpkg.OnceReport, error)
 	onManualSync          func(connectionID string)
+	// beforeAuthWrite is an optional test hook invoked after Argon2id work and
+	// before the serialized SQLite write transaction in login/password-change.
+	beforeAuthWrite func(op string)
 
 	lifecycle        context.Context
 	cancelLifecycle  context.CancelFunc
@@ -292,6 +295,7 @@ func NewServer(opts ServerOptions) *Server {
 	r.Use(auth.SecurityHeadersMiddleware)
 	r.Use(auth.HostAllowlistMiddleware(secCfg))
 	r.Use(auth.APIAuthAndCSRFMiddleware(secCfg))
+	r.Use(redactAuthErrorResponsesMiddleware)
 
 	cfg := huma.DefaultConfig(APITitle, APIVersion)
 	cfg.OpenAPIPath = "/api/openapi"

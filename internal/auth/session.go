@@ -147,6 +147,15 @@ func (m *SessionManager) CreateSession(ctx context.Context, userAgent, ipAddr st
 	if m.db == nil {
 		return "", nil, errors.New("database is not initialized")
 	}
+	return m.CreateSessionTx(ctx, m.db.WriteQueries(), userAgent, ipAddr)
+}
+
+// CreateSessionTx generates a new random session token and persists it using
+// the caller's transaction-scoped sqlc.Queries handle.
+func (m *SessionManager) CreateSessionTx(ctx context.Context, q *sqlc.Queries, userAgent, ipAddr string) (string, *Session, error) {
+	if q == nil {
+		return "", nil, errors.New("database is not initialized")
+	}
 
 	rawBytes := make([]byte, 32)
 	if _, err := rand.Read(rawBytes); err != nil {
@@ -163,7 +172,7 @@ func (m *SessionManager) CreateSession(ctx context.Context, userAgent, ipAddr st
 		userAgent = userAgent[:512]
 	}
 
-	_, err := m.db.WriteQueries().CreateSession(ctx, sqlc.CreateSessionParams{
+	_, err := q.CreateSession(ctx, sqlc.CreateSessionParams{
 		ID:                   sessionID,
 		TokenHash:            tokenHash,
 		ActiveProfileID:      sql.NullString{},

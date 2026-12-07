@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -75,6 +77,129 @@ func attachRequestContextMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+type bufferedAuthResponseWriter struct {
+	header      http.Header
+	body        bytes.Buffer
+	status      int
+	wroteHeader bool
+}
+
+func (b *bufferedAuthResponseWriter) Header() http.Header {
+	return b.header
+}
+
+func (b *bufferedAuthResponseWriter) WriteHeader(code int) {
+	if !b.wroteHeader {
+		b.status = code
+		b.wroteHeader = true
+	}
+}
+
+func (b *bufferedAuthResponseWriter) Write(p []byte) (int, error) {
+	if !b.wroteHeader {
+		b.WriteHeader(http.StatusOK)
+	}
+	return b.body.Write(p)
+}
+
+// redactAuthErrorResponsesMiddleware ensures password endpoints never echo
+// submitted plaintext values or raw JSON parser fragments in error responses.
+func redactAuthErrorResponsesMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || (r.URL.Path != "/api/auth/password" && r.URL.Path != "/api/auth/login") {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		buf := &bufferedAuthResponseWriter{
+			header: make(http.Header),
+			status: http.StatusOK,
+		}
+		next.ServeHTTP(buf, r)
+
+		for k, vals := range buf.header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		if buf.status < http.StatusBadRequest {
+			w.WriteHeader(buf.status)
+			_, _ = w.Write(buf.body.Bytes())
+			return
+		}
+
+		sanitized := sanitizeAuthErrorBody(buf.status, buf.body.Bytes())
+		w.Header().Del("Content-Length")
+		if w.Header().Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", "application/problem+json")
+		}
+		w.WriteHeader(buf.status)
+		_, _ = w.Write(sanitized)
+	})
+}
+
+func sanitizeAuthErrorBody(status int, raw []byte) []byte {
+	fallback := func(detail string) []byte {
+		out, _ := json.Marshal(map[string]any{
+			"status": status,
+			"title":  http.StatusText(status),
+			"detail": detail,
+		})
+		return append(out, '\n')
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
+		return fallback("request failed")
+	}
+
+	if errs, ok := payload["errors"].([]any); ok && len(errs) > 0 {
+		if status == http.StatusBadRequest {
+			return fallback("invalid request body")
+		}
+		sanitizedErrs := make([]map[string]any, 0, len(errs))
+		for _, item := range errs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			clean := map[string]any{}
+			if loc, ok := m["location"].(string); ok {
+				switch loc {
+				case "body", "body.password", "body.current_password", "body.new_password":
+					clean["location"] = loc
+				default:
+					clean["location"] = "body"
+				}
+			}
+			if msg, ok := m["message"].(string); ok {
+				if strings.HasPrefix(msg, "invalid character") || strings.Contains(msg, "cannot unmarshal") {
+					clean["message"] = "invalid field value"
+				} else {
+					clean["message"] = msg
+				}
+			}
+			sanitizedErrs = append(sanitizedErrs, clean)
+		}
+		payload["errors"] = sanitizedErrs
+	} else if status == http.StatusBadRequest {
+		if detail, ok := payload["detail"].(string); ok {
+			lower := strings.ToLower(detail)
+			if strings.Contains(lower, "json") || strings.Contains(lower, "decode") ||
+				strings.Contains(lower, "parse") || strings.Contains(lower, "eof") ||
+				strings.Contains(lower, "invalid character") {
+				return fallback("invalid request body")
+			}
+		}
+	}
+
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return fallback("request failed")
+	}
+	return append(out, '\n')
+}
+
 func (s *Server) registerAuthRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "auth-login",
@@ -113,33 +238,51 @@ func (s *Server) registerAuthRoutes() {
 	}, s.handleChangePassword)
 }
 
-// activeHouseholdPasswordHash returns the persisted SQLite Argon2id override
-// when present, falling back to the configured HOUSEHOLD_PASSWORD_HASH from .env.
-func (s *Server) activeHouseholdPasswordHash(ctx context.Context) (string, error) {
-	if s.db != nil {
-		row, err := s.db.ReadQueries().GetSetting(ctx, auth.HouseholdPasswordHashSettingKey)
-		if err == nil {
-			var storedHash string
-			if unmarshalErr := json.Unmarshal([]byte(row.ValueJson), &storedHash); unmarshalErr != nil {
-				return "", errors.New("stored household password hash is invalid")
-			}
-			if err := auth.ValidatePHCHash(storedHash); err != nil {
-				return "", errors.New("stored household password hash is invalid")
-			}
-			return storedHash, nil
+var (
+	errStaleCredential = errors.New("household credential changed concurrently")
+	errStaleSession    = errors.New("session is no longer active")
+)
+
+// readDBHouseholdPasswordHash reads the persisted SQLite household password
+// override, returning ("", false, nil) when no override exists (.env fallback).
+func readDBHouseholdPasswordHash(ctx context.Context, q *sqlc.Queries) (string, bool, error) {
+	row, err := q.GetSetting(ctx, auth.HouseholdPasswordHashSettingKey)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", err
+		return "", false, err
+	}
+	var storedHash string
+	if unmarshalErr := json.Unmarshal([]byte(row.ValueJson), &storedHash); unmarshalErr != nil {
+		return "", false, errors.New("stored household password hash is invalid")
+	}
+	if err := auth.ValidatePHCHash(storedHash); err != nil {
+		return "", false, errors.New("stored household password hash is invalid")
+	}
+	return storedHash, true, nil
+}
+
+// activeHouseholdPasswordHash returns the active Argon2id hash to verify against
+// alongside the exact DB override value (or "" if the .env fallback was used).
+func (s *Server) activeHouseholdPasswordHash(ctx context.Context) (activeHash string, dbOverride string, err error) {
+	if s.db != nil {
+		storedHash, hasOverride, readErr := readDBHouseholdPasswordHash(ctx, s.db.ReadQueries())
+		if readErr != nil {
+			return "", "", readErr
+		}
+		if hasOverride {
+			return storedHash, storedHash, nil
 		}
 	}
 	if s.householdPasswordHash == "" {
-		return "", errors.New("authentication is not configured")
+		return "", "", errors.New("authentication is not configured")
 	}
-	return s.householdPasswordHash, nil
+	return s.householdPasswordHash, "", nil
 }
 
 func (s *Server) handleLogin(ctx context.Context, input *LoginInput) (*LoginOutput, error) {
-	if s.sessions == nil {
+	if s.sessions == nil || s.db == nil {
 		return nil, huma.Error500InternalServerError("authentication is not configured")
 	}
 
@@ -160,7 +303,7 @@ func (s *Server) handleLogin(ctx context.Context, input *LoginInput) (*LoginOutp
 		)
 	}
 
-	activeHash, err := s.activeHouseholdPasswordHash(ctx)
+	activeHash, verifiedDBOverride, err := s.activeHouseholdPasswordHash(ctx)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("authentication is not configured")
 	}
@@ -174,8 +317,31 @@ func (s *Server) handleLogin(ctx context.Context, input *LoginInput) (*LoginOutp
 		return nil, huma.Error401Unauthorized("invalid household password")
 	}
 
-	rawToken, sess, err := s.sessions.CreateSession(ctx, input.UserAgent, clientIP)
+	if s.beforeAuthWrite != nil {
+		s.beforeAuthWrite("login")
+	}
+
+	var (
+		rawToken string
+		sess     *auth.Session
+	)
+	err = s.db.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		q := sqlc.New(tx)
+		currentDBOverride, _, readErr := readDBHouseholdPasswordHash(ctx, q)
+		if readErr != nil {
+			return readErr
+		}
+		if currentDBOverride != verifiedDBOverride {
+			return errStaleCredential
+		}
+		var createErr error
+		rawToken, sess, createErr = s.sessions.CreateSessionTx(ctx, q, input.UserAgent, clientIP)
+		return createErr
+	})
 	if err != nil {
+		if errors.Is(err, errStaleCredential) {
+			return nil, huma.Error401Unauthorized("invalid household password")
+		}
 		return nil, huma.Error500InternalServerError("failed to create session")
 	}
 
@@ -281,7 +447,7 @@ func (s *Server) handleChangePassword(ctx context.Context, input *ChangePassword
 		)
 	}
 
-	activeHash, err := s.activeHouseholdPasswordHash(ctx)
+	activeHash, verifiedDBOverride, err := s.activeHouseholdPasswordHash(ctx)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("authentication is not configured")
 	}
@@ -304,9 +470,34 @@ func (s *Server) handleChangePassword(ctx context.Context, input *ChangePassword
 		return nil, huma.Error500InternalServerError("failed to update household password")
 	}
 
-	now := s.clock().UTC().Format(time.RFC3339)
+	if s.beforeAuthWrite != nil {
+		s.beforeAuthWrite("change-password")
+	}
+
+	nowTime := s.clock().UTC()
+	now := nowTime.Format(time.RFC3339)
 	if err := s.db.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := sqlc.New(tx)
+		currentDBOverride, _, readErr := readDBHouseholdPasswordHash(ctx, q)
+		if readErr != nil {
+			return readErr
+		}
+		if currentDBOverride != verifiedDBOverride {
+			return errStaleCredential
+		}
+
+		sessionRow, sessErr := q.GetSessionByID(ctx, sess.ID)
+		if sessErr != nil {
+			if errors.Is(sessErr, sql.ErrNoRows) {
+				return errStaleSession
+			}
+			return sessErr
+		}
+		expiresAt, parseErr := time.Parse(time.RFC3339, sessionRow.ExpiresAt)
+		if parseErr != nil || !expiresAt.After(nowTime) {
+			return errStaleSession
+		}
+
 		if err := q.UpsertSetting(ctx, sqlc.UpsertSettingParams{
 			Key:       auth.HouseholdPasswordHashSettingKey,
 			ValueJson: string(encodedHash),
@@ -316,6 +507,9 @@ func (s *Server) handleChangePassword(ctx context.Context, input *ChangePassword
 		}
 		return q.DeleteOtherSessions(ctx, sess.ID)
 	}); err != nil {
+		if errors.Is(err, errStaleCredential) || errors.Is(err, errStaleSession) {
+			return nil, huma.Error401Unauthorized("session or credentials changed; please sign in again")
+		}
 		return nil, huma.Error500InternalServerError("failed to persist household password")
 	}
 
