@@ -1,6 +1,6 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 
-const providers = ['netflix', 'prime-video', 'disney-plus', 'hbo-max', 'apple-tv'];
+const providers = ['netflix', 'prime-video', 'disney-plus', 'hbo-max', 'apple-tv', 'rakuten-viki'];
 const source = (name) => readFile(new URL('src/' + name + '.mjs', import.meta.url), 'utf8');
 const [result, aside] = await Promise.all([source('result'), source('aside')]);
 const noExports = (code) => code.replace(/^export /gm, '');

@@ -73,8 +73,10 @@ var StaticCollectorRegistry = map[string]string{
 	"disney-plus:watchlist": "disney-plus/collector.js",
 	"hbo-max:progress":      "hbo-max/collector.js",
 	"hbo-max:watchlist":     "hbo-max/collector.js",
-	"apple-tv:progress":     "apple-tv/collector.js",
-	"apple-tv:watchlist":    "apple-tv/collector.js",
+	"apple-tv:progress":      "apple-tv/collector.js",
+	"apple-tv:watchlist":     "apple-tv/collector.js",
+	"rakuten-viki:progress":  "rakuten-viki/collector.js",
+	"rakuten-viki:watchlist": "rakuten-viki/collector.js",
 }
 
 // ResolveScriptID resolves (providerID, capability) through the static allowlist.

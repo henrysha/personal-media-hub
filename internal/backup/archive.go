@@ -55,7 +55,7 @@ var archiveTables = []archiveTable{
 	{"library_entries", "profile_id title_id watchlist:i favorite:i status_override? rating:i? notes dismissed_at? created_at updated_at"},
 	{"providers", "id display_name home_url account_url? is_active:i"},
 	{"provider_tmdb_mappings", "provider_id region tmdb_provider_id:i tier_kind include_by_default:i"},
-	{"subscriptions", "id name billing_interval interval_months:i started_on ended_on? next_renewal_on? status must_keep:i commitment_until? notes created_at updated_at"},
+	{"subscriptions", "id name billing_interval interval_months:i started_on ended_on? next_renewal_on? status must_keep:i commitment_until? notes plan_tier created_at updated_at"},
 	{"subscription_price_periods", "id subscription_id currency amount_minor:i reporting_fx_rate:r effective_from effective_to? created_at"},
 	{"subscription_entitlements", "subscription_id provider_id plan_tier? cost_weight:r"},
 	{"import_jobs", "id profile_id? format source_sha256 date_order? status counts_json error_message? created_at completed_at?"},
@@ -308,6 +308,11 @@ func decodeArchive(payload []byte) (Archive, error) {
 					case "is_shared":
 						row[column] = int64(0)
 						continue
+					case "plan_tier":
+						if table.name == "subscriptions" {
+							row[column] = "paid"
+							continue
+						}
 					case "pending_removal_run_id", "last_complete_watchlist_at", "last_complete_watchlist_lease_token",
 						"last_complete_watchlist_commit_seq", "commit_seq", "superseded_by_profile_key":
 						row[column] = nil

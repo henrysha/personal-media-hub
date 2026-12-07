@@ -21,6 +21,9 @@ const (
 	StatusCanceled = "canceled"
 	StatusExpired  = "expired"
 
+	PlanTierPaid = "paid"
+	PlanTierFree = "free"
+
 	MetricModeCostPerHour      = "cost_per_hour"
 	MetricModeUtilizationProxy = "utilization_proxy"
 
@@ -38,6 +41,7 @@ const (
 var (
 	ErrInvalidInterval        = errors.New("invalid billing_interval")
 	ErrInvalidStatus          = errors.New("invalid subscription status")
+	ErrInvalidPlanTier        = errors.New("invalid subscription plan_tier (expected paid or free)")
 	ErrInvalidDate            = errors.New("invalid calendar date (expected YYYY-MM-DD)")
 	ErrInvalidCurrency        = errors.New("invalid ISO 4217 currency code (expected 3 uppercase letters)")
 	ErrInvalidFXRate          = errors.New("reporting_fx_rate must be > 0 (and 1.0 when currency matches reporting_currency)")
@@ -56,6 +60,7 @@ type Subscription struct {
 	EndedOn         string // optional YYYY-MM-DD
 	NextRenewalOn   string // optional YYYY-MM-DD
 	Status          string
+	PlanTier        string
 	MustKeep        bool
 	CommitmentUntil string // optional YYYY-MM-DD
 	Notes           string
@@ -260,6 +265,20 @@ func ValidateStatus(status string) (string, error) {
 		return s, nil
 	default:
 		return "", fmt.Errorf("%w: %q", ErrInvalidStatus, status)
+	}
+}
+
+// NormalizePlanTier validates a subscription plan_tier value, defaulting empty to "paid".
+func NormalizePlanTier(tier string) (string, error) {
+	t := strings.ToLower(strings.TrimSpace(tier))
+	if t == "" {
+		return PlanTierPaid, nil
+	}
+	switch t {
+	case PlanTierPaid, PlanTierFree:
+		return t, nil
+	default:
+		return "", fmt.Errorf("%w: %q", ErrInvalidPlanTier, tier)
 	}
 }
 

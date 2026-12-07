@@ -994,6 +994,11 @@ export interface components {
             name: string;
             next_renewal_on?: string;
             notes?: string;
+            /**
+             * @description Entitlement tier for Discover filtering: 'paid' (default, flatrate+ads) or 'free' (free+ads only)
+             * @enum {string}
+             */
+            plan_tier?: "paid" | "free";
             price_periods: components["schemas"]["PricePeriodInput"][] | null;
             started_on: string;
             /** @enum {string} */
@@ -1418,6 +1423,8 @@ export interface components {
             /** @description Set empty string to clear */
             next_renewal_on?: string;
             notes?: string;
+            /** @enum {string} */
+            plan_tier?: "paid" | "free";
             started_on?: string;
             /** @enum {string} */
             status?: "active" | "paused" | "canceled" | "expired";
@@ -1739,6 +1746,8 @@ export interface components {
             name: string;
             next_renewal_on?: string;
             notes: string;
+            /** @enum {string} */
+            plan_tier: "paid" | "free";
             price_periods: components["schemas"]["SubscriptionPricePeriodDTO"][] | null;
             reporting_currency: string;
             started_on: string;

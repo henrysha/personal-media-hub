@@ -73,6 +73,7 @@ type SubscriptionDTO struct {
 	EndedOn                string                       `json:"ended_on,omitempty"`
 	NextRenewalOn          string                       `json:"next_renewal_on,omitempty"`
 	Status                 string                       `json:"status" enum:"active,paused,canceled,expired"`
+	PlanTier               string                       `json:"plan_tier" enum:"paid,free"`
 	MustKeep               bool                         `json:"must_keep"`
 	CommitmentUntil        string                       `json:"commitment_until,omitempty"`
 	Notes                  string                       `json:"notes"`
@@ -116,6 +117,7 @@ type CreateSubscriptionInput struct {
 		EndedOn         string             `json:"ended_on,omitempty"`
 		NextRenewalOn   string             `json:"next_renewal_on,omitempty"`
 		Status          string             `json:"status,omitempty" enum:"active,paused,canceled,expired"`
+		PlanTier        string             `json:"plan_tier,omitempty" enum:"paid,free" doc:"Entitlement tier for Discover filtering: 'paid' (default, flatrate+ads) or 'free' (free+ads only)"`
 		MustKeep        bool               `json:"must_keep,omitempty"`
 		CommitmentUntil string             `json:"commitment_until,omitempty"`
 		Notes           string             `json:"notes,omitempty" maxLength:"2000"`
@@ -138,6 +140,7 @@ type PatchSubscriptionInput struct {
 		EndedOn             *string             `json:"ended_on,omitempty" doc:"Set empty string to clear"`
 		NextRenewalOn       *string             `json:"next_renewal_on,omitempty" doc:"Set empty string to clear"`
 		Status              *string             `json:"status,omitempty" enum:"active,paused,canceled,expired"`
+		PlanTier            *string             `json:"plan_tier,omitempty" enum:"paid,free"`
 		MustKeep            *bool               `json:"must_keep,omitempty"`
 		CommitmentUntil     *string             `json:"commitment_until,omitempty" doc:"Set empty string to clear"`
 		Notes               *string             `json:"notes,omitempty" maxLength:"2000"`
@@ -443,6 +446,10 @@ func (s *Server) handleCreateSubscription(ctx context.Context, in *CreateSubscri
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	planTier, err := subscriptions.NormalizePlanTier(in.Body.PlanTier)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	if _, err := subscriptions.ParseDate(in.Body.StartedOn); err != nil {
 		return nil, huma.Error400BadRequest("started_on: " + err.Error())
 	}
@@ -537,6 +544,7 @@ func (s *Server) handleCreateSubscription(ctx context.Context, in *CreateSubscri
 			MustKeep:        mustKeepInt,
 			CommitmentUntil: nullableString(in.Body.CommitmentUntil),
 			Notes:           strings.TrimSpace(in.Body.Notes),
+			PlanTier:        planTier,
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}); err != nil {
@@ -659,6 +667,17 @@ func (s *Server) handlePatchSubscription(ctx context.Context, in *PatchSubscript
 		status := existing.Status
 		if in.Body.Status != nil {
 			status, err = subscriptions.ValidateStatus(*in.Body.Status)
+			if err != nil {
+				return huma.Error400BadRequest(err.Error())
+			}
+		}
+
+		planTier := existing.PlanTier
+		if planTier == "" {
+			planTier = subscriptions.PlanTierPaid
+		}
+		if in.Body.PlanTier != nil {
+			planTier, err = subscriptions.NormalizePlanTier(*in.Body.PlanTier)
 			if err != nil {
 				return huma.Error400BadRequest(err.Error())
 			}
@@ -812,6 +831,7 @@ func (s *Server) handlePatchSubscription(ctx context.Context, in *PatchSubscript
 			MustKeep:        mustKeep,
 			CommitmentUntil: nullableString(commitmentUntil),
 			Notes:           notes,
+			PlanTier:        planTier,
 			UpdatedAt:       now,
 			ID:              existing.ID,
 		}); err != nil {
@@ -1281,6 +1301,10 @@ func buildSubscriptionPair(
 		})
 	}
 
+	planTier := sr.PlanTier
+	if planTier == "" {
+		planTier = subscriptions.PlanTierPaid
+	}
 	dom := subscriptions.Subscription{
 		ID:              sr.ID,
 		Name:            sr.Name,
@@ -1290,6 +1314,7 @@ func buildSubscriptionPair(
 		EndedOn:         nullStr(sr.EndedOn),
 		NextRenewalOn:   nullStr(sr.NextRenewalOn),
 		Status:          sr.Status,
+		PlanTier:        planTier,
 		MustKeep:        sr.MustKeep == 1,
 		CommitmentUntil: nullStr(sr.CommitmentUntil),
 		Notes:           sr.Notes,
@@ -1322,6 +1347,7 @@ func buildSubscriptionPair(
 		EndedOn:                dom.EndedOn,
 		NextRenewalOn:          dom.NextRenewalOn,
 		Status:                 dom.Status,
+		PlanTier:               dom.PlanTier,
 		MustKeep:               dom.MustKeep,
 		CommitmentUntil:        dom.CommitmentUntil,
 		Notes:                  dom.Notes,

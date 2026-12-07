@@ -1052,3 +1052,181 @@ func TestDiscover_ColdCacheMaxEpisodesSharedBudgetAndNoSyncImageFetch(t *testing
 		t.Errorf("expected poster_url=nil while image host is hanging, got %q", *out.Results[0].PosterURL)
 	}
 }
+
+func TestDiscover_FreeTierRakutenVikiAndMixedSubscriptions(t *testing.T) {
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+
+	type upstreamCall struct {
+		path         string
+		providers    string
+		monetization string
+	}
+	var calls []upstreamCall
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		calls = append(calls, upstreamCall{
+			path:         r.URL.Path,
+			providers:    r.URL.Query().Get("with_watch_providers"),
+			monetization: r.URL.Query().Get("with_watch_monetization_types"),
+		})
+		_, _ = w.Write([]byte(`{"page":1,"results":[],"total_pages":1,"total_results":0}`))
+	}))
+	defer tmdbSrv.Close()
+
+	tmdbClient := tmdb.NewClient(tmdb.ClientOptions{
+		ReadToken: "test-token", BaseURL: tmdbSrv.URL, ImageBaseURL: tmdbSrv.URL,
+		Now: func() time.Time { return now },
+	})
+	srv, password := newTestServer(t, func(opts *ServerOptions) {
+		opts.TMDBClient = tmdbClient
+		opts.DefaultRegion = "US"
+		opts.Now = func() time.Time { return now }
+	})
+	defer srv.Close()
+
+	cookie, csrf := loginTestSession(t, srv, password)
+	doAuth := func(method, path, body string) *httptest.ResponseRecorder {
+		req := newLocalRequest(method, path, body)
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Seed 4 titles:
+	//   - t-viki-free: Rakuten Viki (344) free offer
+	//   - t-viki-ads: Rakuten Viki (344) ads offer
+	//   - t-viki-pass: Rakuten Viki (344) flatrate-only (Viki Pass) offer
+	//   - t-netflix-paid: Netflix (8) flatrate offer
+	obs := now.Add(-1 * time.Hour).Format(time.RFC3339)
+	exp := now.Add(24 * time.Hour).Format(time.RFC3339)
+	err := srv.db.WithWriteQueries(context.Background(), func(ctx context.Context, q *sqlc.Queries) error {
+		for _, tc := range []struct {
+			id, title, providerID, offerType string
+			tmdbID, tmdbProviderID           int64
+		}{
+			{"t-viki-free", "Viki Free Drama", "rakuten-viki", "free", 9501, 344},
+			{"t-viki-ads", "Viki Ads Drama", "rakuten-viki", "ads", 9502, 344},
+			{"t-viki-pass", "Viki Pass Exclusive", "rakuten-viki", "flatrate", 9503, 344},
+			{"t-netflix-paid", "Netflix Original", "netflix", "flatrate", 9504, 8},
+		} {
+			meta, _ := json.Marshal(tmdb.TitleMetadata{Genres: []string{"Drama"}, VoteAverage: 8.2, VoteCount: 200, Popularity: 80})
+			if _, err := q.UpsertMediaTitle(ctx, sqlc.UpsertMediaTitleParams{
+				ID: tc.id, Type: "tv", TmdbID: sql.NullInt64{Int64: tc.tmdbID, Valid: true},
+				Title: tc.title, OriginalTitle: tc.title, OriginalLanguage: "ko",
+				ReleaseYear: sql.NullInt64{Int64: 2025, Valid: true}, MetadataJson: string(meta), FetchedAt: obs,
+			}); err != nil {
+				return err
+			}
+			if _, err := q.UpsertAvailability(ctx, sqlc.UpsertAvailabilityParams{
+				ID: "av-" + tc.id, TitleID: tc.id, ProviderID: tc.providerID, TmdbProviderID: tc.tmdbProviderID,
+				Region: "US", OfferType: tc.offerType, ObservedAt: obs, ExpiresAt: exp,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed titles/availability: %v", err)
+	}
+
+	// 1. Create a $0/mo free-tier Rakuten Viki subscription.
+	rec := doAuth(http.MethodPost, "/api/subscriptions", `{
+		"name":"Rakuten Viki Free","billing_interval":"monthly","started_on":"2026-01-01",
+		"plan_tier":"free",
+		"price_periods":[{"currency":"USD","amount_minor":0,"effective_from":"2026-01-01"}],
+		"entitlements":[{"provider_id":"rakuten-viki"}]
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Rakuten Viki free sub status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var vikiSub SubscriptionDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &vikiSub); err != nil {
+		t.Fatalf("decode vikiSub: %v", err)
+	}
+	if vikiSub.PlanTier != "free" {
+		t.Fatalf("vikiSub.PlanTier = %q, want free", vikiSub.PlanTier)
+	}
+
+	calls = nil
+	discRec := doAuth(http.MethodGet, "/api/discover?media_type=tv", "")
+	if discRec.Code != http.StatusOK {
+		t.Fatalf("discover free-only status = %d, body = %s", discRec.Code, discRec.Body.String())
+	}
+	if len(calls) != 1 || calls[0].providers != "344" || calls[0].monetization != "free|ads" {
+		t.Fatalf("free-only upstream calls = %+v, want 1 call with providers=344 monetization=free|ads", calls)
+	}
+	var disc1 tmdb.DiscoverCatalogResponse
+	_ = json.Unmarshal(discRec.Body.Bytes(), &disc1)
+	got1 := map[string]bool{}
+	for _, r := range disc1.Results {
+		got1[r.ID] = true
+	}
+	if !got1["t-viki-free"] || !got1["t-viki-ads"] || got1["t-viki-pass"] || got1["t-netflix-paid"] {
+		t.Fatalf("free-tier Viki discover results = %v, want only t-viki-free and t-viki-ads (must exclude flatrate-only t-viki-pass)", got1)
+	}
+
+	// 2. Add a paid Netflix subscription (mixed-tier: paid Netflix + free Rakuten Viki).
+	rec = doAuth(http.MethodPost, "/api/subscriptions", `{
+		"name":"Netflix Standard","billing_interval":"monthly","started_on":"2026-01-01",
+		"price_periods":[{"currency":"USD","amount_minor":1599,"effective_from":"2026-01-01"}],
+		"entitlements":[{"provider_id":"netflix"}]
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Netflix paid sub status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var netflixSub SubscriptionDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &netflixSub)
+	if netflixSub.PlanTier != "paid" {
+		t.Fatalf("default netflixSub.PlanTier = %q, want paid", netflixSub.PlanTier)
+	}
+
+	calls = nil
+	discRec = doAuth(http.MethodGet, "/api/discover?media_type=tv", "")
+	if discRec.Code != http.StatusOK {
+		t.Fatalf("discover mixed status = %d, body = %s", discRec.Code, discRec.Body.String())
+	}
+	if len(calls) != 2 ||
+		calls[0].providers != "8|1796" || calls[0].monetization != "flatrate|ads" ||
+		calls[1].providers != "344" || calls[1].monetization != "free|ads" {
+		t.Fatalf("mixed-tier upstream calls = %+v, want [8|1796 flatrate|ads, 344 free|ads]", calls)
+	}
+	var disc2 tmdb.DiscoverCatalogResponse
+	_ = json.Unmarshal(discRec.Body.Bytes(), &disc2)
+	got2 := map[string]bool{}
+	for _, r := range disc2.Results {
+		got2[r.ID] = true
+	}
+	if !got2["t-netflix-paid"] || !got2["t-viki-free"] || !got2["t-viki-ads"] || got2["t-viki-pass"] {
+		t.Fatalf("mixed-tier discover results = %v, want netflix-paid + viki-free + viki-ads, excluding viki-pass", got2)
+	}
+
+	// 3. Upgrade Rakuten Viki to paid via PATCH -> now flatrate Viki Pass is included.
+	rec = doAuth(http.MethodPatch, "/api/subscriptions/"+vikiSub.ID, `{"plan_tier":"paid"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch Viki to paid status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	calls = nil
+	discRec = doAuth(http.MethodGet, "/api/discover?media_type=tv", "")
+	if discRec.Code != http.StatusOK {
+		t.Fatalf("discover all-paid status = %d", discRec.Code)
+	}
+	if len(calls) != 1 || calls[0].providers != "8|344|1796" || calls[0].monetization != "flatrate|ads" {
+		t.Fatalf("all-paid upstream calls = %+v, want 1 call with providers=8|344|1796 monetization=flatrate|ads", calls)
+	}
+	var disc3 tmdb.DiscoverCatalogResponse
+	_ = json.Unmarshal(discRec.Body.Bytes(), &disc3)
+	got3 := map[string]bool{}
+	for _, r := range disc3.Results {
+		got3[r.ID] = true
+	}
+	if !got3["t-netflix-paid"] || !got3["t-viki-pass"] || !got3["t-viki-ads"] {
+		t.Fatalf("paid Viki discover results = %v, want netflix-paid + viki-pass + viki-ads", got3)
+	}
+}

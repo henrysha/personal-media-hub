@@ -234,6 +234,7 @@ type Subscription struct {
 	Notes           string         `json:"notes"`
 	CreatedAt       string         `json:"created_at"`
 	UpdatedAt       string         `json:"updated_at"`
+	PlanTier        string         `json:"plan_tier"`
 }
 
 type SubscriptionEntitlement struct {

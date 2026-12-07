@@ -22,8 +22,9 @@ func TestStaticCollectorRegistryFiles(t *testing.T) {
 		"netflix":     {CapabilityHistory, CapabilityProgress, CapabilityWatchlist},
 		"prime-video": {CapabilityHistory, CapabilityWatchlist},
 		"disney-plus": {CapabilityProgress, CapabilityWatchlist},
-		"hbo-max":     {CapabilityProgress, CapabilityWatchlist},
-		"apple-tv":    {CapabilityProgress, CapabilityWatchlist},
+		"hbo-max":      {CapabilityProgress, CapabilityWatchlist},
+		"apple-tv":     {CapabilityProgress, CapabilityWatchlist},
+		"rakuten-viki": {CapabilityProgress, CapabilityWatchlist},
 	}
 	n := 0
 	for provider, capabilities := range expected {
@@ -734,5 +735,70 @@ func TestSinkIgnoresForgedOrUnverifiedLegacyProfileRetirement(t *testing.T) {
 	}
 	if !foundLegacy {
 		t.Fatalf("expected legacy profile name:Profile A to remain active, got %+v", active)
+	}
+}
+
+func TestFixtureCollectorReconciliation_RakutenViki(t *testing.T) {
+	fixtureRuntime := fixtureCollectorRuntime(t)
+	ctx := context.Background()
+	database, connectionID, titleID := openSyncTestDB(t)
+	dbWrite := database.Write()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	if _, err := dbWrite.ExecContext(ctx,
+		"UPDATE connections SET provider_id = 'rakuten-viki', enabled_capabilities = '[\"watchlist\",\"progress\"]' WHERE id = ?", connectionID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		_, err := q.UpsertExternalID(ctx, sqlc.UpsertExternalIDParams{
+			Namespace: "rakuten-viki", EntityType: "title", ExternalID: "90001c",
+			TitleID: sql.NullString{String: titleID, Valid: true},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	scenario := "viki-populated"
+	runner := ManualRunner{
+		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return fixtureRuntime(scenario)
+		},
+	}
+
+	// 1. Populated watchlist + progress sync reconciles matched title and stages unmatched title.
+	first, err := runner.Run(ctx, connectionID)
+	if err != nil {
+		t.Fatalf("viki-populated Run: %v", err)
+	}
+	if len(first) != 2 {
+		t.Fatalf("expected 2 capability runs (watchlist, progress), got %d: %+v", len(first), first)
+	}
+	if first[0].Status != "partial" || first[0].WatchlistUpserted != 1 || first[0].RecordsStaged != 1 {
+		t.Fatalf("watchlist summary = %+v, want partial with 1 upserted and 1 staged", first[0])
+	}
+	if first[1].Status != "partial" && first[1].Status != "complete" {
+		t.Fatalf("progress summary = %+v, want complete or partial", first[1])
+	}
+
+	// 2. Signed-out Rakuten Viki reports auth_required and transitions connection health to auth_required.
+	scenario = "viki-expired"
+	now = now.Add(time.Minute)
+	second, err := runner.Run(ctx, connectionID)
+	if err != nil {
+		t.Fatalf("viki-expired Run: %v", err)
+	}
+	if len(second) != 1 || second[0].Status != "auth_required" {
+		t.Fatalf("signed-out summaries = %+v, want 1 auth_required summary", second)
+	}
+	conn, err := database.ReadQueries().GetConnection(ctx, connectionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conn.HealthState != "auth_required" {
+		t.Fatalf("connection health_state = %q, want auth_required", conn.HealthState)
 	}
 }

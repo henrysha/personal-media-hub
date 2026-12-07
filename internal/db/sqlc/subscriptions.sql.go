@@ -175,11 +175,12 @@ INSERT INTO subscriptions (
     must_keep,
     commitment_until,
     notes,
+    plan_tier,
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, name, billing_interval, interval_months, started_on, ended_on, next_renewal_on, status, must_keep, commitment_until, notes, created_at, updated_at
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, name, billing_interval, interval_months, started_on, ended_on, next_renewal_on, status, must_keep, commitment_until, notes, created_at, updated_at, plan_tier
 `
 
 type CreateSubscriptionParams struct {
@@ -194,6 +195,7 @@ type CreateSubscriptionParams struct {
 	MustKeep        int64          `json:"must_keep"`
 	CommitmentUntil sql.NullString `json:"commitment_until"`
 	Notes           string         `json:"notes"`
+	PlanTier        string         `json:"plan_tier"`
 	CreatedAt       string         `json:"created_at"`
 	UpdatedAt       string         `json:"updated_at"`
 }
@@ -211,6 +213,7 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 		arg.MustKeep,
 		arg.CommitmentUntil,
 		arg.Notes,
+		arg.PlanTier,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -229,6 +232,7 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 		&i.Notes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PlanTier,
 	)
 	return i, err
 }
@@ -348,7 +352,7 @@ func (q *Queries) GetProvider(ctx context.Context, id string) (Provider, error) 
 }
 
 const getSubscription = `-- name: GetSubscription :one
-SELECT id, name, billing_interval, interval_months, started_on, ended_on, next_renewal_on, status, must_keep, commitment_until, notes, created_at, updated_at
+SELECT id, name, billing_interval, interval_months, started_on, ended_on, next_renewal_on, status, must_keep, commitment_until, notes, created_at, updated_at, plan_tier
 FROM subscriptions
 WHERE id = ?
 `
@@ -370,6 +374,7 @@ func (q *Queries) GetSubscription(ctx context.Context, id string) (Subscription,
 		&i.Notes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PlanTier,
 	)
 	return i, err
 }
@@ -798,7 +803,7 @@ func (q *Queries) ListSubscriptionPricePeriods(ctx context.Context, subscription
 }
 
 const listSubscriptions = `-- name: ListSubscriptions :many
-SELECT id, name, billing_interval, interval_months, started_on, ended_on, next_renewal_on, status, must_keep, commitment_until, notes, created_at, updated_at
+SELECT id, name, billing_interval, interval_months, started_on, ended_on, next_renewal_on, status, must_keep, commitment_until, notes, created_at, updated_at, plan_tier
 FROM subscriptions
 ORDER BY
     CASE status
@@ -834,6 +839,7 @@ func (q *Queries) ListSubscriptions(ctx context.Context) ([]Subscription, error)
 			&i.Notes,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.PlanTier,
 		); err != nil {
 			return nil, err
 		}
@@ -860,9 +866,10 @@ SET name = ?,
     must_keep = ?,
     commitment_until = ?,
     notes = ?,
+    plan_tier = ?,
     updated_at = ?
 WHERE id = ?
-RETURNING id, name, billing_interval, interval_months, started_on, ended_on, next_renewal_on, status, must_keep, commitment_until, notes, created_at, updated_at
+RETURNING id, name, billing_interval, interval_months, started_on, ended_on, next_renewal_on, status, must_keep, commitment_until, notes, created_at, updated_at, plan_tier
 `
 
 type UpdateSubscriptionParams struct {
@@ -876,6 +883,7 @@ type UpdateSubscriptionParams struct {
 	MustKeep        int64          `json:"must_keep"`
 	CommitmentUntil sql.NullString `json:"commitment_until"`
 	Notes           string         `json:"notes"`
+	PlanTier        string         `json:"plan_tier"`
 	UpdatedAt       string         `json:"updated_at"`
 	ID              string         `json:"id"`
 }
@@ -892,6 +900,7 @@ func (q *Queries) UpdateSubscription(ctx context.Context, arg UpdateSubscription
 		arg.MustKeep,
 		arg.CommitmentUntil,
 		arg.Notes,
+		arg.PlanTier,
 		arg.UpdatedAt,
 		arg.ID,
 	)
@@ -910,6 +919,7 @@ func (q *Queries) UpdateSubscription(ctx context.Context, arg UpdateSubscription
 		&i.Notes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PlanTier,
 	)
 	return i, err
 }
