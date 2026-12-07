@@ -14,7 +14,7 @@ export function inspectPage({ capability }) {
   const signOut = q('[data-testid="popover-menu-item-signout"]');
   const signedOut = /\/(?:signin|sign-in|login)(?:\/|$)/.test(location.pathname) ||
     all('button, a', auth || document).some((el) => /^sign in$/i.test(el.getAttribute('aria-label') || text(el)));
-  const profileItems = all('[data-testid^="popover-menu-item-menu-item-"]', auth || document).map((el, index) => {
+  const rawProfileItems = all('[data-testid^="popover-menu-item-menu-item-"]', auth || document).map((el, index) => {
     const btn = q('[data-testid="popover-menu-item-button"], button', el);
     const id = el.getAttribute('data-testid')?.match(/^popover-menu-item-menu-item-([a-z0-9-]+)$/i)?.[1] || '';
     const name = text(q('.menu-item__label--primary', el)) || text(btn) || btn?.getAttribute('aria-label')?.trim() || text(el);
@@ -25,16 +25,17 @@ export function inspectPage({ capability }) {
     );
     const avatarSrc = q('[data-testid="menu-item-avatar"]', el)?.getAttribute('src')?.trim() || '';
     return { index, key: id, name, selected, avatarSrc };
-  }).filter((item) => item.name);
-  const selectedItems = profileItems.filter((item) => item.selected);
+  });
+  const selectedItems = rawProfileItems.filter((item) => item.selected);
+  const profileItems = rawProfileItems.filter((item) => item.name);
   const avatarName = avatar && (q('img[alt]', avatar)?.getAttribute('alt')?.trim() || avatar.getAttribute('alt')?.trim() || text(avatar)) || '';
   const avatarKey = avatar?.getAttribute('data-profile-id')?.trim() || '';
   const avatarSrc = avatar?.getAttribute('src')?.trim() || '';
   let profile = '';
   let profileKey = '';
   let profileAmbiguous = selectedItems.length > 1;
-  if (profileItems.length > 0) {
-    if (selectedItems.length === 1) {
+  if (rawProfileItems.length > 0) {
+    if (selectedItems.length === 1 && selectedItems[0].name) {
       const selected = selectedItems[0];
       const nameConflict = !!(avatarName && avatarName !== selected.name);
       const keyConflict = !!(avatarKey && selected.key && avatarKey !== selected.key);

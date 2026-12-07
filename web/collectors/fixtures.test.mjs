@@ -187,6 +187,14 @@ describe('provider parsers', () => {
     expect(evalDOM((doc) => {
       doc.querySelector('[data-testid="menu-avatar"]').setAttribute('alt', 'Profile B');
     })).toMatchObject({ status: 'failed', warnings: ['ambiguous_profile'], records: [] });
+    // 5. Unlabeled/incomplete active row alongside a labeled active row must still be counted as ambiguous.
+    expect(evalDOM((doc) => {
+      const second = doc.querySelector('[data-testid="popover-menu-item-menu-item-00000000000000000000000000000002"]');
+      const btn = second.querySelector('button');
+      btn.removeAttribute('aria-label');
+      btn.querySelector('.menu-item__label--primary').textContent = '';
+      second.setAttribute('aria-checked', 'true');
+    })).toMatchObject({ status: 'failed', warnings: ['ambiguous_profile'], records: [] });
   });
 
   it('supports Prime Video grid-container watchlist layout', () => {

@@ -117,6 +117,7 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 	if err != nil {
 		return nil, err
 	}
+	profiles = activeCollectionProfiles(profiles)
 	if len(profiles) == 0 {
 		profiles = append(profiles, sqlc.ProviderProfile{})
 	}
@@ -176,14 +177,42 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 			if summary.Status == string(StatusAuthRequired) || summary.WatchlistPending > 0 {
 				return summaries, nil
 			}
-			if key == "" && summary.ProfilesUpserted > 0 {
-				if refreshed, err := q.ListProviderProfilesByConnection(ctx, conn.ID); err == nil && len(refreshed) > 0 {
-					profiles = refreshed
+			if (key == "" || IsNameOnlyProfileKey(key)) && summary.ProfilesUpserted > 0 {
+				if refreshed, err := q.ListProviderProfilesByConnection(ctx, conn.ID); err == nil {
+					if active := activeCollectionProfiles(refreshed); len(active) > 0 {
+						profiles = active
+					}
 				}
 			}
 		}
 	}
 	return summaries, nil
+}
+
+func activeCollectionProfiles(profiles []sqlc.ProviderProfile) []sqlc.ProviderProfile {
+	durableNames := make(map[string]bool)
+	for _, p := range profiles {
+		if strings.HasPrefix(strings.TrimSpace(p.ExternalProfileKey), "id:") {
+			if name := strings.TrimSpace(p.DisplayName); name != "" {
+				durableNames[name] = true
+			}
+		}
+	}
+	if len(durableNames) == 0 {
+		return profiles
+	}
+	active := make([]sqlc.ProviderProfile, 0, len(profiles))
+	for _, p := range profiles {
+		key := strings.TrimSpace(p.ExternalProfileKey)
+		if IsNameOnlyProfileKey(key) {
+			legacyName := strings.TrimPrefix(key, "name:")
+			if durableNames[legacyName] || durableNames[strings.TrimSpace(p.DisplayName)] {
+				continue
+			}
+		}
+		active = append(active, p)
+	}
+	return active
 }
 
 func (r ManualRunner) ready(conn sqlc.Connection) (BrowserRuntime, []Capability, error) {

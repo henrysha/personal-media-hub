@@ -550,10 +550,12 @@ func TestManualRunnerUpgradesLegacyNameProfileToDurableID(t *testing.T) {
 
 	// 2. Matching display name upgrades cleanly to the durable id: key and remains unmapped until explicitly verified.
 	now = now.Add(time.Minute)
+	var observedKeys []string
 	upgradeRunner := ManualRunner{
 		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
 		Runtime: func(sqlc.Connection) BrowserRuntime {
-			return browserRuntimeFunc(func(_ context.Context, _ string, _ CollectInput) (CollectionResult, error) {
+			return browserRuntimeFunc(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+				observedKeys = append(observedKeys, input.ProviderProfileKey)
 				return CollectionResult{
 					Status: StatusComplete, ObservedAt: now,
 					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: "id:durable-001", DisplayName: "Profile A"},
@@ -580,5 +582,16 @@ func TestManualRunnerUpgradesLegacyNameProfileToDurableID(t *testing.T) {
 	}
 	if upgraded == nil || upgraded.DisplayName != "Profile A" || upgraded.ProfileID.Valid {
 		t.Fatalf("expected unmapped upgraded durable profile, got %+v", upgraded)
+	}
+
+	// 3. Subsequent sync runs only once using the durable id: key (retired legacy name: key is excluded).
+	now = now.Add(time.Minute)
+	observedKeys = nil
+	runs, err = upgradeRunner.Run(ctx, connID)
+	if err != nil || len(runs) != 1 || runs[0].Status != string(StatusComplete) {
+		t.Fatalf("subsequent sync after legacy upgrade should run once: runs=%+v err=%v", runs, err)
+	}
+	if len(observedKeys) != 1 || observedKeys[0] != "id:durable-001" {
+		t.Fatalf("subsequent sync collected unexpected profile keys: %v", observedKeys)
 	}
 }
