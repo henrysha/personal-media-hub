@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -377,5 +378,79 @@ func TestOfflineCLIRestoreIntoPre0012Database(t *testing.T) {
 		"SELECT value_json FROM settings WHERE key = 'timezone'",
 	).Scan(&tz); err != nil || tz != `"Pacific/Honolulu"` {
 		t.Fatalf("rollback snapshot timezone = %q, err = %v, want Pacific/Honolulu", tz, err)
+	}
+}
+
+func TestOfflineCLIRestoreRejectsWhenDaemonLockHeld(t *testing.T) {
+	ctx := t.Context()
+
+	srcDir := t.TempDir()
+	src, err := db.Open(ctx, db.Options{
+		DataDir: srcDir, DatabasePath: filepath.Join(srcDir, "db", "media.sqlite"), AutoMigrate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := backup.Export(ctx, src.Read(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Close()
+	archiveBytes, err := json.Marshal(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "export.json")
+	if err := os.WriteFile(archivePath, archiveBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dstDataDir := filepath.Join(t.TempDir(), "data")
+	dstPath := filepath.Join(dstDataDir, "db", "media.sqlite")
+	dst, err := db.Open(ctx, db.Options{DataDir: dstDataDir, DatabasePath: dstPath, AutoMigrate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.Write().ExecContext(ctx,
+		`INSERT OR REPLACE INTO settings (key, value_json, updated_at) VALUES ('timezone', '"Asia/Tokyo"', '2026-12-07T18:00:00Z')`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	dst.Close()
+
+	// Hold the daemon process lock to simulate an active daemon or concurrent offline restore.
+	releaseLock, err := acquireDaemonLock(dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseLock()
+
+	var stdout, stderr bytes.Buffer
+	code := run(ctx, []string{"restore", archivePath}, testEnv(map[string]string{
+		"DATA_DIR": dstDataDir,
+	}), testSPA, nil, &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("expected offline restore to fail when daemon lock is held, stdout=%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "database lock") {
+		t.Fatalf("stderr = %q, want clear lock-contention error", stderr.String())
+	}
+
+	// Verify no stale rollback snapshot was created and the destination DB was untouched.
+	snapshots, err := backup.List(filepath.Join(dstDataDir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) != 0 {
+		t.Fatalf("expected 0 rollback snapshots on lock contention, got %d", len(snapshots))
+	}
+	checkDB, err := db.Open(ctx, db.Options{DataDir: dstDataDir, DatabasePath: dstPath, AutoMigrate: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkDB.Close()
+	var tz string
+	if err := checkDB.Read().QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key = 'timezone'").Scan(&tz); err != nil || tz != `"Asia/Tokyo"` {
+		t.Fatalf("destination DB was modified under lock contention: tz=%q err=%v", tz, err)
 	}
 }
