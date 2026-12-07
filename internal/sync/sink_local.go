@@ -173,10 +173,18 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 				return strings.TrimSpace(obs.ExternalProfileKey) == targetKey
 			})
 			legacyName := strings.TrimPrefix(legacyKey, "name:")
-			if hasLegacy && !legacyProfile.SupersededByProfileKey.Valid &&
-				strings.HasPrefix(targetKey, "id:") && hasUpgraded && upgradedObserved &&
+			durableNameUpgrade := strings.HasPrefix(targetKey, "id:") &&
 				strings.TrimSpace(upgraded.DisplayName) == legacyName &&
-				strings.TrimSpace(legacyProfile.DisplayName) == legacyName {
+				strings.TrimSpace(legacyProfile.DisplayName) == legacyName
+			primePlaceholderUpgrade := isPrimeVideoGenericProfilePlaceholder(conn.ProviderID, legacyKey) &&
+				!isPrimeVideoGenericProfilePlaceholder(conn.ProviderID, targetKey) &&
+				targetKey != "" &&
+				targetKey != legacyKey &&
+				strings.TrimSpace(upgraded.DisplayName) != "" &&
+				strings.TrimSpace(upgraded.DisplayName) != legacyName
+			if hasLegacy && !legacyProfile.SupersededByProfileKey.Valid &&
+				hasUpgraded && upgradedObserved &&
+				(durableNameUpgrade || primePlaceholderUpgrade) {
 				if err := q.MarkProviderProfileSuperseded(ctx, sqlc.MarkProviderProfileSupersededParams{
 					SupersededByProfileKey: nullString(targetKey),
 					UpdatedAt:              nowStr,

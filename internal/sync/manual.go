@@ -25,6 +25,13 @@ var (
 	ErrBrowserProfileChanged = errors.New("the browser profile changed while sync was queued")
 )
 
+const primeVideoGenericProfilePlaceholderKey = "name:Profile, Settings, and Account"
+
+func isPrimeVideoGenericProfilePlaceholder(providerID, key string) bool {
+	return strings.TrimSpace(providerID) == "prime-video" &&
+		strings.TrimSpace(key) == primeVideoGenericProfilePlaceholderKey
+}
+
 // RuntimeFactory selects the configured runtime and the connection's dedicated browser profile.
 type RuntimeFactory func(connection sqlc.Connection) BrowserRuntime
 
@@ -132,12 +139,18 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 		}
 		for _, profile := range profiles {
 			key := profile.ExternalProfileKey
+			collectKey := key
+			collectName := profile.DisplayName
+			if isPrimeVideoGenericProfilePlaceholder(conn.ProviderID, key) {
+				collectKey = ""
+				collectName = ""
+			}
 			if _, err := leases.Renew(ctx, fence, ttl); err != nil {
 				return summaries, err
 			}
 			started := r.Now()
 			result, runErr := runtime.Run(ctx, script, CollectInput{
-				Capability: capability, ProviderProfileKey: key, ProfileName: profile.DisplayName, MaxItems: 500, TimeoutMs: 60_000,
+				Capability: capability, ProviderProfileKey: collectKey, ProfileName: collectName, MaxItems: 500, TimeoutMs: 60_000,
 			})
 			batch := ValidatedBatch{
 				SyncRunID: uuid.NewString(), Capability: capability, SnapshotProfileKey: key,
@@ -289,12 +302,16 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 		expected := strings.TrimSpace(batch.SnapshotProfileKey)
 		legacyUpgrade := IsNameOnlyProfileKey(expected) && strings.HasPrefix(key, "id:") &&
 			strings.TrimSpace(profile.DisplayName) == strings.TrimPrefix(expected, "name:")
-		if key == "" || (expected != "" && expected != key && !legacyUpgrade) {
+		primePlaceholderUpgrade := isPrimeVideoGenericProfilePlaceholder(conn.ProviderID, expected) &&
+			!isPrimeVideoGenericProfilePlaceholder(conn.ProviderID, key) &&
+			strings.TrimSpace(profile.DisplayName) != "" &&
+			strings.TrimSpace(profile.DisplayName) != strings.TrimPrefix(primeVideoGenericProfilePlaceholderKey, "name:")
+		if key == "" || (expected != "" && expected != key && !legacyUpgrade && !primePlaceholderUpgrade) {
 			return errors.New("collector returned a different profile")
 		}
 		batch.SnapshotProfileKey = key
 		batch.RetiredLegacyProfileKey = ""
-		if legacyUpgrade {
+		if legacyUpgrade || primePlaceholderUpgrade {
 			batch.RetiredLegacyProfileKey = expected
 		}
 		batch.ProviderProfiles = append(batch.ProviderProfiles, *profile)

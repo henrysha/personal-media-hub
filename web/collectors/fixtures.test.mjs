@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
+import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import { asidePreamble, fixtureDOM, runFixtureScript } from './fixture-browser.mjs';
 import { collectionResult } from '../../collectors/src/result.mjs';
@@ -458,5 +459,20 @@ describe('bundled Aside collectors', () => {
       records: [],
       assertion: { authenticated_marker_seen: false, observed_url: 'https://www.netflix.com/kr/login' },
     });
+
+    // Directly exercise the locale-prefixed login URL check without a password input in the DOM.
+    const url = 'https://www.netflix.com/kr-en/login?nextpage=synthetic';
+    const dom = new JSDOM('<!doctype html><html lang="en"><body><main><h1>Sign In</h1></main></body></html>', { url, runScripts: 'dangerously' });
+    try {
+      dom.window.arg = { capability: 'watchlist', profileOptions: netflix.provider.profileOptions };
+      const snap = dom.window.eval('(' + netflix.inspectPage.toString() + ')(arg)');
+      expect(collectionResult(snap, { capability: 'watchlist' }, url, netflix.provider.home, now)).toMatchObject({
+        status: 'auth_required',
+        records: [],
+        assertion: { authenticated_marker_seen: false, observed_url: 'https://www.netflix.com/kr-en/login' },
+      });
+    } finally {
+      dom.window.close();
+    }
   });
 });
