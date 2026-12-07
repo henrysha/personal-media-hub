@@ -474,9 +474,9 @@ func (s *Server) handleChangePassword(ctx context.Context, input *ChangePassword
 		s.beforeAuthWrite("change-password")
 	}
 
-	nowTime := s.clock().UTC()
-	now := nowTime.Format(time.RFC3339)
 	if err := s.db.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		nowTime := s.clock().UTC()
+		now := nowTime.Format(time.RFC3339)
 		q := sqlc.New(tx)
 		currentDBOverride, _, readErr := readDBHouseholdPasswordHash(ctx, q)
 		if readErr != nil {

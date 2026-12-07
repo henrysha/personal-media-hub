@@ -476,4 +476,23 @@ func TestCLIResetPassword(t *testing.T) {
 	if code := run(ctx, []string{"reset-password"}, testEnv(map[string]string{"DATA_DIR": dataDir}), nil, nil, &out, &errs); code != 0 {
 		t.Fatalf("second reset-password exit = %d, want 0 (stderr=%q)", code, errs.String())
 	}
+
+	// 6. A SQLite snapshot taken after reset-password must compact away any
+	// freed pages containing the old Argon2id hash string.
+	snapPath := filepath.Join(t.TempDir(), "post-reset-snapshot.sqlite")
+	out.Reset()
+	errs.Reset()
+	if code := run(ctx, []string{"backup", "--out", snapPath}, testEnv(map[string]string{"DATA_DIR": dataDir}), nil, nil, &out, &errs); code != 0 {
+		t.Fatalf("backup after reset-password exit = %d, want 0 (stderr=%q)", code, errs.String())
+	}
+	rawSnap, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatalf("read post-reset snapshot: %v", err)
+	}
+	if bytes.Contains(rawSnap, []byte(testValidHash)) {
+		t.Fatalf("post-reset SQLite snapshot raw bytes still contain old household password hash")
+	}
+	if bytes.Contains(rawSnap, []byte(auth.HouseholdPasswordHashSettingKey)) {
+		t.Fatalf("post-reset SQLite snapshot raw bytes still contain %q", auth.HouseholdPasswordHashSettingKey)
+	}
 }

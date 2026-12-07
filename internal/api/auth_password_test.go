@@ -437,3 +437,81 @@ func TestAuthErrors_NeverEchoPlaintextPasswords(t *testing.T) {
 		})
 	}
 }
+
+func TestChangePassword_RejectsSessionExpiringWhileWaitingForWriteLock(t *testing.T) {
+	var clockMu sync.Mutex
+	now := time.Now().UTC()
+	getClock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		now = now.Add(d)
+	}
+
+	srv, oldPassword := newTestServer(t, func(opts *ServerOptions) {
+		opts.Now = getClock
+	})
+	cookie, csrf := loginTestSession(t, srv, oldPassword)
+
+	// Hold the SQLite write lock so handleChangePassword queues behind it.
+	blockerTx, err := srv.db.BeginImmediate(context.Background())
+	if err != nil {
+		t.Fatalf("BeginImmediate: %v", err)
+	}
+	defer blockerTx.Rollback()
+
+	enteredBeforeWrite := make(chan struct{})
+	srv.beforeAuthWrite = func(op string) {
+		if op == "change-password" {
+			close(enteredBeforeWrite)
+		}
+	}
+
+	newPassword := "test-expired-lock-candidate"
+	bodyBytes, _ := json.Marshal(map[string]string{
+		"current_password": oldPassword,
+		"new_password":     newPassword,
+	})
+
+	var rec *httptest.ResponseRecorder
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rec = postChangePassword(t, srv, cookie, csrf, string(bodyBytes))
+	}()
+
+	// Wait until handleChangePassword has finished Argon2id and is about to block on BEGIN IMMEDIATE.
+	<-enteredBeforeWrite
+	time.Sleep(50 * time.Millisecond)
+
+	// Advance clock past the 30-day session expiry while the write lock is still held,
+	// then release the lock so the handler acquires BEGIN IMMEDIATE with an expired session.
+	advanceClock(auth.DefaultSessionTTL + time.Minute)
+	if err := blockerTx.Rollback(); err != nil {
+		t.Fatalf("blockerTx.Rollback: %v", err)
+	}
+
+	<-done
+	srv.beforeAuthWrite = nil
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 when session expires while waiting for write lock (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Confirm the household password was NOT changed (old password still works, new does not).
+	_, _ = loginTestSession(t, srv, oldPassword)
+
+	newLoginBody, _ := json.Marshal(map[string]string{"password": newPassword})
+	reqNew := newLocalRequest(http.MethodPost, "/api/auth/login", string(newLoginBody))
+	reqNew.Header.Set("Origin", "http://127.0.0.1:8080")
+	reqNew.Header.Set("Sec-Fetch-Site", "same-origin")
+	recNew := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recNew, reqNew)
+	if recNew.Code != http.StatusUnauthorized {
+		t.Fatalf("login with rejected new password got %d, want 401", recNew.Code)
+	}
+}

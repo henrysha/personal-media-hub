@@ -230,32 +230,25 @@ func verifySnapshot(ctx context.Context, uri string) error {
 }
 
 // scrubSnapshotCredentials removes household_password_hash from the temporary
-// snapshot and compacts it with VACUUM so raw SQLite pages do not retain the hash.
+// snapshot and unconditionally compacts it with VACUUM so raw SQLite pages and
+// freelist remnants (e.g. after mediahub reset-password) do not retain old hashes.
 func scrubSnapshotCredentials(ctx context.Context, database *sql.DB) error {
+	if _, err := database.ExecContext(ctx, "PRAGMA secure_delete = ON"); err != nil {
+		return err
+	}
 	var hasSettings int
 	if err := database.QueryRowContext(ctx,
 		"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'settings'",
 	).Scan(&hasSettings); err != nil {
 		return err
 	}
-	if hasSettings == 0 {
-		return nil
-	}
-	if _, err := database.ExecContext(ctx, "PRAGMA secure_delete = ON"); err != nil {
-		return err
-	}
-	res, err := database.ExecContext(ctx, "DELETE FROM settings WHERE key = ?", auth.HouseholdPasswordHashSettingKey)
-	if err != nil {
-		return err
-	}
-	deleted, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if deleted > 0 {
-		if _, err := database.ExecContext(ctx, "VACUUM"); err != nil {
-			return fmt.Errorf("vacuum scrubbed snapshot: %w", err)
+	if hasSettings > 0 {
+		if _, err := database.ExecContext(ctx, "DELETE FROM settings WHERE key = ?", auth.HouseholdPasswordHashSettingKey); err != nil {
+			return err
 		}
+	}
+	if _, err := database.ExecContext(ctx, "VACUUM"); err != nil {
+		return fmt.Errorf("vacuum scrubbed snapshot: %w", err)
 	}
 	return nil
 }
