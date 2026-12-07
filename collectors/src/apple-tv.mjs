@@ -14,22 +14,46 @@ export function inspectPage({ capability }) {
   const signOut = q('[data-testid="popover-menu-item-signout"]');
   const signedOut = /\/(?:signin|sign-in|login)(?:\/|$)/.test(location.pathname) ||
     all('button, a', auth || document).some((el) => /^sign in$/i.test(el.getAttribute('aria-label') || text(el)));
-  const profileItems = all('[data-testid^="popover-menu-item-menu-item-"]', auth || document).map((el) => {
+  const profileItems = all('[data-testid^="popover-menu-item-menu-item-"]', auth || document).map((el, index) => {
     const btn = q('[data-testid="popover-menu-item-button"], button', el);
     const id = el.getAttribute('data-testid')?.match(/^popover-menu-item-menu-item-([a-z0-9-]+)$/i)?.[1] || '';
-    const name = text(btn) || btn?.getAttribute('aria-label')?.trim() || text(el);
-    const selected = !!q('svg, [aria-checked="true"], [aria-current="true"]', el);
-    return { id, name, selected };
+    const name = text(q('.menu-item__label--primary', el)) || text(btn) || btn?.getAttribute('aria-label')?.trim() || text(el);
+    const selected = !!(
+      q('.menu-item__active, svg.checkmark-circle-fill-custom', el) ||
+      el.matches('[aria-checked="true"], [aria-selected="true"], [aria-current="true"]') ||
+      q('[aria-checked="true"], [aria-selected="true"], [aria-current="true"]', el)
+    );
+    const avatarSrc = q('[data-testid="menu-item-avatar"]', el)?.getAttribute('src')?.trim() || '';
+    return { index, key: id, name, selected, avatarSrc };
   }).filter((item) => item.name);
   const selectedItems = profileItems.filter((item) => item.selected);
-  const selectedItem = selectedItems.length === 1 ? selectedItems[0] :
-    (profileItems.length === 1 && selectedItems.length === 0 ? profileItems[0] : null);
-  const avatarName = avatar && (q('img[alt]', avatar)?.getAttribute('alt')?.trim() || avatar.getAttribute('alt')?.trim() || text(avatar));
+  const avatarName = avatar && (q('img[alt]', avatar)?.getAttribute('alt')?.trim() || avatar.getAttribute('alt')?.trim() || text(avatar)) || '';
+  const avatarKey = avatar?.getAttribute('data-profile-id')?.trim() || '';
+  const avatarSrc = avatar?.getAttribute('src')?.trim() || '';
+  let profile = '';
+  let profileKey = '';
+  let profileAmbiguous = selectedItems.length > 1;
+  if (profileItems.length > 0) {
+    if (selectedItems.length === 1) {
+      const selected = selectedItems[0];
+      const nameConflict = !!(avatarName && avatarName !== selected.name);
+      const keyConflict = !!(avatarKey && selected.key && avatarKey !== selected.key);
+      const srcConflict = !!(avatarSrc && selected.avatarSrc && avatarSrc !== selected.avatarSrc);
+      if (nameConflict || keyConflict || srcConflict) {
+        profileAmbiguous = true;
+      } else {
+        profile = selected.name;
+        profileKey = selected.key;
+      }
+    }
+  } else {
+    profile = avatarName;
+    profileKey = avatarKey;
+  }
   const page = {
     signedOut, authenticated: !!(avatar && signOut) && !signedOut,
-    profile: selectedItem?.name || avatarName || '',
-    profileKey: selectedItem?.id || avatar?.getAttribute('data-profile-id') || '',
-    profileAmbiguous: selectedItems.length > 1,
+    profile, profileKey, profileAmbiguous,
+    options: profileItems.map(({ index, name, key, selected }) => ({ index, name, key, selected })),
     blocked: !!q('[data-testid="page-error-title"]'),
   };
   if (signedOut || page.blocked || !/^\/(?:[a-z]{2}\/?)?$/.test(location.pathname)) return page;

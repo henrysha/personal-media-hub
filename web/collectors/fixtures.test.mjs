@@ -142,6 +142,51 @@ describe('provider parsers', () => {
       provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
       records: [expect.objectContaining({ title: 'Sample Thriller' })],
     });
+    // Legacy name-only key upgrades cleanly to durable id when display name matches, and fails closed on mismatch.
+    expect(parse('apple-tv', 'progress', 'continue_watching_popover_profile', {
+      input: { provider_profile_key: 'name:Profile A', profileName: 'Profile A' },
+    })).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
+    });
+    expect(parse('apple-tv', 'progress', 'continue_watching_popover_profile', {
+      input: { provider_profile_key: 'name:Profile B', profileName: 'Profile B' },
+    })).toMatchObject({ status: 'failed', warnings: ['provider_profile_unverified'], records: [] });
+    expect(parse('apple-tv', 'progress', 'continue_watching_popover_profile', {
+      input: { provider_profile_key: 'id:00000000000000000000000000000099', profileName: 'Profile A' },
+    })).toMatchObject({ status: 'failed', warnings: ['profile_identity_mismatch'], records: [] });
+  });
+
+  it('fails closed on Apple TV when active-profile evidence is missing, arbitrary, ambiguous, or disagrees with avatar', () => {
+    const url = actualURL('apple-tv', 'progress');
+    const evalDOM = (mutate) => {
+      const dom = fixtureDOM('apple-tv', 'continue_watching_popover_profile', url);
+      try {
+        mutate(dom.window.document);
+        dom.window.arg = { capability: 'progress' };
+        const snap = dom.window.eval('(' + apple.inspectPage.toString() + ')(arg)');
+        return collectionResult(snap, { capability: 'progress' }, url, apple.provider.home, now);
+      } finally {
+        dom.window.close();
+      }
+    };
+    // 1. Unmarked single row with an arbitrary non-checkmark SVG must not be accepted.
+    expect(evalDOM((doc) => {
+      doc.querySelector('[data-testid="popover-menu-item-menu-item-00000000000000000000000000000001"]').remove();
+    })).toMatchObject({ status: 'failed', warnings: ['provider_profile_unverified'], records: [] });
+    // 2. Two rows marked active must fail closed as ambiguous.
+    expect(evalDOM((doc) => {
+      const second = doc.querySelector('[data-testid="popover-menu-item-menu-item-00000000000000000000000000000002"]');
+      second.setAttribute('aria-checked', 'true');
+    })).toMatchObject({ status: 'failed', warnings: ['ambiguous_profile'], records: [] });
+    // 3. Active popover row whose avatar src conflicts with header menu-avatar must fail closed.
+    expect(evalDOM((doc) => {
+      doc.querySelector('[data-testid="menu-avatar"]').setAttribute('src', '/different-avatar.png');
+    })).toMatchObject({ status: 'failed', warnings: ['ambiguous_profile'], records: [] });
+    // 4. Active popover row whose name conflicts with header menu-avatar alt must fail closed.
+    expect(evalDOM((doc) => {
+      doc.querySelector('[data-testid="menu-avatar"]').setAttribute('alt', 'Profile B');
+    })).toMatchObject({ status: 'failed', warnings: ['ambiguous_profile'], records: [] });
   });
 
   it('supports Prime Video grid-container watchlist layout', () => {

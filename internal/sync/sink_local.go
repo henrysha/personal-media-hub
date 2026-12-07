@@ -394,7 +394,7 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			}
 		}
 		if (conn.HealthState == "circuit_open" || conn.PendingRemovalRunID.Valid) &&
-			(batch.Status == StatusComplete || batch.Status == StatusPartial) {
+			batch.Status != StatusAuthRequired {
 			healthState, batch.HealthDetail = "circuit_open", conn.HealthDetail
 		}
 		var lastSuccess sql.NullString

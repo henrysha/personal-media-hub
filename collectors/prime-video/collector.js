@@ -112,7 +112,9 @@ function profileIssue(snapshot, input, requireRoster = false) {
   if (!name || (expectedName && expectedName !== name)) {
     return "provider_profile_unverified";
   }
-  if (key && key !== observedProfileKey(snapshot)) return "profile_identity_mismatch";
+  const observed = observedProfileKey(snapshot);
+  const legacyNameUpgrade = key.startsWith("name:") && observed.startsWith("id:") && key.slice(5) === name;
+  if (key && key !== observed && !legacyNameUpgrade) return "profile_identity_mismatch";
   if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
   return "";
 }

@@ -272,7 +272,10 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 
 	if profile := result.ProviderProfile; profile != nil {
 		key := strings.TrimSpace(profile.ExternalProfileKey)
-		if key == "" || (batch.SnapshotProfileKey != "" && batch.SnapshotProfileKey != key) {
+		expected := strings.TrimSpace(batch.SnapshotProfileKey)
+		legacyUpgrade := IsNameOnlyProfileKey(expected) && strings.HasPrefix(key, "id:") &&
+			strings.TrimSpace(profile.DisplayName) == strings.TrimPrefix(expected, "name:")
+		if key == "" || (expected != "" && expected != key && !legacyUpgrade) {
 			return errors.New("collector returned a different profile")
 		}
 		batch.SnapshotProfileKey = key
