@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1061,15 +1063,54 @@ func TestDiscover_FreeTierRakutenVikiAndMixedSubscriptions(t *testing.T) {
 		providers    string
 		monetization string
 	}
+	var mu sync.Mutex
 	var calls []upstreamCall
+	var failPaid, failFree atomic.Bool
+	takeCalls := func() []upstreamCall {
+		mu.Lock()
+		defer mu.Unlock()
+		got := calls
+		calls = nil
+		return got
+	}
 	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		calls = append(calls, upstreamCall{
+		call := upstreamCall{
 			path:         r.URL.Path,
 			providers:    r.URL.Query().Get("with_watch_providers"),
 			monetization: r.URL.Query().Get("with_watch_monetization_types"),
-		})
-		_, _ = w.Write([]byte(`{"page":1,"results":[],"total_pages":1,"total_results":0}`))
+		}
+		mu.Lock()
+		calls = append(calls, call)
+		mu.Unlock()
+		if call.path != "/3/discover/tv" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch call.monetization {
+		case "free|ads":
+			if failFree.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"page":1,"results":[
+				{"id":9501,"name":"Synthetic Free Series","popularity":120},
+				{"id":9502,"name":"Synthetic Ad-Supported Series","popularity":90},
+				{"id":9506,"name":"Synthetic Shared Candidate","popularity":70}
+			]}`))
+		case "flatrate|ads":
+			if failPaid.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"page":1,"results":[
+				{"id":9504,"name":"Synthetic Subscription Series","popularity":100},
+				{"id":9505,"name":"Synthetic Second Subscription Series","popularity":80},
+				{"id":9506,"name":"Synthetic Shared Candidate","popularity":70}
+			]}`))
+		default:
+			http.Error(w, "unexpected monetization filter", http.StatusBadRequest)
+		}
 	}))
 	defer tmdbSrv.Close()
 
@@ -1098,24 +1139,22 @@ func TestDiscover_FreeTierRakutenVikiAndMixedSubscriptions(t *testing.T) {
 		return rec
 	}
 
-	// Seed 4 titles:
-	//   - t-viki-free: Rakuten Viki (344) free offer
-	//   - t-viki-ads: Rakuten Viki (344) ads offer
-	//   - t-viki-pass: Rakuten Viki (344) flatrate-only (Viki Pass) offer
-	//   - t-netflix-paid: Netflix (8) flatrate offer
+	// Seed fresh offers for the returned titles and a paid-only Viki title.
+	// The shared upstream candidate deliberately has no cached availability.
 	obs := now.Add(-1 * time.Hour).Format(time.RFC3339)
 	exp := now.Add(24 * time.Hour).Format(time.RFC3339)
 	err := srv.db.WithWriteQueries(context.Background(), func(ctx context.Context, q *sqlc.Queries) error {
 		for _, tc := range []struct {
-			id, title, providerID, offerType string
-			tmdbID, tmdbProviderID           int64
+			id, title, providerID, offerType, genre string
+			tmdbID, tmdbProviderID                  int64
 		}{
-			{"t-viki-free", "Viki Free Drama", "rakuten-viki", "free", 9501, 344},
-			{"t-viki-ads", "Viki Ads Drama", "rakuten-viki", "ads", 9502, 344},
-			{"t-viki-pass", "Viki Pass Exclusive", "rakuten-viki", "flatrate", 9503, 344},
-			{"t-netflix-paid", "Netflix Original", "netflix", "flatrate", 9504, 8},
+			{"t-viki-free", "Synthetic Free Series", "rakuten-viki", "free", "Comedy", 9501, 344},
+			{"t-viki-ads", "Synthetic Ad-Supported Series", "rakuten-viki", "ads", "Drama", 9502, 344},
+			{"t-viki-pass", "Synthetic Viki Pass Series", "rakuten-viki", "flatrate", "Mystery", 9503, 344},
+			{"t-netflix-paid", "Synthetic Subscription Series", "netflix", "flatrate", "Sci-Fi", 9504, 8},
+			{"t-netflix-second", "Synthetic Second Subscription Series", "netflix", "flatrate", "Documentary", 9505, 8},
 		} {
-			meta, _ := json.Marshal(tmdb.TitleMetadata{Genres: []string{"Drama"}, VoteAverage: 8.2, VoteCount: 200, Popularity: 80})
+			meta, _ := json.Marshal(tmdb.TitleMetadata{Genres: []string{tc.genre}, VoteAverage: 8.2, VoteCount: 200, Popularity: 80})
 			if _, err := q.UpsertMediaTitle(ctx, sqlc.UpsertMediaTitleParams{
 				ID: tc.id, Type: "tv", TmdbID: sql.NullInt64{Int64: tc.tmdbID, Valid: true},
 				Title: tc.title, OriginalTitle: tc.title, OriginalLanguage: "ko",
@@ -1154,12 +1193,11 @@ func TestDiscover_FreeTierRakutenVikiAndMixedSubscriptions(t *testing.T) {
 		t.Fatalf("vikiSub.PlanTier = %q, want free", vikiSub.PlanTier)
 	}
 
-	calls = nil
 	discRec := doAuth(http.MethodGet, "/api/discover?media_type=tv", "")
 	if discRec.Code != http.StatusOK {
 		t.Fatalf("discover free-only status = %d, body = %s", discRec.Code, discRec.Body.String())
 	}
-	if len(calls) != 1 || calls[0].providers != "344" || calls[0].monetization != "free|ads" {
+	if calls := takeCalls(); len(calls) != 1 || calls[0].providers != "344" || calls[0].monetization != "free|ads" {
 		t.Fatalf("free-only upstream calls = %+v, want 1 call with providers=344 monetization=free|ads", calls)
 	}
 	var disc1 tmdb.DiscoverCatalogResponse
@@ -1187,15 +1225,13 @@ func TestDiscover_FreeTierRakutenVikiAndMixedSubscriptions(t *testing.T) {
 		t.Fatalf("default netflixSub.PlanTier = %q, want paid", netflixSub.PlanTier)
 	}
 
-	calls = nil
 	discRec = doAuth(http.MethodGet, "/api/discover?media_type=tv", "")
 	if discRec.Code != http.StatusOK {
 		t.Fatalf("discover mixed status = %d, body = %s", discRec.Code, discRec.Body.String())
 	}
-	if len(calls) != 2 ||
-		calls[0].providers != "8|1796" || calls[0].monetization != "flatrate|ads" ||
-		calls[1].providers != "344" || calls[1].monetization != "free|ads" {
-		t.Fatalf("mixed-tier upstream calls = %+v, want [8|1796 flatrate|ads, 344 free|ads]", calls)
+	wantCalls := []upstreamCall{{"/3/discover/tv", "8|1796", "flatrate|ads"}, {"/3/discover/tv", "344", "free|ads"}}
+	if calls := takeCalls(); !slices.Equal(calls, wantCalls) {
+		t.Fatalf("mixed-tier upstream calls = %+v, want %+v", calls, wantCalls)
 	}
 	var disc2 tmdb.DiscoverCatalogResponse
 	_ = json.Unmarshal(discRec.Body.Bytes(), &disc2)
@@ -1207,17 +1243,115 @@ func TestDiscover_FreeTierRakutenVikiAndMixedSubscriptions(t *testing.T) {
 		t.Fatalf("mixed-tier discover results = %v, want netflix-paid + viki-free + viki-ads, excluding viki-pass", got2)
 	}
 
+	for _, tc := range []struct {
+		name               string
+		paidDown, freeDown bool
+		wantIDs            []string
+	}{
+		{name: "paid bucket fails", paidDown: true, wantIDs: []string{"t-viki-free", "t-viki-ads"}},
+		{name: "free bucket fails", freeDown: true, wantIDs: []string{"t-netflix-paid", "t-netflix-second"}},
+		{name: "both buckets fail", paidDown: true, freeDown: true},
+		{name: "both buckets rank before limit", wantIDs: []string{"t-viki-free", "t-netflix-paid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failPaid.Store(tc.paidDown)
+			failFree.Store(tc.freeDown)
+			rec := doAuth(http.MethodGet, "/api/discover?media_type=tv&limit=2", "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("discover status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			if calls := takeCalls(); !slices.Equal(calls, wantCalls) {
+				t.Fatalf("mixed-tier upstream calls = %+v, want %+v", calls, wantCalls)
+			}
+			var out tmdb.DiscoverCatalogResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			if tc.paidDown && tc.freeDown {
+				if !out.Offline || !out.Stale || out.Warning == nil || out.Source != "cache" || len(out.Results) != 2 {
+					t.Fatalf("expected offline fallback to cached titles after both failures, got %+v", out)
+				}
+				return
+			}
+			if out.Offline || out.Warning != nil || out.Source != "tmdb" {
+				t.Fatalf("expected successful upstream response, got %+v", out)
+			}
+			var gotIDs []string
+			for _, item := range out.Results {
+				gotIDs = append(gotIDs, item.ID)
+				if item.Source != "tmdb" {
+					t.Errorf("result %s source = %q, want tmdb", item.ID, item.Source)
+				}
+			}
+			if !slices.Equal(gotIDs, tc.wantIDs) {
+				t.Errorf("results = %v, want %v", gotIDs, tc.wantIDs)
+			}
+			if stale := out.UnverifiedOrStaleResults; len(stale) != 1 || stale[0].TMDBID == nil || *stale[0].TMDBID != 9506 {
+				t.Errorf("unverified results = %+v, want the shared upstream candidate once", stale)
+			}
+		})
+	}
+
+	t.Run("recommendations honor both tiers", func(t *testing.T) {
+		rec := doAuth(http.MethodPost, "/api/profiles", `{"name":"Synthetic Profile","kind":"individual"}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create profile status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var profile ProfileDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &profile); err != nil {
+			t.Fatal(err)
+		}
+		url := "/api/profiles/" + profile.ID + "/recommendations?entitled_only="
+		wantReasons := map[string]string{
+			"t-viki-free": "Available on Rakuten Viki", "t-viki-ads": "Available on Rakuten Viki",
+			"t-netflix-paid": "Available on Netflix", "t-netflix-second": "Available on Netflix",
+		}
+		for _, entitledOnly := range []string{"true", "false"} {
+			rec := doAuth(http.MethodGet, url+entitledOnly, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("recommendations status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			var out struct {
+				Items      []RecommendationItemDTO `json:"items"`
+				StaleItems []RecommendationItemDTO `json:"stale_items"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			items := make(map[string]RecommendationItemDTO)
+			for _, item := range out.Items {
+				items[item.TitleID] = item
+			}
+			for id, reason := range wantReasons {
+				item, found := items[id]
+				if !found || len(item.EntitledOffers) == 0 || !slices.Contains(item.Reasons, reason) {
+					t.Errorf("entitled_only=%s: %s = %+v, want an entitled offer and %q", entitledOnly, id, item, reason)
+				}
+			}
+			pass, found := items["t-viki-pass"]
+			if entitledOnly == "true" {
+				if found || len(out.StaleItems) != 0 || len(out.Items) != len(wantReasons) {
+					t.Errorf("entitled recommendations = %+v, stale = %+v, want only the four entitled titles", out.Items, out.StaleItems)
+				}
+				continue
+			}
+			if !found || len(pass.StreamingOffers) != 1 || len(pass.EntitledOffers) != 0 ||
+				slices.ContainsFunc(pass.Reasons, func(reason string) bool { return strings.HasPrefix(reason, "Available on ") }) {
+				t.Errorf("paid-only Viki recommendation = %+v, want a streaming offer with no entitlement or availability reason", pass)
+			}
+		}
+	})
+
 	// 3. Upgrade Rakuten Viki to paid via PATCH -> now flatrate Viki Pass is included.
 	rec = doAuth(http.MethodPatch, "/api/subscriptions/"+vikiSub.ID, `{"plan_tier":"paid"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch Viki to paid status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	calls = nil
 	discRec = doAuth(http.MethodGet, "/api/discover?media_type=tv", "")
 	if discRec.Code != http.StatusOK {
 		t.Fatalf("discover all-paid status = %d", discRec.Code)
 	}
-	if len(calls) != 1 || calls[0].providers != "8|344|1796" || calls[0].monetization != "flatrate|ads" {
+	if calls := takeCalls(); len(calls) != 1 || calls[0].providers != "8|344|1796" || calls[0].monetization != "flatrate|ads" {
 		t.Fatalf("all-paid upstream calls = %+v, want 1 call with providers=8|344|1796 monetization=flatrate|ads", calls)
 	}
 	var disc3 tmdb.DiscoverCatalogResponse

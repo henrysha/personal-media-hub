@@ -22,38 +22,42 @@ export function inspectPage({ capability }) {
     !!q('input[type="password"]');
   const blocked = !!q('[data-testid="page-error"], #cf-challenge-running, form[action*="captcha"]');
 
-  const triggers = all('[data-testid="user-menu-button"], [data-testid="account-menu-trigger"], [data-testid="user-avatar"]', header);
-  const trigger = triggers[0] || null;
-  const extractProfileName = (el) => {
-    if (!el) return '';
-    const candidate = (
-      el.getAttribute('data-username') ||
-      q('img[alt]', el)?.getAttribute('alt') ||
-      el.getAttribute('aria-label') ||
-      text(el)
-    ).replace(/^(?:Account|Profile|User)\s+menu\s+(?:for\s+)?/i, '').trim();
-    return /^(?:Account|Profile|User|User menu|Account menu)$/i.test(candidate) ? '' : candidate;
+  const triggerSelector = '[data-testid="user-menu-button"], [data-testid="account-menu-trigger"], [data-testid="user-avatar"]';
+  const triggers = all(triggerSelector, header);
+  const unique = (values) => [...new Set(values.filter(Boolean))];
+  const cleanProfileName = (raw) => {
+    const name = (raw || '').trim()
+      .replace(/^(?:Open\s+)?(?:Account|Profile|User)\s+menu\s+(?:for\s+)?/i, '').trim();
+    return /^(?:Open\s+)?(?:Account|Profile|User)(?:\s+(?:menu|avatar))?$/i.test(name) ? '' : name;
   };
-  const extractProfileKey = (el) => (
-    el?.getAttribute('data-user-id') ||
-    el?.getAttribute('data-profile-id') ||
-    q('[data-user-id]', el)?.getAttribute('data-user-id') ||
-    ''
-  ).trim();
-
-  const observedNames = [...new Set(triggers.map(extractProfileName).filter(Boolean))];
-  const observedKeys = [...new Set(triggers.map(extractProfileKey).filter(Boolean))];
-  const imgAlt = trigger ? (q('img[alt]', trigger)?.getAttribute('alt')?.trim() || '') : '';
-  const dataUsername = trigger?.getAttribute('data-username')?.trim() || '';
+  const profiles = triggers.map((el) => {
+    const avatars = all('img[alt]', el).filter((img) => img.closest(triggerSelector) === el);
+    if (el.matches('img[alt]')) avatars.push(el);
+    const names = unique([
+      el.getAttribute('data-username'),
+      el.getAttribute('aria-label'),
+      ...avatars.map((img) => img.getAttribute('alt')),
+    ].map(cleanProfileName));
+    if (names.length === 0 && !q(triggerSelector, el)) {
+      const name = cleanProfileName(text(el));
+      if (name) names.push(name);
+    }
+    // IDs belong to the trigger carrying them. A nested or sibling account
+    // element needs its own matching name before its ID can identify a profile.
+    const keys = unique(['data-user-id', 'data-profile-id'].map((attr) => el.getAttribute(attr)?.trim()));
+    return { names, keys };
+  });
+  const observedNames = unique(profiles.flatMap(({ names }) => names));
+  const observedKeys = unique(profiles.flatMap(({ keys }) => keys));
   const profileAmbiguous =
     observedNames.length > 1 ||
     observedKeys.length > 1 ||
-    !!(imgAlt && dataUsername && imgAlt !== dataUsername);
+    profiles.some(({ names, keys }) => keys.length > 0 && names.length === 0);
 
   const page = {
     signedOut,
     blocked,
-    authenticated: !!trigger && !signedOut && !blocked,
+    authenticated: triggers.length > 0 && !signedOut && !blocked,
     profile: profileAmbiguous ? '' : (observedNames[0] || ''),
     profileKey: profileAmbiguous ? '' : (observedKeys[0] || ''),
     profileAmbiguous,

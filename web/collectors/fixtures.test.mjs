@@ -348,4 +348,35 @@ describe('bundled Aside collectors', () => {
       dom.window.close();
     }
   });
+
+  it('rejects a Rakuten Viki name and durable ID from separate account triggers', () => {
+    const result = parse('rakuten-viki', 'watchlist', 'uncorrelated_profile', {
+      input: { profileName: 'Profile A', provider_profile_key: 'name:Profile A' },
+    });
+    expect(result).toMatchObject({ status: 'failed', records: [], warnings: ['ambiguous_profile'] });
+    expect(result).not.toHaveProperty('provider_profile');
+  });
+
+  it('uses a Rakuten Viki durable ID only when the active trigger binds it to its name', () => {
+    const url = actualURL('rakuten-viki', 'watchlist');
+    const dom = fixtureDOM('rakuten-viki', 'watchlist', url);
+    try {
+      const trigger = dom.window.document.querySelector('[data-testid="user-menu-button"]');
+      trigger.querySelector('img').setAttribute('data-user-id', 'synthetic-unverified-id');
+      dom.window.arg = { capability: 'watchlist' };
+      const inspect = () => dom.window.eval('(' + viki.inspectPage.toString() + ')(arg)');
+      expect(inspect()).toMatchObject({ profile: 'Profile A', profileKey: '' });
+
+      trigger.setAttribute('data-profile-id', 'synthetic-bound-id');
+      expect(collectionResult(inspect(), dom.window.arg, url, viki.provider.home, now)).toMatchObject({
+        status: 'partial',
+        provider_profile: { display_name: 'Profile A', external_profile_key: 'id:synthetic-bound-id' },
+      });
+
+      trigger.setAttribute('data-user-id', 'synthetic-conflicting-id');
+      expect(inspect()).toMatchObject({ profileAmbiguous: true, profile: '', profileKey: '' });
+    } finally {
+      dom.window.close();
+    }
+  });
 });

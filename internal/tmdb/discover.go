@@ -565,7 +565,6 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		return resp, nil
 	}
 
-	tmdbDiscoveredIDs := make(map[string]bool)
 	tmdbOrder := make(map[string]int)
 	upstreamRuntimeFiltered := make(map[string]bool)
 	upstreamCompletedFiltered := false
@@ -595,7 +594,6 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		}
 
 		var tmdbErr error
-		orderIdx := 0
 		coldEpisodeLookups := 0
 		var enrichCtx context.Context
 		var cancelEnrich context.CancelFunc
@@ -630,7 +628,7 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 			buckets = append(buckets, discoverBucket{})
 		}
 
-	discoverLoop:
+		var candidates []DiscoverResult
 		for _, mt := range typesToFetch {
 			for _, bucket := range buckets {
 				params := DiscoverParams{
@@ -663,7 +661,7 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 					dResp, tmdbErr = s.client.DiscoverTV(ctx, params)
 				}
 				if tmdbErr != nil {
-					break discoverLoop
+					continue
 				}
 				tmdbSucceeded = true
 				if query.MaxRuntime > 0 {
@@ -673,27 +671,51 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 					upstreamCompletedFiltered = true
 				}
 
-				for _, item := range dResp.Results {
-					stored, _, upsertErr := s.upsertLightweightDiscoverHit(ctx, item, displayLang, nowStr)
-					if upsertErr != nil {
-						continue
-					}
-					// Bounded, metadata-only TV details lookup under a shared short deadline
-					// for cold-cache max_episodes queries. Never downloads posters synchronously.
-					if mt == "tv" && query.MaxEpisodes > 0 && coldEpisodeLookups < maxColdEpisodeDetailsLookups && enrichCtx != nil && enrichCtx.Err() == nil {
-						meta := parseTitleMetadata(stored.MetadataJson)
-						if meta.EpisodeCount <= 0 && stored.TmdbID.Valid && stored.TmdbID.Int64 > 0 {
-							coldEpisodeLookups++
-							if refreshed, detErr := s.enrichColdTVMetadata(enrichCtx, stored, region, displayLang); detErr == nil {
-								stored = refreshed
-							}
-						}
-					}
-					if !tmdbDiscoveredIDs[stored.ID] {
-						tmdbDiscoveredIDs[stored.ID] = true
-						tmdbOrder[stored.ID] = orderIdx
-						orderIdx++
-					}
+				candidates = append(candidates, dResp.Results...)
+			}
+		}
+
+		if len(buckets) > 1 {
+			// Each tier has its own popularity-sorted response. Rank across
+			// tiers before deduplication, enrichment, and the result limit.
+			sort.SliceStable(candidates, func(i, j int) bool {
+				a, b := candidates[i], candidates[j]
+				if a.Popularity != b.Popularity {
+					return a.Popularity > b.Popularity
+				}
+				if a.VoteAverage != b.VoteAverage {
+					return a.VoteAverage > b.VoteAverage
+				}
+				if a.MediaType != b.MediaType {
+					return a.MediaType < b.MediaType
+				}
+				return a.ID < b.ID
+			})
+		}
+		type candidateKey struct {
+			mediaType string
+			id        int64
+		}
+		seen := make(map[candidateKey]bool)
+		for _, item := range candidates {
+			key := candidateKey{item.MediaType, item.ID}
+			if seen[key] {
+				continue
+			}
+			stored, _, upsertErr := s.upsertLightweightDiscoverHit(ctx, item, displayLang, nowStr)
+			if upsertErr != nil {
+				continue
+			}
+			seen[key] = true
+			tmdbOrder[stored.ID] = len(tmdbOrder)
+
+			// Bounded, metadata-only TV details lookup under a shared short deadline
+			// for cold-cache max_episodes queries. Never downloads posters synchronously.
+			if item.MediaType == "tv" && query.MaxEpisodes > 0 && coldEpisodeLookups < maxColdEpisodeDetailsLookups && enrichCtx != nil && enrichCtx.Err() == nil {
+				meta := parseTitleMetadata(stored.MetadataJson)
+				if meta.EpisodeCount <= 0 && stored.TmdbID.Valid && stored.TmdbID.Int64 > 0 {
+					coldEpisodeLookups++
+					_, _ = s.enrichColdTVMetadata(enrichCtx, stored, region, displayLang)
 				}
 			}
 		}
@@ -744,7 +766,7 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 			continue
 		}
 
-		fromTMDB := tmdbDiscoveredIDs[t.ID]
+		upstreamRank, fromTMDB := tmdbOrder[t.ID]
 		meta := parseTitleMetadata(t.MetadataJson)
 		genres := meta.Genres
 		if genres == nil {
@@ -915,7 +937,7 @@ func (s *CatalogService) Discover(ctx context.Context, query DiscoverQuery) (*Di
 		si := scoredItem{
 			item:       item,
 			fromTMDB:   fromTMDB,
-			tmdbRank:   tmdbOrder[t.ID],
+			tmdbRank:   upstreamRank,
 			popularity: meta.Popularity,
 			voteAvg:    meta.VoteAverage,
 		}

@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,6 +139,8 @@ func TestArchiveRestorePre0013SubscriptionsPlanTierRoundTrip(t *testing.T) {
 		VALUES
 			('sub-paid', 'netflix', 1.0),
 			('sub-free', 'rakuten-viki', 1.0);
+		UPDATE providers SET display_name = 'Customized Viki', is_active = 0 WHERE id = 'rakuten-viki';
+		UPDATE provider_tmdb_mappings SET include_by_default = 0 WHERE provider_id = 'rakuten-viki';
 	`, now, now, now, now); err != nil {
 		t.Fatal(err)
 	}
@@ -176,17 +181,30 @@ func TestArchiveRestorePre0013SubscriptionsPlanTierRoundTrip(t *testing.T) {
 	if gotPaid != "paid" || gotFree != "free" {
 		t.Fatalf("restored plan_tier = (%q, %q), want (paid, free)", gotPaid, gotFree)
 	}
-
-	// 2. Pre-0013 archive omitting plan_tier on subscriptions rows restores cleanly with default 'paid'.
-	var raw map[string]any
-	if err := json.Unmarshal(exported, &raw); err != nil {
+	roundTrip, err := Export(ctx, dst.Read(), nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	tables := raw["tables"].(map[string]any)
-	for _, item := range tables["subscriptions"].([]any) {
-		delete(item.(map[string]any), "plan_tier")
+	if !reflect.DeepEqual(roundTrip.Tables, archive.Tables) {
+		t.Fatal("current-format archive round trip changed archived rows")
 	}
-	pre0013Bytes, err := json.Marshal(raw)
+
+	// Pre-0013 archives predate both plan_tier and the Viki catalog entries.
+	tables := archive.Tables
+	tables["providers"] = slices.DeleteFunc(tables["providers"], func(row map[string]any) bool {
+		return row["id"] == "rakuten-viki"
+	})
+	tables["provider_tmdb_mappings"] = slices.DeleteFunc(tables["provider_tmdb_mappings"], func(row map[string]any) bool {
+		return row["provider_id"] == "rakuten-viki"
+	})
+	tables["subscriptions"] = slices.DeleteFunc(tables["subscriptions"], func(row map[string]any) bool {
+		return row["id"] == "sub-free"
+	})
+	tables["subscription_entitlements"] = slices.DeleteFunc(tables["subscription_entitlements"], func(row map[string]any) bool {
+		return row["subscription_id"] == "sub-free"
+	})
+	delete(tables["subscriptions"][0], "plan_tier")
+	pre0013Bytes, err := json.Marshal(archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,11 +225,32 @@ func TestArchiveRestorePre0013SubscriptionsPlanTierRoundTrip(t *testing.T) {
 	if _, err := legacyPrepared.Apply(ctx, legacyDst, filepath.Join(legacyDstDir, "backups"), nil); err != nil {
 		t.Fatalf("Apply pre-0013 archive failed: %v", err)
 	}
-	var legacyTier string
-	if err := legacyDst.Read().QueryRowContext(ctx, "SELECT plan_tier FROM subscriptions WHERE id = 'sub-free'").Scan(&legacyTier); err != nil {
+	restored, err := Export(ctx, legacyDst.Read(), nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if legacyTier != "paid" {
-		t.Fatalf("pre-0013 restored plan_tier = %q, want paid", legacyTier)
+	// The single US mapping is shared by both movie and TV discovery.
+	tables["providers"] = append(tables["providers"], map[string]any{
+		"id": "rakuten-viki", "display_name": "Rakuten Viki", "home_url": "https://www.viki.com",
+		"account_url": "https://www.viki.com/user-account-settings", "is_active": int64(1),
+	})
+	tables["provider_tmdb_mappings"] = append(tables["provider_tmdb_mappings"], map[string]any{
+		"provider_id": "rakuten-viki", "region": "US", "tmdb_provider_id": int64(344),
+		"tier_kind": "standard", "include_by_default": int64(1),
+	})
+	tables["subscriptions"][0]["plan_tier"] = "paid"
+	for table, want := range tables {
+		// Export sorts providers by ID. The Viki rows were appended above.
+		switch table {
+		case "providers":
+			slices.SortFunc(want, func(a, b map[string]any) int { return strings.Compare(a["id"].(string), b["id"].(string)) })
+		case "provider_tmdb_mappings":
+			slices.SortStableFunc(want, func(a, b map[string]any) int {
+				return strings.Compare(a["provider_id"].(string), b["provider_id"].(string))
+			})
+		}
+		if got := restored.Tables[table]; !reflect.DeepEqual(got, want) {
+			t.Errorf("pre-0013 restored %s = %v, want %v", table, got, want)
+		}
 	}
 }

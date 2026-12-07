@@ -519,6 +519,16 @@ func replaceTables(ctx context.Context, tx *sql.Tx, archive Archive, profiles ma
 			return err
 		}
 	}
+	// Pre-0013 archives omit these seeds. The US mapping serves both TV and
+	// movies. Keep archived customizations when the seed keys already exist.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO providers (id, display_name, home_url, account_url, is_active) VALUES
+			('rakuten-viki', 'Rakuten Viki', 'https://www.viki.com', 'https://www.viki.com/user-account-settings', 1);
+		INSERT OR IGNORE INTO provider_tmdb_mappings (provider_id, region, tmdb_provider_id, tier_kind, include_by_default) VALUES
+			('rakuten-viki', 'US', 344, 'standard', 1);
+	`); err != nil {
+		return fmt.Errorf("restore provider seeds: %w", err)
+	}
 	for id, token := range connectionTokens {
 		if _, err := tx.ExecContext(ctx, "UPDATE connections SET lease_token = ? WHERE id = ? AND lease_token < ?", token, id, token); err != nil {
 			return err
