@@ -8,7 +8,7 @@ const provider = {
     watchlist: 'https://www.netflix.com/browse/my-list',
   },
   profileMenu: '[data-uia="navigation+profile-menu+trigger"]',
-  profileOptions: 'button[data-uia^="profile-selector+tile-"], [data-uia="navigation+profile-menu"] a[href*="SwitchProfile"]',
+  profileOptions: 'button[data-uia^="profile-selector+tile-"], [data-uia="navigation+profile-menu"] a[href*="SwitchProfile"], [data-uia="navigation+profile-menu"] button[data-uia^="navigation+profile-menu+switch-profile-"]',
   more: 'button[data-uia="viewing-activity-page+show-more-btn"]:not([disabled])',
 };
 
@@ -19,14 +19,20 @@ function inspectPage({ capability, profileOptions }) {
   const q = (selector, root = document) => root.querySelector(selector);
   const all = (selector, root = document) => [...root.querySelectorAll(selector)];
   const title = (el) => el?.textContent.trim() || '';
+  const history = capability === 'history';
   const isGate = !!q(manage);
   const trigger = q(profileTrigger);
   const avatar = trigger && q('img', trigger);
-  const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || '';
+  const viewedSubtitle = q('[data-uia="viewing-activity-page+header+nested-page-nav+title+TitleBlock+Subtitle"]');
+  const viewedProfile = title(viewedSubtitle)
+    .replace(/\s*님$/, '')
+    .replace(/^For\s+/i, '')
+    .trim();
+  const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || (history ? viewedProfile : '');
   const options = all(profileOptions).map((el, index) => ({
     index, name: q('img', el)?.getAttribute('alt')?.trim() || title(el),
     key: el.getAttribute('data-profile-guid') ||
-      el.getAttribute('data-uia')?.match(/^profile-selector\+tile-([\w-]+)$/)?.[1] ||
+      el.getAttribute('data-uia')?.match(/^(?:profile-selector\+tile-|navigation\+profile-menu\+switch-profile-)([\w-]+)$/)?.[1] ||
       (el.tagName === 'A' && URL.canParse(el.href) && new URL(el.href).searchParams.get('switchProfileGuid')) || '',
     selected: el.getAttribute('aria-current') === 'true' || el.getAttribute('aria-selected') === 'true',
   }));
@@ -36,15 +42,16 @@ function inspectPage({ capability, profileOptions }) {
     !!q('input[type="password"]') ||
     (location.pathname === '/' && !q(profileTrigger) && !isGate);
 
-  const history = capability === 'history';
   const authenticated = !isGate && (!!q(profileTrigger) ||
-    (!history && !!q('[data-uia="my-netflix"]')) || (history && !!q('h1') && !!q(activity)));
+    (!history && !!q('[data-uia="my-netflix"]')) || (history && !!q('h1') && (!!q(activity) || !!viewedSubtitle)));
   const expected = history ? /^\/(?:viewingactivity|settings\/viewed)(?:\/|$)/ :
     capability === 'watchlist' ? /^\/browse\/my-list\/?$/ : /^\/(?:browse(?:\/my-list)?|my-netflix)\/?$/;
   const profileKey = isGate ? '' : activeKey || selected[0]?.key || '';
   const profileAmbiguous = selected.length > 1 || !!(!isGate && selected[0] &&
     (selected[0].name !== profile || activeKey && selected[0].key && selected[0].key !== activeKey));
+  const noProfileMenu = history && !trigger && !!viewedSubtitle;
   const page = { signedOut, authenticated, profile, profileKey, profileAmbiguous, gate: isGate, options,
+    noProfileMenu,
     profileRoster: isGate || !!q('[data-uia="navigation+profile-menu"]') && options.length > 0 };
   if (signedOut || isGate || !expected.test(location.pathname)) return page;
 
@@ -52,9 +59,12 @@ function inspectPage({ capability, profileOptions }) {
     page.rows = all(activity).map((el) => {
       const link = q('a[href*="/title/"]', el);
       const id = link?.href.match(/^https:\/\/www\.netflix\.com\/title\/(\d+)(?:[/?#]|$)/)?.[1];
-      const rawTitle = title(link);
+      const rawTitle = title(link) ||
+        (id && link?.matches('[data-uia="viewing-activity-page+list-item+description+title-link"]') ? 'Netflix Title ' + id : '');
       const episode = rawTitle.match(/^(.+):\s*(?:Season\s+\d+|시즌\s*\d+|Limited Series|Part\s+\d+):\s*".+"$/i);
-      const date = title(q('.date', el));
+      const desc = q('[data-uia="viewing-activity-page+list-item+description"]', el);
+      const date = title(q('.date', el)) ||
+        (desc ? all('span', desc).map(title).find((t) => /^\d{1,4}[./-]\s*\d{1,2}[./-]\s*\d{1,4}\.?$/.test(t)) || '' : '');
       if (!rawTitle || !id || !date) return null;
       return {
         title: episode?.[1] || rawTitle,
@@ -73,7 +83,7 @@ function inspectPage({ capability, profileOptions }) {
   const watchlist = capability === 'watchlist';
   const card = watchlist ? 'standard-card' : 'progress-card';
   const heading = watchlist ? /^(?:My List|내가 찜한 리스트)$/i :
-    /^(?:Continue Watching(?: for .+)?|시청 중인 콘텐츠)$/i;
+    /^(?:Continue Watching(?: for .+)?|(?:.+?\s*님이\s*)?시청 중인 콘텐츠)$/i;
   const scope = all('[data-uia^="carousel-row-section-"]').find((section) =>
     all('h1,h2,h3,h4', section).some((el) => heading.test(title(el))));
   page.rows = (scope ? all('[data-uia="' + card + '"]', scope) : []).map((el) => {
@@ -154,7 +164,9 @@ function profileIssue(snapshot, input, requireRoster = false) {
   if (!name || (expectedName && expectedName !== name)) {
     return "provider_profile_unverified";
   }
-  if (key && key !== observedProfileKey(snapshot)) return "profile_identity_mismatch";
+  const observed = observedProfileKey(snapshot);
+  const legacyNameUpgrade = key.startsWith("name:") && observed.startsWith("id:") && key.slice(5) === name;
+  if (key && key !== observed && !legacyNameUpgrade) return "profile_identity_mismatch";
   if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
   return "";
 }
@@ -261,9 +273,19 @@ async function collect(input, browser) {
     if (!trusted(destination)) throw Error('unexpected navigation target');
     await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
   };
+  let verifiedHomeProfile = null;
   const inspect = async () => {
     url = await bounded(async () => tab.url());
     snapshot = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    // Subpages like Netflix /settings/viewed render no profile switcher menu or
+    // durable GUID, only the active profile's display name. If we already verified
+    // the full roster and durable key on provider.home and the subpage confirms the
+    // exact same display name, carry forward the verified roster & key.
+    if (verifiedHomeProfile && snapshot.noProfileMenu && snapshot.authenticated &&
+        snapshot.profile?.trim() === verifiedHomeProfile.name && !snapshot.profileAmbiguous) {
+      snapshot.profileRoster = true;
+      if (!snapshot.profileKey && verifiedHomeProfile.key) snapshot.profileKey = verifiedHomeProfile.key;
+    }
     return snapshot;
   };
   const pause = () => bounded(() => browser.sleep(200));
@@ -310,11 +332,13 @@ async function collect(input, browser) {
     await inspectProfileMenu();
   }
 
+  const paginationReserveMs = Math.min(8000, Math.floor(input.timeoutMs / 4));
   async function paginate() {
     if ((!provider.more && !provider.scroll) || !snapshot.rows?.length) return;
     // Compare the actual rows after each append. An unchanged page with a
     // remaining control stays partial. Never turn a stalled load into removals.
     while (snapshot.more && snapshot.rows.length < maxItems(input)) {
+      if (end - Date.now() <= paginationReserveMs) return;
       const priorLength = snapshot.rows.length;
       const prior = JSON.stringify(snapshot.rows);
       const control = tab.locator(provider.more || provider.scroll).first();
@@ -342,6 +366,7 @@ async function collect(input, browser) {
     await goto(needsHome ? provider.home : target);
     await selectProfile();
     if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
+      verifiedHomeProfile = { name: snapshot.profile?.trim() || '', key: snapshot.profileKey?.trim() || '' };
       identity = { ...input, profileName: snapshot.profile,
         provider_profile_key: observedProfileKey(snapshot) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;

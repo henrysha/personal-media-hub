@@ -60,7 +60,7 @@ var archiveTables = []archiveTable{
 	{"subscription_entitlements", "subscription_id provider_id plan_tier? cost_weight:r"},
 	{"import_jobs", "id profile_id? format source_sha256 date_order? status counts_json error_message? created_at completed_at?"},
 	{"connections", "id provider_id adapter enabled:i browser_profile_ref enabled_capabilities pending_removal_run_id? lease_token:i last_success_at? health_state health_detail created_at updated_at"},
-	{"provider_profiles", "id connection_id external_profile_key display_name profile_id? is_kids:i is_shared:i created_at updated_at last_complete_watchlist_at? last_complete_watchlist_lease_token:i? last_complete_watchlist_commit_seq:i?"},
+	{"provider_profiles", "id connection_id external_profile_key display_name profile_id? is_kids:i is_shared:i created_at updated_at last_complete_watchlist_at? last_complete_watchlist_lease_token:i? last_complete_watchlist_commit_seq:i? superseded_by_profile_key?"},
 	{"sync_runs", "id connection_id lease_token:i capability started_at finished_at? status checkpoint_cursor? counts_json warnings_json sanitized_error? commit_payload_sha256? proposed_removals_json commit_seq:i?"},
 	{"playback_snapshots", "id profile_id? provider_profile_id? title_id episode_id? provider_id progress_seconds:i? duration_seconds:i? observed_at"},
 	{"provider_watchlist_items", "id provider_profile_id title_id external_item_key? first_seen_at last_seen_at removed_at? last_sync_run_id?"},
@@ -208,20 +208,51 @@ func (p *PreparedRestore) Apply(ctx context.Context, live *db.DB, dir string, au
 		if err != nil {
 			return fmt.Errorf("create pre-restore snapshot: %w", err)
 		}
-		profiles, err := existingProfiles(ctx, tx)
-		if err != nil {
-			return err
-		}
-		sessions, err := existingSessions(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := replaceTables(ctx, tx, p.archive, profiles); err != nil {
-			return err
-		}
-		return reconcileSessions(ctx, tx, p.archive, profiles, sessions)
+		return p.replaceInTx(ctx, tx)
 	})
 	return info, err
+}
+
+// ApplyOffline secures a pre-restore rollback snapshot of an existing database
+// before running pending schema migrations, then restores the archive rows.
+func (p *PreparedRestore) ApplyOffline(ctx context.Context, live *db.DB, dir string) (SnapshotInfo, error) {
+	scope, err := instanceID(ctx, live)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	var info SnapshotInfo
+	if err := live.WithWriteTx(ctx, func(ctx context.Context, _ *sql.Tx) error {
+		var err error
+		info, err = snapshotAt(ctx, live.Read(), dir, "", scope, rollbackSeries, nil, time.Now().UTC())
+		if err != nil {
+			return fmt.Errorf("create pre-restore snapshot: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return SnapshotInfo{}, err
+	}
+	if err := live.Migrate(ctx); err != nil {
+		return SnapshotInfo{}, fmt.Errorf("migrate database before restore: %w", err)
+	}
+	err = live.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return p.replaceInTx(ctx, tx)
+	})
+	return info, err
+}
+
+func (p *PreparedRestore) replaceInTx(ctx context.Context, tx *sql.Tx) error {
+	profiles, err := existingProfiles(ctx, tx)
+	if err != nil {
+		return err
+	}
+	sessions, err := existingSessions(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := replaceTables(ctx, tx, p.archive, profiles); err != nil {
+		return err
+	}
+	return reconcileSessions(ctx, tx, p.archive, profiles, sessions)
 }
 
 func decodeArchive(payload []byte) (Archive, error) {
@@ -278,7 +309,7 @@ func decodeArchive(payload []byte) (Archive, error) {
 						row[column] = int64(0)
 						continue
 					case "pending_removal_run_id", "last_complete_watchlist_at", "last_complete_watchlist_lease_token",
-						"last_complete_watchlist_commit_seq", "commit_seq":
+						"last_complete_watchlist_commit_seq", "commit_seq", "superseded_by_profile_key":
 						row[column] = nil
 						continue
 					}

@@ -350,6 +350,14 @@ func runRestore(ctx context.Context, args []string, getenv func(string) string, 
 		fmt.Fprintf(stderr, "restore: %v\n", err)
 		return 1
 	}
+	// Hold the process lock across pre-restore snapshot, pending migrations, and
+	// replacement so no concurrent restore, daemon startup, or sync can overlap.
+	releaseLock, err := acquireDaemonLock(cfg.DatabasePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "restore: another mediahub process holds the database lock (%v)\n", err)
+		return 1
+	}
+	defer releaseLock()
 	info, err := os.Stat(cfg.DatabasePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(stderr, "restore: %v\n", err)
@@ -366,7 +374,7 @@ func runRestore(ctx context.Context, args []string, getenv func(string) string, 
 		return 1
 	}
 	defer database.Close()
-	snapshot, err := prepared.Apply(ctx, database, cfg.BackupDir, nil)
+	snapshot, err := prepared.ApplyOffline(ctx, database, cfg.BackupDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "restore: %v\n", err)
 		return 1

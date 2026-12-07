@@ -117,11 +117,14 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 	if err != nil {
 		return nil, err
 	}
+	profiles = activeCollectionProfiles(profiles)
 	if len(profiles) == 0 {
 		profiles = append(profiles, sqlc.ProviderProfile{})
 	}
 
 	var summaries []CommitSummary
+	var failureDetails []string
+	circuitOpened := false
 	for _, capability := range caps {
 		script, allowed := ResolveScriptID(conn.ProviderID, capability)
 		if !allowed {
@@ -141,23 +144,60 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 				StartedAt: started, FinishedAt: r.Now(), Status: result.Status,
 			}
 			if runErr != nil {
-				failBatch(&batch, "degraded", "collector_failed", "Collector execution failed or returned invalid output.")
+				failBatch(&batch, "degraded", "collector_failed", fmt.Sprintf("%s collector failed (collector_failed): execution failed or returned invalid output.", capability))
 			} else if err := result.Validate(); err != nil {
-				failBatch(&batch, "degraded", "invalid_snapshot", "Collector returned an invalid snapshot.")
+				failBatch(&batch, "degraded", "invalid_snapshot", fmt.Sprintf("%s collector failed (invalid_snapshot): collector returned an invalid snapshot.", capability))
 			} else if err := r.normalize(ctx, q, conn, result, &batch); err != nil {
-				failBatch(&batch, "degraded", "invalid_observations", "Collector records could not be normalized.")
+				failBatch(&batch, "degraded", "invalid_observations", fmt.Sprintf("%s collector failed (invalid_observations): collector records could not be normalized.", capability))
+			}
+			if batch.Status == StatusFailed {
+				detail := batch.HealthDetail
+				if detail == "" {
+					detail = failedHealthDetail(capability, batch.Warnings)
+					batch.HealthDetail = detail
+					batch.SanitizedError = detail
+				}
+				if !slices.Contains(failureDetails, detail) {
+					failureDetails = append(failureDetails, detail)
+				}
+				if batch.HealthState == "circuit_open" {
+					circuitOpened = true
+				} else if len(failureDetails) > 1 {
+					batch.HealthDetail = strings.Join(failureDetails, "; ")
+				}
+			} else if len(failureDetails) > 0 && batch.Status != StatusAuthRequired && !circuitOpened {
+				batch.HealthState = "degraded"
+				batch.HealthDetail = strings.Join(failureDetails, "; ")
 			}
 			summary, err := r.Sink.Commit(ctx, fence, batch)
 			if err != nil {
 				return summaries, err
 			}
 			summaries = append(summaries, summary)
-			if summary.Status == string(StatusAuthRequired) || summary.Status == string(StatusFailed) || summary.WatchlistPending > 0 {
+			if summary.Status == string(StatusAuthRequired) || summary.WatchlistPending > 0 {
 				return summaries, nil
+			}
+			if (key == "" || IsNameOnlyProfileKey(key)) && summary.ProfilesUpserted > 0 {
+				if refreshed, err := q.ListProviderProfilesByConnection(ctx, conn.ID); err == nil {
+					if active := activeCollectionProfiles(refreshed); len(active) > 0 {
+						profiles = active
+					}
+				}
 			}
 		}
 	}
 	return summaries, nil
+}
+
+func activeCollectionProfiles(profiles []sqlc.ProviderProfile) []sqlc.ProviderProfile {
+	active := make([]sqlc.ProviderProfile, 0, len(profiles))
+	for _, p := range profiles {
+		if p.SupersededByProfileKey.Valid && strings.TrimSpace(p.SupersededByProfileKey.String) != "" {
+			continue
+		}
+		active = append(active, p)
+	}
+	return active
 }
 
 func (r ManualRunner) ready(conn sqlc.Connection) (BrowserRuntime, []Capability, error) {
@@ -235,7 +275,7 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 	batch.Assertion = &result.Assertion
 	if result.Status == StatusFailed && len(result.Records) == 0 && result.Assertion.AuthenticatedMarkerSeen && !result.Assertion.EmptyStateSentinelSeen {
 		if slices.Contains(result.Warnings, EmptyDOMWarning) {
-			failBatch(batch, "circuit_open", EmptyDOMWarning, "Empty snapshot without a verified empty-state sentinel.")
+			failBatch(batch, "circuit_open", EmptyDOMWarning, failedHealthDetail(batch.Capability, []string{EmptyDOMWarning}))
 			return nil
 		}
 	}
@@ -246,10 +286,17 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 
 	if profile := result.ProviderProfile; profile != nil {
 		key := strings.TrimSpace(profile.ExternalProfileKey)
-		if key == "" || (batch.SnapshotProfileKey != "" && batch.SnapshotProfileKey != key) {
+		expected := strings.TrimSpace(batch.SnapshotProfileKey)
+		legacyUpgrade := IsNameOnlyProfileKey(expected) && strings.HasPrefix(key, "id:") &&
+			strings.TrimSpace(profile.DisplayName) == strings.TrimPrefix(expected, "name:")
+		if key == "" || (expected != "" && expected != key && !legacyUpgrade) {
 			return errors.New("collector returned a different profile")
 		}
 		batch.SnapshotProfileKey = key
+		batch.RetiredLegacyProfileKey = ""
+		if legacyUpgrade {
+			batch.RetiredLegacyProfileKey = expected
+		}
 		batch.ProviderProfiles = append(batch.ProviderProfiles, *profile)
 	}
 

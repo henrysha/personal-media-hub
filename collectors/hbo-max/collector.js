@@ -7,7 +7,7 @@ const provider = {
     watchlist: 'https://www.hbomax.com/my-stuff',
   },
   profileMenu: '[data-testid="profile_button"]',
-  profileOptions: '[role="menu"] [role="menuitemradio"], [data-testid="profile-select"] [role="button"]',
+  profileOptions: '[role="menu"] [role="menuitemradio"], [data-testid="profile-select"] [role="button"], [data-testid="drop-down-menu"] button, [data-testid="drop-down-menu"] [data-testid="profile_icon"]',
 };
 
 function inspectPage({ capability, profileOptions }) {
@@ -17,9 +17,10 @@ function inspectPage({ capability, profileOptions }) {
   const nav = q('[data-testid="navigationMenu"]');
   const button = nav && q('[data-testid="profile_button"]', nav);
   const options = all(profileOptions).map((el, index) => ({
-    index, name: clean(q('img[alt]', el)?.getAttribute('alt') || el.textContent),
+    index, name: clean(q('img[alt]', el)?.getAttribute('alt') || el.getAttribute('aria-label') || el.textContent),
     key: el.getAttribute('data-profile-id') || '',
-    selected: el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-current') === 'true',
+    selected: el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-current') === 'true' ||
+      (el.tagName === 'BUTTON' && !!el.closest('[data-testid="drop-down-menu"]')),
   }));
   const selected = options.filter((option) => option.selected);
   const activeKey = button?.getAttribute('data-profile-id');
@@ -63,15 +64,16 @@ function inspectPage({ capability, profileOptions }) {
       return key && title ? { title, external_title_id: key, external_item_key: key } : null;
     }
     const key = url.pathname.match(/^\/video\/watch\/([a-f0-9-]{36})\/?$/i)?.[1];
-    const episode = label.match(/^Watch (.+?)\.\s*Season (\d+), Episode (\d+):\s*(.+?)(?:\. Row|$)/i);
-    if (!key || !label.startsWith('Watch ')) return null;
+    const cleaned = label.replace(/^(?:Watch|Resume|Continue)\s+/i, '');
+    const episode = cleaned.match(/^(.+?)\.\s*Season (\d+), Episode (\d+):\s*(.+?)(?:\.\s*(?:Row\b|Column\b|[A-Za-z]+\s+\d+\s+of\s+\d+)|$)/i);
+    if (!key || !cleaned) return null;
     if (episode) {
       return {
         title: episode[1], external_episode_id: key,
         season_number: Number(episode[2]), episode_number: Number(episode[3]),
       };
     }
-    return { title: label.slice('Watch '.length).split('. Row ')[0], external_title_id: key };
+    return { title: cleaned.split(/\.\s+(?:Row\b|Column\b|[A-Za-z]+\s+\d+\s+of\s+\d+)/i)[0], external_title_id: key };
   });
   return page;
 }
@@ -142,7 +144,9 @@ function profileIssue(snapshot, input, requireRoster = false) {
   if (!name || (expectedName && expectedName !== name)) {
     return "provider_profile_unverified";
   }
-  if (key && key !== observedProfileKey(snapshot)) return "profile_identity_mismatch";
+  const observed = observedProfileKey(snapshot);
+  const legacyNameUpgrade = key.startsWith("name:") && observed.startsWith("id:") && key.slice(5) === name;
+  if (key && key !== observed && !legacyNameUpgrade) return "profile_identity_mismatch";
   if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
   return "";
 }
@@ -249,9 +253,19 @@ async function collect(input, browser) {
     if (!trusted(destination)) throw Error('unexpected navigation target');
     await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
   };
+  let verifiedHomeProfile = null;
   const inspect = async () => {
     url = await bounded(async () => tab.url());
     snapshot = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    // Subpages like Netflix /settings/viewed render no profile switcher menu or
+    // durable GUID, only the active profile's display name. If we already verified
+    // the full roster and durable key on provider.home and the subpage confirms the
+    // exact same display name, carry forward the verified roster & key.
+    if (verifiedHomeProfile && snapshot.noProfileMenu && snapshot.authenticated &&
+        snapshot.profile?.trim() === verifiedHomeProfile.name && !snapshot.profileAmbiguous) {
+      snapshot.profileRoster = true;
+      if (!snapshot.profileKey && verifiedHomeProfile.key) snapshot.profileKey = verifiedHomeProfile.key;
+    }
     return snapshot;
   };
   const pause = () => bounded(() => browser.sleep(200));
@@ -298,11 +312,13 @@ async function collect(input, browser) {
     await inspectProfileMenu();
   }
 
+  const paginationReserveMs = Math.min(8000, Math.floor(input.timeoutMs / 4));
   async function paginate() {
     if ((!provider.more && !provider.scroll) || !snapshot.rows?.length) return;
     // Compare the actual rows after each append. An unchanged page with a
     // remaining control stays partial. Never turn a stalled load into removals.
     while (snapshot.more && snapshot.rows.length < maxItems(input)) {
+      if (end - Date.now() <= paginationReserveMs) return;
       const priorLength = snapshot.rows.length;
       const prior = JSON.stringify(snapshot.rows);
       const control = tab.locator(provider.more || provider.scroll).first();
@@ -330,6 +346,7 @@ async function collect(input, browser) {
     await goto(needsHome ? provider.home : target);
     await selectProfile();
     if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
+      verifiedHomeProfile = { name: snapshot.profile?.trim() || '', key: snapshot.profileKey?.trim() || '' };
       identity = { ...input, profileName: snapshot.profile,
         provider_profile_key: observedProfileKey(snapshot) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;

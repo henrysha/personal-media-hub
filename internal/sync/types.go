@@ -202,9 +202,10 @@ type ValidatedBatch struct {
 	Warnings           []string                      `json:"warnings,omitempty"`
 	SanitizedError     string                        `json:"sanitized_error,omitempty"`
 	ReleaseLease       bool                          `json:"release_lease"`
-	Assertion          *PageAssertion                `json:"assertion,omitempty"`
-	SnapshotProfileKey string                        `json:"snapshot_profile_key,omitempty"`
-	WatchEvents        []WatchEventObservation       `json:"watch_events,omitempty"`
+	Assertion               *PageAssertion                `json:"assertion,omitempty"`
+	SnapshotProfileKey      string                        `json:"snapshot_profile_key,omitempty"`
+	RetiredLegacyProfileKey string                        `json:"-"`
+	WatchEvents             []WatchEventObservation       `json:"watch_events,omitempty"`
 	ProviderProfiles   []ProviderProfileObservation  `json:"provider_profiles,omitempty"`
 	StagedRecords      []StagedObservation           `json:"staged_records,omitempty"`
 	PlaybackSnapshots  []PlaybackSnapshotObservation `json:"playback_snapshots,omitempty"`

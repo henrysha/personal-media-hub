@@ -129,6 +129,122 @@ describe('provider parsers', () => {
     expect(parse('netflix', 'watchlist', 'my_netflix', { input: { profileName: 'Profile B' } }))
       .toMatchObject({ status: 'failed', warnings: ['provider_profile_unverified'], records: [] });
   });
+
+  it('extracts durable profile identity from Apple TV popover menu when avatar has no alt text', () => {
+    const result = parse('apple-tv', 'progress', 'continue_watching_popover_profile');
+    expect(result).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
+      records: [expect.objectContaining({ remaining_seconds: 1680, season_number: 1, episode_number: 2 })],
+    });
+    expect(parse('apple-tv', 'watchlist', 'continue_watching_popover_profile')).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
+      records: [expect.objectContaining({ title: 'Sample Thriller' })],
+    });
+    // Legacy name-only key upgrades cleanly to durable id when display name matches, and fails closed on mismatch.
+    expect(parse('apple-tv', 'progress', 'continue_watching_popover_profile', {
+      input: { provider_profile_key: 'name:Profile A', profileName: 'Profile A' },
+    })).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
+    });
+    expect(parse('apple-tv', 'progress', 'continue_watching_popover_profile', {
+      input: { provider_profile_key: 'name:Profile B', profileName: 'Profile B' },
+    })).toMatchObject({ status: 'failed', warnings: ['provider_profile_unverified'], records: [] });
+    expect(parse('apple-tv', 'progress', 'continue_watching_popover_profile', {
+      input: { provider_profile_key: 'id:00000000000000000000000000000099', profileName: 'Profile A' },
+    })).toMatchObject({ status: 'failed', warnings: ['profile_identity_mismatch'], records: [] });
+  });
+
+  it('fails closed on Apple TV when active-profile evidence is missing, arbitrary, ambiguous, or disagrees with avatar', () => {
+    const url = actualURL('apple-tv', 'progress');
+    const evalDOM = (mutate) => {
+      const dom = fixtureDOM('apple-tv', 'continue_watching_popover_profile', url);
+      try {
+        mutate(dom.window.document);
+        dom.window.arg = { capability: 'progress' };
+        const snap = dom.window.eval('(' + apple.inspectPage.toString() + ')(arg)');
+        return collectionResult(snap, { capability: 'progress' }, url, apple.provider.home, now);
+      } finally {
+        dom.window.close();
+      }
+    };
+    // 1. Unmarked single row with an arbitrary non-checkmark SVG must not be accepted.
+    expect(evalDOM((doc) => {
+      doc.querySelector('[data-testid="popover-menu-item-menu-item-00000000000000000000000000000001"]').remove();
+    })).toMatchObject({ status: 'failed', warnings: ['provider_profile_unverified'], records: [] });
+    // 2. Two rows marked active must fail closed as ambiguous.
+    expect(evalDOM((doc) => {
+      const second = doc.querySelector('[data-testid="popover-menu-item-menu-item-00000000000000000000000000000002"]');
+      second.setAttribute('aria-checked', 'true');
+    })).toMatchObject({ status: 'failed', warnings: ['ambiguous_profile'], records: [] });
+    // 3. Active popover row whose avatar src conflicts with header menu-avatar must fail closed.
+    expect(evalDOM((doc) => {
+      doc.querySelector('[data-testid="menu-avatar"]').setAttribute('src', '/different-avatar.png');
+    })).toMatchObject({ status: 'failed', warnings: ['ambiguous_profile'], records: [] });
+    // 4. Active popover row whose name conflicts with header menu-avatar alt must fail closed.
+    expect(evalDOM((doc) => {
+      doc.querySelector('[data-testid="menu-avatar"]').setAttribute('alt', 'Profile B');
+    })).toMatchObject({ status: 'failed', warnings: ['ambiguous_profile'], records: [] });
+    // 5. Unlabeled/incomplete active row alongside a labeled active row must still be counted as ambiguous.
+    expect(evalDOM((doc) => {
+      const second = doc.querySelector('[data-testid="popover-menu-item-menu-item-00000000000000000000000000000002"]');
+      const btn = second.querySelector('button');
+      btn.removeAttribute('aria-label');
+      btn.querySelector('.menu-item__label--primary').textContent = '';
+      second.setAttribute('aria-checked', 'true');
+    })).toMatchObject({ status: 'failed', warnings: ['ambiguous_profile'], records: [] });
+  });
+
+  it('supports Prime Video grid-container watchlist layout', () => {
+    expect(parse('prime-video', 'watchlist', 'watchlist_grid_container')).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({ external_item_key: 'B00SAMPLE01', title: 'Sample Legal Drama Season 2' })],
+    });
+  });
+
+  it('parses Disney+ Continue Watching when heading is on set container and metadata uses divs with hours+minutes', () => {
+    expect(parse('disney-plus', 'progress', 'continue_watching_live_layout')).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({
+        title: '샘플 히어로 시리즈',
+        progress_percent: 51,
+        remaining_seconds: 4440,
+        external_episode_id: '00000000-0000-4000-8000-000000000101',
+      })],
+    });
+  });
+
+  it('parses HBO Max drop-down-menu profile listbox and Continue Watching aria-label without Watch prefix', () => {
+    expect(parse('hbo-max', 'progress', 'continue_watching_dropdown')).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({
+        title: 'Sample Comedy Series',
+        season_number: 1,
+        episode_number: 3,
+      })],
+    });
+  });
+
+  it('parses Netflix button-based profile switcher and /settings/viewed subtitle + span dates', () => {
+    expect(parse('netflix', 'progress', 'browse_switch_button', { url: netflix.provider.home })).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({ external_title_id: '90000001' })],
+    });
+    expect(parse('netflix', 'history', 'viewing_activity_live_layout')).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [
+        expect.objectContaining({ watched_date: '2026-12-01', external_episode_id: '90000101' }),
+        expect.objectContaining({ watched_date: '2026-11-20', external_title_id: '90000109', title: 'Netflix Title 90000109' }),
+      ],
+    });
+  });
 });
 
 async function run(id, input, routes) {
@@ -151,6 +267,19 @@ describe('bundled Aside collectors', () => {
     });
     expect(actions).toContainEqual(['click', profileOptions, 0]);
     expect(result).toMatchObject({ status: 'partial', records: [expect.objectContaining({ watched_date: '2025-01-15' })] });
+  });
+
+  it('carries verified Netflix home profile across /settings/viewed without a profile menu', async () => {
+    const { home, targets } = netflix.provider;
+    const { result } = await run('netflix', { capability: 'history', max_items: 1 }, {
+      [home]: { fixture: 'browse_switch_button', url: home },
+      [targets.history]: { fixture: 'viewing_activity_live_layout', url: actualURL('netflix', 'history') },
+    });
+    expect(result).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'name:Profile A', display_name: 'Profile A' },
+      records: [expect.objectContaining({ watched_date: '2026-12-01', external_episode_id: '90000101' })],
+    });
   });
 
   it("checks the profile menu before accepting an already-active display name", async () => {

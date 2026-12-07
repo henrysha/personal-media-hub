@@ -162,6 +162,32 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			profileMap[pp.ExternalProfileKey] = pp
 		}
 
+		if legacyKey := strings.TrimSpace(batch.RetiredLegacyProfileKey); legacyKey != "" &&
+			(batch.Status == StatusComplete || batch.Status == StatusPartial) &&
+			batch.Assertion != nil && batch.Assertion.AuthenticatedMarkerSeen &&
+			IsNameOnlyProfileKey(legacyKey) {
+			targetKey := strings.TrimSpace(batch.SnapshotProfileKey)
+			legacyProfile, hasLegacy := profileMap[legacyKey]
+			upgraded, hasUpgraded := profileMap[targetKey]
+			upgradedObserved := slices.ContainsFunc(batch.ProviderProfiles, func(obs ProviderProfileObservation) bool {
+				return strings.TrimSpace(obs.ExternalProfileKey) == targetKey
+			})
+			legacyName := strings.TrimPrefix(legacyKey, "name:")
+			if hasLegacy && !legacyProfile.SupersededByProfileKey.Valid &&
+				strings.HasPrefix(targetKey, "id:") && hasUpgraded && upgradedObserved &&
+				strings.TrimSpace(upgraded.DisplayName) == legacyName &&
+				strings.TrimSpace(legacyProfile.DisplayName) == legacyName {
+				if err := q.MarkProviderProfileSuperseded(ctx, sqlc.MarkProviderProfileSupersededParams{
+					SupersededByProfileKey: nullString(targetKey),
+					UpdatedAt:              nowStr,
+					ConnectionID:           conn.ID,
+					ExternalProfileKey:     legacyKey,
+				}); err != nil {
+					return fmt.Errorf("retire legacy provider profile %q: %w", legacyKey, err)
+				}
+			}
+		}
+
 		seen := completeWatchlistMemberships(batch)
 		removals, massDrop, err := planWatchlistRemovals(ctx, q, seen, profileMap)
 		if err != nil {
@@ -394,7 +420,7 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			}
 		}
 		if (conn.HealthState == "circuit_open" || conn.PendingRemovalRunID.Valid) &&
-			(batch.Status == StatusComplete || batch.Status == StatusPartial) {
+			batch.Status != StatusAuthRequired {
 			healthState, batch.HealthDetail = "circuit_open", conn.HealthDetail
 		}
 		var lastSuccess sql.NullString

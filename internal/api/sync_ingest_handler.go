@@ -102,6 +102,9 @@ func (s *Server) handleInternalSyncResults(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Legacy profile retirement is restricted to the trusted in-process local runner.
+	payload.Batch.RetiredLegacyProfileKey = ""
+
 	summary, err := s.syncSink.Commit(r.Context(), payload.Fence, payload.Batch)
 	if err != nil {
 		switch {

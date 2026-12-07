@@ -143,17 +143,20 @@ func TestFixtureCollectorReconciliation(t *testing.T) {
 	if err := database.Read().QueryRowContext(ctx, "SELECT count(*) FROM watch_events WHERE external_event_key IS NOT NULL").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("provider watch event count = %d, err = %v", count, err)
 	}
-	tests := []struct{ scenario, status, health, warning string }{
-		{"expired", "auth_required", "auth_required", ""},
-		{"broken", "failed", "degraded", "provider_selectors_changed"},
-		{"empty", "failed", "circuit_open", EmptyDOMWarning},
+	tests := []struct {
+		scenario, status, health, warning string
+		wantRuns                          int
+	}{
+		{"expired", "auth_required", "auth_required", "", 1},
+		{"broken", "failed", "degraded", "provider_selectors_changed", 2},
+		{"empty", "failed", "circuit_open", EmptyDOMWarning, 2},
 	}
 	for _, tc := range tests {
 		t.Run(tc.scenario, func(t *testing.T) {
 			scenario = tc.scenario
 			now = now.Add(time.Minute)
 			summaries := run()
-			if len(summaries) != 1 || summaries[0].Status != tc.status ||
+			if len(summaries) != tc.wantRuns || summaries[0].Status != tc.status ||
 				summaries[0].WatchlistRemoved != 0 || summaries[0].WatchlistPending != 0 {
 				t.Fatalf("unsafe result: %+v", summaries)
 			}
@@ -162,6 +165,9 @@ func TestFixtureCollectorReconciliation(t *testing.T) {
 				t.Fatalf("connection health = %q, err = %v", connection.HealthState, err)
 			}
 			if tc.warning != "" {
+				if !strings.Contains(connection.HealthDetail, tc.warning) || !strings.Contains(connection.HealthDetail, "watchlist") {
+					t.Fatalf("connection health_detail = %q, want capability and warning %q", connection.HealthDetail, tc.warning)
+				}
 				run, err := q.GetSyncRun(ctx, summaries[0].SyncRunID)
 				if err != nil {
 					t.Fatal(err)
@@ -391,5 +397,342 @@ func TestManualRunnerRefreshesPendingProgressReview(t *testing.T) {
 			payload.ObservedAt != latest.Format(time.RFC3339Nano) {
 			t.Fatalf("run %d did not retain the latest progress on the original review: %+v", i, rows[0])
 		}
+	}
+}
+
+func TestManualRunnerIsolatesCapabilityFailuresAndSurfacesHealthDetail(t *testing.T) {
+	ctx := t.Context()
+	database, connID, titleID := openSyncTestDB(t)
+	if _, err := database.WriteQueries().SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["progress","watchlist"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	runner := ManualRunner{
+		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return browserRuntimeFunc(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+				if input.Capability == CapabilityProgress {
+					return CollectionResult{
+						Status: StatusFailed, ObservedAt: now, Records: []json.RawMessage{},
+						Warnings:  []string{"provider_profile_unverified"},
+						Assertion: PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com/browse"},
+					}, nil
+				}
+				return CollectionResult{
+					Status: StatusPartial, ObservedAt: now,
+					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: "id:profile-1", DisplayName: "Profile A"},
+					Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com/browse/my-list"},
+					Records:         []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"title_id":%q,"external_item_key":"90000001"}`, titleID))},
+				}, nil
+			})
+		},
+	}
+	summaries, err := runner.Run(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 2 {
+		t.Fatalf("expected both capabilities to run, got %d summaries: %+v", len(summaries), summaries)
+	}
+	if summaries[0].Status != string(StatusFailed) {
+		t.Fatalf("first capability status = %q, want failed", summaries[0].Status)
+	}
+	if summaries[1].Status != string(StatusPartial) || summaries[1].WatchlistUpserted != 1 {
+		t.Fatalf("second capability should still succeed and upsert watchlist: %+v", summaries[1])
+	}
+	conn, err := database.ReadQueries().GetConnection(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conn.HealthState != "degraded" {
+		t.Fatalf("connection health_state = %q, want degraded", conn.HealthState)
+	}
+	if !strings.Contains(conn.HealthDetail, "progress") || !strings.Contains(conn.HealthDetail, "provider_profile_unverified") {
+		t.Fatalf("connection health_detail = %q, want progress and provider_profile_unverified", conn.HealthDetail)
+	}
+}
+
+func TestManualRunnerPreservesCircuitOpenAcrossSubsequentFailures(t *testing.T) {
+	ctx := t.Context()
+	database, connID, _ := openSyncTestDB(t)
+	if _, err := database.WriteQueries().SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["watchlist","history"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	runner := ManualRunner{
+		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return browserRuntimeFunc(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+				if input.Capability == CapabilityWatchlist {
+					return CollectionResult{
+						Status: StatusFailed, ObservedAt: now, Records: []json.RawMessage{},
+						Warnings:  []string{EmptyDOMWarning},
+						Assertion: PageAssertion{AuthenticatedMarkerSeen: true, EmptyStateSentinelSeen: false, ObservedURL: "https://www.netflix.com/browse/my-list"},
+					}, nil
+				}
+				return CollectionResult{
+					Status: StatusFailed, ObservedAt: now, Records: []json.RawMessage{},
+					Warnings:  []string{"provider_selectors_changed"},
+					Assertion: PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://www.netflix.com/settings/viewed"},
+				}, nil
+			})
+		},
+	}
+	summaries, err := runner.Run(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 2 || summaries[0].Status != string(StatusFailed) || summaries[1].Status != string(StatusFailed) {
+		t.Fatalf("expected both failed runs to be recorded, got %+v", summaries)
+	}
+	conn, err := database.ReadQueries().GetConnection(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conn.HealthState != "circuit_open" {
+		t.Fatalf("connection health_state = %q, want circuit_open preserved across subsequent failure", conn.HealthState)
+	}
+	if !strings.Contains(conn.HealthDetail, EmptyDOMWarning) {
+		t.Fatalf("connection health_detail = %q, want %q preserved", conn.HealthDetail, EmptyDOMWarning)
+	}
+	secondRun, err := database.ReadQueries().GetSyncRun(ctx, summaries[1].SyncRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(secondRun.SanitizedError.String, "provider_selectors_changed") {
+		t.Fatalf("second sync_run sanitized_error = %q, want provider_selectors_changed", secondRun.SanitizedError.String)
+	}
+}
+
+func TestManualRunnerUpgradesLegacyNameProfileToDurableID(t *testing.T) {
+	ctx := t.Context()
+	database, connID, titleID := openSyncTestDB(t)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339)
+	clock := func() time.Time { return now }
+	q := database.WriteQueries()
+	if _, err := q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["progress"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+		ID: "legacy-profile", ConnectionID: connID, ExternalProfileKey: "name:Profile A",
+		DisplayName: "Profile A", CreatedAt: stamp, UpdatedAt: stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Mismatched display name must fail closed.
+	mismatchRunner := ManualRunner{
+		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return browserRuntimeFunc(func(_ context.Context, _ string, _ CollectInput) (CollectionResult, error) {
+				return CollectionResult{
+					Status: StatusComplete, ObservedAt: now,
+					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: "id:durable-001", DisplayName: "Profile B"},
+					Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
+					Records:         []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"title_id":%q,"remaining_seconds":600}`, titleID))},
+				}, nil
+			})
+		},
+	}
+	runs, err := mismatchRunner.Run(ctx, connID)
+	if err != nil || len(runs) != 1 || runs[0].Status != string(StatusFailed) {
+		t.Fatalf("mismatched legacy upgrade should fail closed: runs=%+v err=%v", runs, err)
+	}
+
+	// 2. Matching display name upgrades cleanly to the durable id: key and remains unmapped until explicitly verified.
+	now = now.Add(time.Minute)
+	var observedKeys []string
+	upgradeRunner := ManualRunner{
+		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return browserRuntimeFunc(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+				observedKeys = append(observedKeys, input.ProviderProfileKey)
+				return CollectionResult{
+					Status: StatusComplete, ObservedAt: now,
+					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: "id:durable-001", DisplayName: "Profile A"},
+					Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
+					Records:         []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"title_id":%q,"remaining_seconds":600}`, titleID))},
+				}, nil
+			})
+		},
+	}
+	runs, err = upgradeRunner.Run(ctx, connID)
+	if err != nil || len(runs) != 1 || runs[0].Status != string(StatusComplete) || runs[0].SnapshotsInserted != 1 {
+		t.Fatalf("matching legacy upgrade failed: runs=%+v err=%v", runs, err)
+	}
+	profiles, err := database.ReadQueries().ListProviderProfilesByConnection(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upgraded *sqlc.ProviderProfile
+	for i := range profiles {
+		if profiles[i].ExternalProfileKey == "id:durable-001" {
+			upgraded = &profiles[i]
+			break
+		}
+	}
+	if upgraded == nil || upgraded.DisplayName != "Profile A" || upgraded.ProfileID.Valid {
+		t.Fatalf("expected unmapped upgraded durable profile, got %+v", upgraded)
+	}
+
+	// 3. Subsequent sync runs only once using the durable id: key (retired legacy name: key is excluded),
+	// even if the durable profile's display name is later renamed.
+	now = now.Add(time.Minute)
+	if _, err := database.Write().ExecContext(ctx,
+		"UPDATE provider_profiles SET display_name = 'Profile A Renamed' WHERE connection_id = ? AND external_profile_key = 'id:durable-001'",
+		connID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	observedKeys = nil
+	runs, err = upgradeRunner.Run(ctx, connID)
+	if err != nil || len(runs) != 1 || runs[0].Status != string(StatusComplete) {
+		t.Fatalf("subsequent sync after durable rename should still run once: runs=%+v err=%v", runs, err)
+	}
+	if len(observedKeys) != 1 || observedKeys[0] != "id:durable-001" {
+		t.Fatalf("subsequent sync after durable rename collected unexpected profile keys: %v", observedKeys)
+	}
+}
+
+func TestManualRunnerDoesNotSuppressUnupgradedLegacyProfileByNameCollision(t *testing.T) {
+	ctx := t.Context()
+	database, connID, titleID := openSyncTestDB(t)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339)
+	clock := func() time.Time { return now }
+	q := database.WriteQueries()
+	if _, err := q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["progress"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed both an un-upgraded legacy name:Profile A row and an unrelated durable id: row
+	// that happens to share the same display name.
+	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+		ID: "legacy-profile", ConnectionID: connID, ExternalProfileKey: "name:Profile A",
+		DisplayName: "Profile A", CreatedAt: stamp, UpdatedAt: stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+		ID: "unrelated-durable", ConnectionID: connID, ExternalProfileKey: "id:unrelated-002",
+		DisplayName: "Profile A", CreatedAt: stamp, UpdatedAt: stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var observedKeys []string
+	runner := ManualRunner{
+		DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+		Runtime: func(sqlc.Connection) BrowserRuntime {
+			return browserRuntimeFunc(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+				observedKeys = append(observedKeys, input.ProviderProfileKey)
+				return CollectionResult{
+					Status: StatusComplete, ObservedAt: now,
+					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: input.ProviderProfileKey, DisplayName: "Profile A"},
+					Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
+					Records:         []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"title_id":%q,"remaining_seconds":600}`, titleID))},
+				}, nil
+			})
+		},
+	}
+	runs, err := runner.Run(ctx, connID)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("unrelated durable profile must not suppress un-upgraded legacy profile: runs=%+v err=%v", runs, err)
+	}
+	if !slices.Contains(observedKeys, "name:Profile A") || !slices.Contains(observedKeys, "id:unrelated-002") {
+		t.Fatalf("expected both legacy and unrelated durable keys to be collected, got %v", observedKeys)
+	}
+}
+
+func TestSinkIgnoresForgedOrUnverifiedLegacyProfileRetirement(t *testing.T) {
+	ctx := t.Context()
+	database, connID, _ := openSyncTestDB(t)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339)
+	clock := func() time.Time { return now }
+	q := database.WriteQueries()
+	if _, err := q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["progress"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+		ID: "legacy-profile", ConnectionID: connID, ExternalProfileKey: "name:Profile A",
+		DisplayName: "Profile A", CreatedAt: stamp, UpdatedAt: stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sink := NewLocalDBSyncSink(database, clock)
+	leases := NewLeaseManager(database, clock)
+	fence, _, err := leases.Acquire(ctx, connID, "worker-forged-test", 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = leases.Release(ctx, fence) }()
+
+	// 1. Forged retirement with mismatched display name must NOT retire name:Profile A.
+	if _, err := sink.Commit(ctx, fence, ValidatedBatch{
+		SyncRunID: "forged-mismatch", Capability: CapabilityProgress, Status: StatusPartial,
+		StartedAt: now, FinishedAt: now,
+		Assertion:               &PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
+		SnapshotProfileKey:      "id:durable-other",
+		RetiredLegacyProfileKey: "name:Profile A",
+		ProviderProfiles:        []ProviderProfileObservation{{ExternalProfileKey: "id:durable-other", DisplayName: "Profile B"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Forged retirement with non-durable target key must NOT retire name:Profile A.
+	now = now.Add(time.Minute)
+	if _, err := sink.Commit(ctx, fence, ValidatedBatch{
+		SyncRunID: "forged-nondurable", Capability: CapabilityProgress, Status: StatusPartial,
+		StartedAt: now, FinishedAt: now,
+		Assertion:               &PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
+		SnapshotProfileKey:      "name:Profile A",
+		RetiredLegacyProfileKey: "name:Profile A",
+		ProviderProfiles:        []ProviderProfileObservation{{ExternalProfileKey: "name:Profile A", DisplayName: "Profile A"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Forged retirement on a failed batch must NOT retire name:Profile A.
+	now = now.Add(time.Minute)
+	if _, err := sink.Commit(ctx, fence, ValidatedBatch{
+		SyncRunID: "forged-failed", Capability: CapabilityProgress, Status: StatusFailed,
+		StartedAt: now, FinishedAt: now,
+		SnapshotProfileKey:      "id:durable-001",
+		RetiredLegacyProfileKey: "name:Profile A",
+		Warnings:                []string{"provider_profile_unverified"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	profiles, err := database.ReadQueries().ListProviderProfilesByConnection(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := activeCollectionProfiles(profiles)
+	foundLegacy := false
+	for _, p := range active {
+		if p.ExternalProfileKey == "name:Profile A" {
+			foundLegacy = true
+			if p.SupersededByProfileKey.Valid {
+				t.Fatalf("legacy profile was unexpectedly retired: %+v", p)
+			}
+		}
+	}
+	if !foundLegacy {
+		t.Fatalf("expected legacy profile name:Profile A to remain active, got %+v", active)
 	}
 }

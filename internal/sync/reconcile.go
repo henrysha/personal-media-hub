@@ -60,6 +60,38 @@ type proposedRemoval struct {
 	PreviousRunID *string `json:"previous_run_id,omitempty"`
 }
 
+var collectorFailureReasons = map[string]string{
+	"provider_profile_unverified":  "active provider profile could not be verified.",
+	"ambiguous_profile":            "multiple matching provider profiles found.",
+	"profile_identity_mismatch":    "active provider profile does not match the expected profile.",
+	"provider_selectors_changed":   "provider page layout or selectors changed.",
+	"unexpected_empty_state":       "no records found and no empty-state marker was seen.",
+	EmptyDOMWarning:                "empty watchlist without a verified empty-state sentinel.",
+	"authenticated_marker_missing": "authenticated page marker was not found.",
+	"provider_page_blocked":        "provider page was blocked by an error or verification prompt.",
+	"collector_deadline_exceeded":  "collector timed out before finishing.",
+	"browser_operation_failed":     "browser operation failed during collection.",
+	"unsupported_history_date":     "unrecognized viewing history date format.",
+	"conflicting_empty_state":      "page reported both records and an empty-state marker.",
+	"unexpected_provider_origin":   "provider navigated to an unexpected origin.",
+	"tab_cleanup_failed":           "collector tab could not be closed cleanly.",
+}
+
+func failedHealthDetail(capability Capability, warnings []string) string {
+	prefix := "The provider collector failed"
+	if capability != "" {
+		prefix = fmt.Sprintf("%s collector failed", capability)
+	}
+	if len(warnings) == 0 {
+		return prefix + "."
+	}
+	code := strings.TrimSpace(warnings[0])
+	if reason, ok := collectorFailureReasons[code]; ok {
+		return fmt.Sprintf("%s (%s): %s", prefix, code, reason)
+	}
+	return fmt.Sprintf("%s (%s).", prefix, strings.Join(warnings, ", "))
+}
+
 func failBatch(batch *ValidatedBatch, state, code, detail string) {
 	batch.Status = StatusFailed
 	batch.HealthState = state
@@ -80,7 +112,10 @@ func prepareBatch(ctx context.Context, q *sqlc.Queries, batch *ValidatedBatch, k
 			batch.HealthState = "degraded"
 		}
 		if batch.HealthDetail == "" {
-			batch.HealthDetail = "The provider collector failed."
+			batch.HealthDetail = failedHealthDetail(batch.Capability, batch.Warnings)
+		}
+		if batch.SanitizedError == "" {
+			batch.SanitizedError = batch.HealthDetail
 		}
 	case StatusComplete, StatusPartial:
 		recordCount := len(batch.StagedRecords) + len(batch.WatchEvents) + len(batch.PlaybackSnapshots) + len(batch.WatchlistItems)

@@ -6,7 +6,7 @@ export const provider = {
     watchlist: 'https://www.netflix.com/browse/my-list',
   },
   profileMenu: '[data-uia="navigation+profile-menu+trigger"]',
-  profileOptions: 'button[data-uia^="profile-selector+tile-"], [data-uia="navigation+profile-menu"] a[href*="SwitchProfile"]',
+  profileOptions: 'button[data-uia^="profile-selector+tile-"], [data-uia="navigation+profile-menu"] a[href*="SwitchProfile"], [data-uia="navigation+profile-menu"] button[data-uia^="navigation+profile-menu+switch-profile-"]',
   more: 'button[data-uia="viewing-activity-page+show-more-btn"]:not([disabled])',
 };
 
@@ -17,14 +17,20 @@ export function inspectPage({ capability, profileOptions }) {
   const q = (selector, root = document) => root.querySelector(selector);
   const all = (selector, root = document) => [...root.querySelectorAll(selector)];
   const title = (el) => el?.textContent.trim() || '';
+  const history = capability === 'history';
   const isGate = !!q(manage);
   const trigger = q(profileTrigger);
   const avatar = trigger && q('img', trigger);
-  const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || '';
+  const viewedSubtitle = q('[data-uia="viewing-activity-page+header+nested-page-nav+title+TitleBlock+Subtitle"]');
+  const viewedProfile = title(viewedSubtitle)
+    .replace(/\s*님$/, '')
+    .replace(/^For\s+/i, '')
+    .trim();
+  const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || (history ? viewedProfile : '');
   const options = all(profileOptions).map((el, index) => ({
     index, name: q('img', el)?.getAttribute('alt')?.trim() || title(el),
     key: el.getAttribute('data-profile-guid') ||
-      el.getAttribute('data-uia')?.match(/^profile-selector\+tile-([\w-]+)$/)?.[1] ||
+      el.getAttribute('data-uia')?.match(/^(?:profile-selector\+tile-|navigation\+profile-menu\+switch-profile-)([\w-]+)$/)?.[1] ||
       (el.tagName === 'A' && URL.canParse(el.href) && new URL(el.href).searchParams.get('switchProfileGuid')) || '',
     selected: el.getAttribute('aria-current') === 'true' || el.getAttribute('aria-selected') === 'true',
   }));
@@ -34,15 +40,16 @@ export function inspectPage({ capability, profileOptions }) {
     !!q('input[type="password"]') ||
     (location.pathname === '/' && !q(profileTrigger) && !isGate);
 
-  const history = capability === 'history';
   const authenticated = !isGate && (!!q(profileTrigger) ||
-    (!history && !!q('[data-uia="my-netflix"]')) || (history && !!q('h1') && !!q(activity)));
+    (!history && !!q('[data-uia="my-netflix"]')) || (history && !!q('h1') && (!!q(activity) || !!viewedSubtitle)));
   const expected = history ? /^\/(?:viewingactivity|settings\/viewed)(?:\/|$)/ :
     capability === 'watchlist' ? /^\/browse\/my-list\/?$/ : /^\/(?:browse(?:\/my-list)?|my-netflix)\/?$/;
   const profileKey = isGate ? '' : activeKey || selected[0]?.key || '';
   const profileAmbiguous = selected.length > 1 || !!(!isGate && selected[0] &&
     (selected[0].name !== profile || activeKey && selected[0].key && selected[0].key !== activeKey));
+  const noProfileMenu = history && !trigger && !!viewedSubtitle;
   const page = { signedOut, authenticated, profile, profileKey, profileAmbiguous, gate: isGate, options,
+    noProfileMenu,
     profileRoster: isGate || !!q('[data-uia="navigation+profile-menu"]') && options.length > 0 };
   if (signedOut || isGate || !expected.test(location.pathname)) return page;
 
@@ -50,9 +57,12 @@ export function inspectPage({ capability, profileOptions }) {
     page.rows = all(activity).map((el) => {
       const link = q('a[href*="/title/"]', el);
       const id = link?.href.match(/^https:\/\/www\.netflix\.com\/title\/(\d+)(?:[/?#]|$)/)?.[1];
-      const rawTitle = title(link);
+      const rawTitle = title(link) ||
+        (id && link?.matches('[data-uia="viewing-activity-page+list-item+description+title-link"]') ? 'Netflix Title ' + id : '');
       const episode = rawTitle.match(/^(.+):\s*(?:Season\s+\d+|시즌\s*\d+|Limited Series|Part\s+\d+):\s*".+"$/i);
-      const date = title(q('.date', el));
+      const desc = q('[data-uia="viewing-activity-page+list-item+description"]', el);
+      const date = title(q('.date', el)) ||
+        (desc ? all('span', desc).map(title).find((t) => /^\d{1,4}[./-]\s*\d{1,2}[./-]\s*\d{1,4}\.?$/.test(t)) || '' : '');
       if (!rawTitle || !id || !date) return null;
       return {
         title: episode?.[1] || rawTitle,
@@ -71,7 +81,7 @@ export function inspectPage({ capability, profileOptions }) {
   const watchlist = capability === 'watchlist';
   const card = watchlist ? 'standard-card' : 'progress-card';
   const heading = watchlist ? /^(?:My List|내가 찜한 리스트)$/i :
-    /^(?:Continue Watching(?: for .+)?|시청 중인 콘텐츠)$/i;
+    /^(?:Continue Watching(?: for .+)?|(?:.+?\s*님이\s*)?시청 중인 콘텐츠)$/i;
   const scope = all('[data-uia^="carousel-row-section-"]').find((section) =>
     all('h1,h2,h3,h4', section).some((el) => heading.test(title(el))));
   page.rows = (scope ? all('[data-uia="' + card + '"]', scope) : []).map((el) => {

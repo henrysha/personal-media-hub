@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head><title>Browse Apple TV Shows and Movies</title></head>
+<body>
+  <header data-testid="header">
+    <div data-testid="auth-content">
+      <button data-testid="popover-menu-trigger" type="button" aria-label="My Account">
+        <img data-testid="menu-avatar" src="/placeholder-avatar.png" />
+      </button>
+      <div data-testid="popover-menu">
+        <div data-testid="popover-menu-list" role="menu">
+          <div data-testid="popover-menu-group" role="group">
+            <div data-testid="popover-menu-item-menu-item-00000000000000000000000000000001" role="presentation">
+              <button data-testid="popover-menu-item-button" role="menuitem" aria-label="Profile A" type="button">
+                <img data-testid="menu-item-avatar" src="/placeholder-avatar.png" />
+                <div class="menu-item__label--primary">Profile A</div>
+                <div class="menu-item__active"><svg class="checkmark-circle-fill-custom"></svg></div>
+              </button>
+            </div>
+            <div data-testid="popover-menu-item-menu-item-00000000000000000000000000000002" role="presentation">
+              <button data-testid="popover-menu-item-button" role="menuitem" aria-label="Profile B" type="button">
+                <img data-testid="menu-item-avatar" src="/placeholder-avatar-b.png" />
+                <div class="menu-item__label--primary">Profile B</div>
+                <svg class="lock-icon"></svg>
+              </button>
+            </div>
+          </div>
+          <div data-testid="popover-menu-group" role="group">
+            <div data-testid="popover-menu-item-signout" role="presentation">
+              <button data-testid="popover-menu-item-button" role="menuitem" type="button">Sign Out</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main data-testid="main">
+    <section data-testid="section-container">
+      <div class="rich-lockup-shelf-header">
+        <h2 data-testid="header-title">Continue Watching on Apple TV</h2>
+      </div>
+      <ul>
+        <li class="lockup">
+          <a href="https://tv.apple.com/us/episode/sample-episode-one/umc.cmc.sampleep000000000001?showId=umc.cmc.sampleshow0000000001">
+            <span>Sample Sci-Fi Series, Sample Episode One, S1, E2, 28 min left</span>
+            <div class="progress-and-attribution">S1, E2 · 28m</div>
+          </a>
+        </li>
+        <li class="lockup">
+          <a href="https://tv.apple.com/us/show/sample-thriller/umc.cmc.sampleshow0000000002">
+            <span>Sample Thriller</span>
+            <div class="progress-and-attribution">In Watchlist</div>
+          </a>
+        </li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

@@ -21,7 +21,7 @@ export function inspectPage({ capability }) {
   if (capability === 'history' && /^\/gp\/video\/settings\/watch-history\/?$/.test(location.pathname)) {
     page.rows = all('[data-automation-id="watch-history"] [data-testid="activity-history-items"] li[data-automation-id^="wh-item-"]').map((el) => {
       const gti = el.getAttribute('data-automation-id').match(/^wh-item-(amzn1\.dv\.gti\.[\da-f-]+)$/i)?.[1];
-      const link = q('a[href*="/gp/video/detail/"]', el);
+      const link = all('a[href*="/gp/video/detail/"]', el).find((a) => text(a)) || q('a[href*="/gp/video/detail/"]', el);
       const date = text(q(':scope > [data-automation-id^="wh-date-"]', el.parentElement.parentElement));
       const id = asin(link);
       return gti && id && text(link) && date ? {
@@ -33,7 +33,7 @@ export function inspectPage({ capability }) {
   if (capability === 'watchlist' && /^\/gp\/video\/mystuff\/watchlist\/?$/.test(location.pathname)) {
     // A populated grid does not establish that lazy loading is complete.
     page.partial = true;
-    page.rows = all('[data-testid="watchlist-grid"] [data-testid="card"]').map((el) => {
+    page.rows = all('[data-testid="watchlist-grid"] [data-testid="card"], [data-testid="grid-container"] [data-testid="card"]').map((el) => {
       const id = asin(q('a[href*="/gp/video/detail/"]', el));
       const title = el.getAttribute('data-card-title')?.trim();
       const type = el.getAttribute('data-card-entity-type');

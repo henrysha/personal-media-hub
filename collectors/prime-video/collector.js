@@ -23,7 +23,7 @@ function inspectPage({ capability }) {
   if (capability === 'history' && /^\/gp\/video\/settings\/watch-history\/?$/.test(location.pathname)) {
     page.rows = all('[data-automation-id="watch-history"] [data-testid="activity-history-items"] li[data-automation-id^="wh-item-"]').map((el) => {
       const gti = el.getAttribute('data-automation-id').match(/^wh-item-(amzn1\.dv\.gti\.[\da-f-]+)$/i)?.[1];
-      const link = q('a[href*="/gp/video/detail/"]', el);
+      const link = all('a[href*="/gp/video/detail/"]', el).find((a) => text(a)) || q('a[href*="/gp/video/detail/"]', el);
       const date = text(q(':scope > [data-automation-id^="wh-date-"]', el.parentElement.parentElement));
       const id = asin(link);
       return gti && id && text(link) && date ? {
@@ -35,7 +35,7 @@ function inspectPage({ capability }) {
   if (capability === 'watchlist' && /^\/gp\/video\/mystuff\/watchlist\/?$/.test(location.pathname)) {
     // A populated grid does not establish that lazy loading is complete.
     page.partial = true;
-    page.rows = all('[data-testid="watchlist-grid"] [data-testid="card"]').map((el) => {
+    page.rows = all('[data-testid="watchlist-grid"] [data-testid="card"], [data-testid="grid-container"] [data-testid="card"]').map((el) => {
       const id = asin(q('a[href*="/gp/video/detail/"]', el));
       const title = el.getAttribute('data-card-title')?.trim();
       const type = el.getAttribute('data-card-entity-type');
@@ -112,7 +112,9 @@ function profileIssue(snapshot, input, requireRoster = false) {
   if (!name || (expectedName && expectedName !== name)) {
     return "provider_profile_unverified";
   }
-  if (key && key !== observedProfileKey(snapshot)) return "profile_identity_mismatch";
+  const observed = observedProfileKey(snapshot);
+  const legacyNameUpgrade = key.startsWith("name:") && observed.startsWith("id:") && key.slice(5) === name;
+  if (key && key !== observed && !legacyNameUpgrade) return "profile_identity_mismatch";
   if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
   return "";
 }
@@ -219,9 +221,19 @@ async function collect(input, browser) {
     if (!trusted(destination)) throw Error('unexpected navigation target');
     await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
   };
+  let verifiedHomeProfile = null;
   const inspect = async () => {
     url = await bounded(async () => tab.url());
     snapshot = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    // Subpages like Netflix /settings/viewed render no profile switcher menu or
+    // durable GUID, only the active profile's display name. If we already verified
+    // the full roster and durable key on provider.home and the subpage confirms the
+    // exact same display name, carry forward the verified roster & key.
+    if (verifiedHomeProfile && snapshot.noProfileMenu && snapshot.authenticated &&
+        snapshot.profile?.trim() === verifiedHomeProfile.name && !snapshot.profileAmbiguous) {
+      snapshot.profileRoster = true;
+      if (!snapshot.profileKey && verifiedHomeProfile.key) snapshot.profileKey = verifiedHomeProfile.key;
+    }
     return snapshot;
   };
   const pause = () => bounded(() => browser.sleep(200));
@@ -268,11 +280,13 @@ async function collect(input, browser) {
     await inspectProfileMenu();
   }
 
+  const paginationReserveMs = Math.min(8000, Math.floor(input.timeoutMs / 4));
   async function paginate() {
     if ((!provider.more && !provider.scroll) || !snapshot.rows?.length) return;
     // Compare the actual rows after each append. An unchanged page with a
     // remaining control stays partial. Never turn a stalled load into removals.
     while (snapshot.more && snapshot.rows.length < maxItems(input)) {
+      if (end - Date.now() <= paginationReserveMs) return;
       const priorLength = snapshot.rows.length;
       const prior = JSON.stringify(snapshot.rows);
       const control = tab.locator(provider.more || provider.scroll).first();
@@ -300,6 +314,7 @@ async function collect(input, browser) {
     await goto(needsHome ? provider.home : target);
     await selectProfile();
     if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
+      verifiedHomeProfile = { name: snapshot.profile?.trim() || '', key: snapshot.profileKey?.trim() || '' };
       identity = { ...input, profileName: snapshot.profile,
         provider_profile_key: observedProfileKey(snapshot) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;

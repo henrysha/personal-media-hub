@@ -5,7 +5,7 @@ export const provider = {
     watchlist: 'https://www.hbomax.com/my-stuff',
   },
   profileMenu: '[data-testid="profile_button"]',
-  profileOptions: '[role="menu"] [role="menuitemradio"], [data-testid="profile-select"] [role="button"]',
+  profileOptions: '[role="menu"] [role="menuitemradio"], [data-testid="profile-select"] [role="button"], [data-testid="drop-down-menu"] button, [data-testid="drop-down-menu"] [data-testid="profile_icon"]',
 };
 
 export function inspectPage({ capability, profileOptions }) {
@@ -15,9 +15,10 @@ export function inspectPage({ capability, profileOptions }) {
   const nav = q('[data-testid="navigationMenu"]');
   const button = nav && q('[data-testid="profile_button"]', nav);
   const options = all(profileOptions).map((el, index) => ({
-    index, name: clean(q('img[alt]', el)?.getAttribute('alt') || el.textContent),
+    index, name: clean(q('img[alt]', el)?.getAttribute('alt') || el.getAttribute('aria-label') || el.textContent),
     key: el.getAttribute('data-profile-id') || '',
-    selected: el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-current') === 'true',
+    selected: el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-current') === 'true' ||
+      (el.tagName === 'BUTTON' && !!el.closest('[data-testid="drop-down-menu"]')),
   }));
   const selected = options.filter((option) => option.selected);
   const activeKey = button?.getAttribute('data-profile-id');
@@ -61,15 +62,16 @@ export function inspectPage({ capability, profileOptions }) {
       return key && title ? { title, external_title_id: key, external_item_key: key } : null;
     }
     const key = url.pathname.match(/^\/video\/watch\/([a-f0-9-]{36})\/?$/i)?.[1];
-    const episode = label.match(/^Watch (.+?)\.\s*Season (\d+), Episode (\d+):\s*(.+?)(?:\. Row|$)/i);
-    if (!key || !label.startsWith('Watch ')) return null;
+    const cleaned = label.replace(/^(?:Watch|Resume|Continue)\s+/i, '');
+    const episode = cleaned.match(/^(.+?)\.\s*Season (\d+), Episode (\d+):\s*(.+?)(?:\.\s*(?:Row\b|Column\b|[A-Za-z]+\s+\d+\s+of\s+\d+)|$)/i);
+    if (!key || !cleaned) return null;
     if (episode) {
       return {
         title: episode[1], external_episode_id: key,
         season_number: Number(episode[2]), episode_number: Number(episode[3]),
       };
     }
-    return { title: label.slice('Watch '.length).split('. Row ')[0], external_title_id: key };
+    return { title: cleaned.split(/\.\s+(?:Row\b|Column\b|[A-Za-z]+\s+\d+\s+of\s+\d+)/i)[0], external_title_id: key };
   });
   return page;
 }

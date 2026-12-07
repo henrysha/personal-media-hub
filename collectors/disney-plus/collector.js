@@ -23,7 +23,7 @@ function inspectPage({ capability }) {
 
   if (capability === 'watchlist') {
     if (!/\/browse\/watchlist\/?$/.test(location.pathname)) {
-      page.watchlistURL = nav && q('a[href="/browse/watchlist"]', nav)?.href;
+      page.watchlistURL = nav && (q('a[href="/browse/watchlist"]', nav) || q('a[href$="/browse/watchlist"]', nav))?.href;
       return page;
     }
     const grid = q('main [data-testid="set-grid"]');
@@ -39,23 +39,41 @@ function inspectPage({ capability }) {
   }
 
   if (!/\/home\/?$/.test(location.pathname)) return page;
-  const section = all('[data-testid="set-section"]').find((el) =>
-    all('h1,h2,h3,h4', el).some((heading) => /^(?:Continue Watching|시청 중인 콘텐츠)$/i.test(text(heading))));
+  const isCWHeading = (heading) => /^(?:Continue Watching|시청 중인 콘텐츠)$/i.test(text(heading));
+  const section = all('[data-testid="set"], [data-testid="set-section"]').find((el) =>
+    all('h1,h2,h3,h4', el).some(isCWHeading));
+  const directText = (el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).filter(Boolean).join(' ');
+  const parseRemaining = (raw) => {
+    if (!raw || !/(?:남음|left)/i.test(raw)) return undefined;
+    const hm = raw.match(/^(?:(\d+)\s*(?:시간|hr?s?)\s*)?(\d+)\s*(?:분|m(?:in(?:utes?)?)?)\s*(?:남음|left)$/i);
+    if (hm) return (Number(hm[1] || 0) * 60 + Number(hm[2])) * 60;
+    const hOnly = raw.match(/^(\d+)\s*(?:시간|hr?s?)\s*(?:남음|left)$/i);
+    if (hOnly) return Number(hOnly[1]) * 3600;
+    return undefined;
+  };
   page.rows = (section ? all('[data-testid="set-item"]', section) : []).map((el) => {
     const metadata = el.nextElementSibling?.matches('[data-testid="cw-set-item-metadata"]') && el.nextElementSibling;
-    const [remaining, title, episode] = metadata ? all('span', metadata).map(text) : [];
+    const leafDivs = metadata ? all('div', metadata).map(directText).filter(Boolean) : [];
+    const spans = metadata ? all('span', metadata).map(text).filter(Boolean) : [];
+    let remaining, title, episode;
+    if (leafDivs.length >= 2) {
+      [remaining, title] = leafDivs;
+      episode = spans[0] || '';
+    } else {
+      [remaining, title, episode] = metadata ? all('span', metadata).map(text) : [];
+    }
     const key = id(metadata, 'browse/entity-');
     const playbackID = id(el, 'play/');
     const progress = q('progress[value]', el);
     if (!key || !playbackID || !title || !progress) return null;
-    const minutes = remaining?.match(/^(\d+)\s*(?:분 남음|min(?:utes?)? left)$/i)?.[1];
+    const remainingSeconds = parseRemaining(remaining);
     const hasEpisode = /(?:시즌\s*\d+|season\s*\d+|\bS\d+\b)/i.test(episode || '');
     const fraction = progress.value / progress.max;
     // Rounded minutes remaining and a bar do not reveal exact seconds played.
     return {
       title, external_title_id: key,
       ...(hasEpisode ? { external_episode_id: playbackID } : {}),
-      ...(minutes ? { remaining_seconds: Number(minutes) * 60 } : {}),
+      ...(remainingSeconds !== undefined ? { remaining_seconds: remainingSeconds } : {}),
       progress_percent: fraction * 100,
     };
   });
@@ -128,7 +146,9 @@ function profileIssue(snapshot, input, requireRoster = false) {
   if (!name || (expectedName && expectedName !== name)) {
     return "provider_profile_unverified";
   }
-  if (key && key !== observedProfileKey(snapshot)) return "profile_identity_mismatch";
+  const observed = observedProfileKey(snapshot);
+  const legacyNameUpgrade = key.startsWith("name:") && observed.startsWith("id:") && key.slice(5) === name;
+  if (key && key !== observed && !legacyNameUpgrade) return "profile_identity_mismatch";
   if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
   return "";
 }
@@ -235,9 +255,19 @@ async function collect(input, browser) {
     if (!trusted(destination)) throw Error('unexpected navigation target');
     await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
   };
+  let verifiedHomeProfile = null;
   const inspect = async () => {
     url = await bounded(async () => tab.url());
     snapshot = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    // Subpages like Netflix /settings/viewed render no profile switcher menu or
+    // durable GUID, only the active profile's display name. If we already verified
+    // the full roster and durable key on provider.home and the subpage confirms the
+    // exact same display name, carry forward the verified roster & key.
+    if (verifiedHomeProfile && snapshot.noProfileMenu && snapshot.authenticated &&
+        snapshot.profile?.trim() === verifiedHomeProfile.name && !snapshot.profileAmbiguous) {
+      snapshot.profileRoster = true;
+      if (!snapshot.profileKey && verifiedHomeProfile.key) snapshot.profileKey = verifiedHomeProfile.key;
+    }
     return snapshot;
   };
   const pause = () => bounded(() => browser.sleep(200));
@@ -284,11 +314,13 @@ async function collect(input, browser) {
     await inspectProfileMenu();
   }
 
+  const paginationReserveMs = Math.min(8000, Math.floor(input.timeoutMs / 4));
   async function paginate() {
     if ((!provider.more && !provider.scroll) || !snapshot.rows?.length) return;
     // Compare the actual rows after each append. An unchanged page with a
     // remaining control stays partial. Never turn a stalled load into removals.
     while (snapshot.more && snapshot.rows.length < maxItems(input)) {
+      if (end - Date.now() <= paginationReserveMs) return;
       const priorLength = snapshot.rows.length;
       const prior = JSON.stringify(snapshot.rows);
       const control = tab.locator(provider.more || provider.scroll).first();
@@ -316,6 +348,7 @@ async function collect(input, browser) {
     await goto(needsHome ? provider.home : target);
     await selectProfile();
     if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
+      verifiedHomeProfile = { name: snapshot.profile?.trim() || '', key: snapshot.profileKey?.trim() || '' };
       identity = { ...input, profileName: snapshot.profile,
         provider_profile_key: observedProfileKey(snapshot) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;

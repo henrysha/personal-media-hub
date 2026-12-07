@@ -431,6 +431,11 @@ UPDATE provider_profiles
 SET last_complete_watchlist_at = ?, last_complete_watchlist_lease_token = ?, last_complete_watchlist_commit_seq = ?
 WHERE id = ?;
 
+-- name: MarkProviderProfileSuperseded :exec
+UPDATE provider_profiles
+SET superseded_by_profile_key = ?, updated_at = ?
+WHERE connection_id = ? AND external_profile_key = ?;
+
 -- name: SetSyncReviewResolution :execrows
 UPDATE import_records SET match_status = ?, matched_title_id = ?, matched_episode_id = ?, resolved_at = ?
 WHERE id = ? AND sync_run_id IS NOT NULL AND match_status = 'needs_review';
