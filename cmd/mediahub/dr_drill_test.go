@@ -275,3 +275,107 @@ func verifyDrillDB(t *testing.T, database *sql.DB) {
 		}
 	}
 }
+
+func TestOfflineCLIRestoreIntoPre0012Database(t *testing.T) {
+	ctx := t.Context()
+
+	// 1. Create a current-schema source DB with a superseded legacy profile and export a JSON archive.
+	srcDir := t.TempDir()
+	src, err := db.Open(ctx, db.Options{
+		DataDir: srcDir, DatabasePath: filepath.Join(srcDir, "db", "media.sqlite"), AutoMigrate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const now = "2026-12-07T18:00:00Z"
+	if _, err := src.Write().ExecContext(ctx, `
+		INSERT INTO connections (id, provider_id, adapter, enabled, browser_profile_ref, enabled_capabilities, health_state, health_detail, created_at, updated_at)
+		VALUES ('conn-1', 'apple-tv-plus', 'aside', 1, 'profile-ref', '["progress"]', 'healthy', '', ?, ?);
+		INSERT INTO provider_profiles (id, connection_id, external_profile_key, display_name, is_kids, is_shared, created_at, updated_at, superseded_by_profile_key)
+		VALUES
+			('pp-legacy',  'conn-1', 'name:Profile A', 'Profile A', 0, 0, ?, ?, 'id:durable-001'),
+			('pp-durable', 'conn-1', 'id:durable-001', 'Profile A', 0, 0, ?, ?, NULL);
+	`, now, now, now, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := backup.Export(ctx, src.Read(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Close()
+	archiveBytes, err := json.Marshal(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "current-export.json")
+	if err := os.WriteFile(archivePath, archiveBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Create an existing destination DB rolled back to pre-0012 schema (without superseded_by_profile_key)
+	// containing a distinct pre-restore setting sentinel.
+	dstDataDir := filepath.Join(t.TempDir(), "data")
+	dstPath := filepath.Join(dstDataDir, "db", "media.sqlite")
+	dst, err := db.Open(ctx, db.Options{DataDir: dstDataDir, DatabasePath: dstPath, AutoMigrate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.Write().ExecContext(ctx, `
+		ALTER TABLE provider_profiles DROP COLUMN superseded_by_profile_key;
+		DELETE FROM schema_migrations WHERE version = '0012_provider_profile_supersession.sql';
+		INSERT OR REPLACE INTO settings (key, value_json, updated_at) VALUES ('timezone', '"Pacific/Honolulu"', ?);
+	`, now); err != nil {
+		t.Fatal(err)
+	}
+	dst.Close()
+
+	// 3. Run offline CLI restore against the existing pre-0012 DB.
+	var stdout, stderr bytes.Buffer
+	code := run(ctx, []string{"restore", archivePath}, testEnv(map[string]string{
+		"DATA_DIR": dstDataDir,
+	}), testSPA, nil, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("offline CLI restore into pre-0012 DB failed (code=%d): stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+
+	// 4. Verify the restored DB was migrated and contains the restored supersession column value.
+	restored, err := db.Open(ctx, db.Options{DataDir: dstDataDir, DatabasePath: dstPath, AutoMigrate: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	var gotSuperseded sql.NullString
+	if err := restored.Read().QueryRowContext(ctx,
+		"SELECT superseded_by_profile_key FROM provider_profiles WHERE id = 'pp-legacy'",
+	).Scan(&gotSuperseded); err != nil {
+		t.Fatal(err)
+	}
+	if !gotSuperseded.Valid || gotSuperseded.String != "id:durable-001" {
+		t.Fatalf("restored superseded_by_profile_key = %+v, want id:durable-001", gotSuperseded)
+	}
+
+	// 5. Verify the pre-restore rollback snapshot preserved the untouched pre-0012 database.
+	snapshots, err := backup.List(filepath.Join(dstDataDir, "backups"))
+	if err != nil || len(snapshots) != 1 {
+		t.Fatalf("rollback snapshots = %+v, err = %v, want 1", snapshots, err)
+	}
+	rollbackPath := filepath.Join(dstDataDir, "backups", snapshots[0].Filename)
+	rollback, err := db.Open(ctx, db.Options{DataDir: t.TempDir(), DatabasePath: rollbackPath, AutoMigrate: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback.Close()
+	rollbackDB := rollback.Read()
+	var migCount int
+	if err := rollbackDB.QueryRowContext(ctx,
+		"SELECT count(*) FROM schema_migrations WHERE version = '0012_provider_profile_supersession.sql'",
+	).Scan(&migCount); err != nil || migCount != 0 {
+		t.Fatalf("rollback snapshot should preserve pre-0012 schema: migCount=%d err=%v", migCount, err)
+	}
+	var tz string
+	if err := rollbackDB.QueryRowContext(ctx,
+		"SELECT value_json FROM settings WHERE key = 'timezone'",
+	).Scan(&tz); err != nil || tz != `"Pacific/Honolulu"` {
+		t.Fatalf("rollback snapshot timezone = %q, err = %v, want Pacific/Honolulu", tz, err)
+	}
+}

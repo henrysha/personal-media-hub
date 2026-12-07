@@ -366,7 +366,7 @@ func runRestore(ctx context.Context, args []string, getenv func(string) string, 
 		return 1
 	}
 	defer database.Close()
-	snapshot, err := prepared.Apply(ctx, database, cfg.BackupDir, nil)
+	snapshot, err := prepared.ApplyOffline(ctx, database, cfg.BackupDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "restore: %v\n", err)
 		return 1

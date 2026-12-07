@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -338,4 +339,105 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestInternalSyncResults_RejectsLegacyRetirementOverHTTP(t *testing.T) {
+	const ingestToken = "test-sync-ingest-token-with-sufficient-entropy-1234"
+	currentTime := time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return currentTime }
+
+	srv, _ := newTestServer(t, func(opts *ServerOptions) {
+		opts.SyncIngestToken = ingestToken
+		opts.Now = clock
+	})
+	connID, _ := seedSyncConnectionForAPI(t, srv, currentTime)
+	stamp := currentTime.Format(time.RFC3339)
+	if _, err := srv.db.Write().ExecContext(context.Background(), `
+		INSERT INTO provider_profiles (id, connection_id, external_profile_key, display_name, is_kids, is_shared, created_at, updated_at)
+		VALUES ('pp-legacy', ?, 'name:Profile A', 'Profile A', 0, 0, ?, ?)
+	`, connID, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+
+	leases := syncpkg.NewLeaseManager(srv.db, clock)
+	fence, _, err := leases.Acquire(context.Background(), connID, "remote-worker", 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. An HTTP ingest payload attempting to pass retired_legacy_profile_key must be rejected (400).
+	forgedBody, err := json.Marshal(map[string]any{
+		"fence": fence,
+		"batch": map[string]any{
+			"sync_run_id":                "http-forged-retire",
+			"capability":                 "watchlist",
+			"started_at":                 currentTime.Add(-time.Second),
+			"finished_at":                currentTime,
+			"status":                     "partial",
+			"snapshot_profile_key":       "id:durable-001",
+			"retired_legacy_profile_key": "name:Profile A",
+			"assertion": map[string]any{
+				"authenticated_marker_seen": true,
+				"observed_url":              "https://tv.apple.com/",
+			},
+			"provider_profiles": []map[string]any{
+				{"external_profile_key": "id:durable-001", "display_name": "Profile A"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := newLocalRequest(http.MethodPost, syncpkg.InternalSyncResultsPath, string(forgedBody))
+	ts, sig, err := syncpkg.SignSyncRequest(ingestToken, currentTime, http.MethodPost, syncpkg.InternalSyncResultsPath, forgedBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(syncpkg.HeaderSyncTimestamp, ts)
+	req.Header.Set(syncpkg.HeaderSyncSignature, sig)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("forged retired_legacy_profile_key status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. A valid HTTP ingest payload upserting a same-name durable profile must still leave name:Profile A un-retired.
+	validBody, err := json.Marshal(syncpkg.SyncIngestRequest{
+		Fence: fence,
+		Batch: syncpkg.ValidatedBatch{
+			SyncRunID:          "http-valid-same-name",
+			Capability:         syncpkg.CapabilityWatchlist,
+			StartedAt:          currentTime.Add(-time.Second),
+			FinishedAt:         currentTime,
+			Status:             syncpkg.StatusPartial,
+			SnapshotProfileKey: "id:durable-001",
+			Assertion:          &syncpkg.PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
+			ProviderProfiles:   []syncpkg.ProviderProfileObservation{{ExternalProfileKey: "id:durable-001", DisplayName: "Profile A"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req2 := newLocalRequest(http.MethodPost, syncpkg.InternalSyncResultsPath, string(validBody))
+	ts2, sig2, err := syncpkg.SignSyncRequest(ingestToken, currentTime, http.MethodPost, syncpkg.InternalSyncResultsPath, validBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req2.Header.Set(syncpkg.HeaderSyncTimestamp, ts2)
+	req2.Header.Set(syncpkg.HeaderSyncSignature, sig2)
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("valid HTTP ingest status = %d, want 200 (body=%s)", rec2.Code, rec2.Body.String())
+	}
+
+	var superseded sql.NullString
+	if err := srv.db.Read().QueryRowContext(context.Background(),
+		"SELECT superseded_by_profile_key FROM provider_profiles WHERE id = 'pp-legacy'",
+	).Scan(&superseded); err != nil {
+		t.Fatal(err)
+	}
+	if superseded.Valid {
+		t.Fatalf("HTTP ingest unexpectedly retired legacy profile: %+v", superseded)
+	}
 }

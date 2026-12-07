@@ -208,20 +208,51 @@ func (p *PreparedRestore) Apply(ctx context.Context, live *db.DB, dir string, au
 		if err != nil {
 			return fmt.Errorf("create pre-restore snapshot: %w", err)
 		}
-		profiles, err := existingProfiles(ctx, tx)
-		if err != nil {
-			return err
-		}
-		sessions, err := existingSessions(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := replaceTables(ctx, tx, p.archive, profiles); err != nil {
-			return err
-		}
-		return reconcileSessions(ctx, tx, p.archive, profiles, sessions)
+		return p.replaceInTx(ctx, tx)
 	})
 	return info, err
+}
+
+// ApplyOffline secures a pre-restore rollback snapshot of an existing database
+// before running pending schema migrations, then restores the archive rows.
+func (p *PreparedRestore) ApplyOffline(ctx context.Context, live *db.DB, dir string) (SnapshotInfo, error) {
+	scope, err := instanceID(ctx, live)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	var info SnapshotInfo
+	if err := live.WithWriteTx(ctx, func(ctx context.Context, _ *sql.Tx) error {
+		var err error
+		info, err = snapshotAt(ctx, live.Read(), dir, "", scope, rollbackSeries, nil, time.Now().UTC())
+		if err != nil {
+			return fmt.Errorf("create pre-restore snapshot: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return SnapshotInfo{}, err
+	}
+	if err := live.Migrate(ctx); err != nil {
+		return SnapshotInfo{}, fmt.Errorf("migrate database before restore: %w", err)
+	}
+	err = live.WithWriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return p.replaceInTx(ctx, tx)
+	})
+	return info, err
+}
+
+func (p *PreparedRestore) replaceInTx(ctx context.Context, tx *sql.Tx) error {
+	profiles, err := existingProfiles(ctx, tx)
+	if err != nil {
+		return err
+	}
+	sessions, err := existingSessions(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := replaceTables(ctx, tx, p.archive, profiles); err != nil {
+		return err
+	}
+	return reconcileSessions(ctx, tx, p.archive, profiles, sessions)
 }
 
 func decodeArchive(payload []byte) (Archive, error) {

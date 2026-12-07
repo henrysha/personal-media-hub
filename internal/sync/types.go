@@ -204,7 +204,7 @@ type ValidatedBatch struct {
 	ReleaseLease       bool                          `json:"release_lease"`
 	Assertion               *PageAssertion                `json:"assertion,omitempty"`
 	SnapshotProfileKey      string                        `json:"snapshot_profile_key,omitempty"`
-	RetiredLegacyProfileKey string                        `json:"retired_legacy_profile_key,omitempty"`
+	RetiredLegacyProfileKey string                        `json:"-"`
 	WatchEvents             []WatchEventObservation       `json:"watch_events,omitempty"`
 	ProviderProfiles   []ProviderProfileObservation  `json:"provider_profiles,omitempty"`
 	StagedRecords      []StagedObservation           `json:"staged_records,omitempty"`
