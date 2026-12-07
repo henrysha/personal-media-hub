@@ -144,10 +144,9 @@ func (f LeaseFence) Validate() error {
 
 // ProviderProfileObservation describes a provider profile observed during a sync run.
 type ProviderProfileObservation struct {
-	ExternalProfileKey  string `json:"external_profile_key"`
-	DisplayName         string `json:"display_name"`
-	IsKids              bool   `json:"is_kids"`
-	SupersededLegacyKey string `json:"superseded_legacy_key,omitempty"`
+	ExternalProfileKey string `json:"external_profile_key"`
+	DisplayName        string `json:"display_name"`
+	IsKids             bool   `json:"is_kids"`
 }
 
 // StagedObservation is a schema-validated observation staged into import_records under a sync_run.
@@ -203,9 +202,10 @@ type ValidatedBatch struct {
 	Warnings           []string                      `json:"warnings,omitempty"`
 	SanitizedError     string                        `json:"sanitized_error,omitempty"`
 	ReleaseLease       bool                          `json:"release_lease"`
-	Assertion          *PageAssertion                `json:"assertion,omitempty"`
-	SnapshotProfileKey string                        `json:"snapshot_profile_key,omitempty"`
-	WatchEvents        []WatchEventObservation       `json:"watch_events,omitempty"`
+	Assertion               *PageAssertion                `json:"assertion,omitempty"`
+	SnapshotProfileKey      string                        `json:"snapshot_profile_key,omitempty"`
+	RetiredLegacyProfileKey string                        `json:"retired_legacy_profile_key,omitempty"`
+	WatchEvents             []WatchEventObservation       `json:"watch_events,omitempty"`
 	ProviderProfiles   []ProviderProfileObservation  `json:"provider_profiles,omitempty"`
 	StagedRecords      []StagedObservation           `json:"staged_records,omitempty"`
 	PlaybackSnapshots  []PlaybackSnapshotObservation `json:"playback_snapshots,omitempty"`

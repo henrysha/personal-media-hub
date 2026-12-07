@@ -293,11 +293,11 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 			return errors.New("collector returned a different profile")
 		}
 		batch.SnapshotProfileKey = key
-		obs := *profile
+		batch.RetiredLegacyProfileKey = ""
 		if legacyUpgrade {
-			obs.SupersededLegacyKey = expected
+			batch.RetiredLegacyProfileKey = expected
 		}
-		batch.ProviderProfiles = append(batch.ProviderProfiles, obs)
+		batch.ProviderProfiles = append(batch.ProviderProfiles, *profile)
 	}
 
 	for i, raw := range result.Records {

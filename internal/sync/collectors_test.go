@@ -653,3 +653,86 @@ func TestManualRunnerDoesNotSuppressUnupgradedLegacyProfileByNameCollision(t *te
 		t.Fatalf("expected both legacy and unrelated durable keys to be collected, got %v", observedKeys)
 	}
 }
+
+func TestSinkIgnoresForgedOrUnverifiedLegacyProfileRetirement(t *testing.T) {
+	ctx := t.Context()
+	database, connID, _ := openSyncTestDB(t)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339)
+	clock := func() time.Time { return now }
+	q := database.WriteQueries()
+	if _, err := q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
+		ID: connID, EnabledCapabilities: `["progress"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
+		ID: "legacy-profile", ConnectionID: connID, ExternalProfileKey: "name:Profile A",
+		DisplayName: "Profile A", CreatedAt: stamp, UpdatedAt: stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sink := NewLocalDBSyncSink(database, clock)
+	leases := NewLeaseManager(database, clock)
+	fence, _, err := leases.Acquire(ctx, connID, "worker-forged-test", 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = leases.Release(ctx, fence) }()
+
+	// 1. Forged retirement with mismatched display name must NOT retire name:Profile A.
+	if _, err := sink.Commit(ctx, fence, ValidatedBatch{
+		SyncRunID: "forged-mismatch", Capability: CapabilityProgress, Status: StatusPartial,
+		StartedAt: now, FinishedAt: now,
+		Assertion:               &PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
+		SnapshotProfileKey:      "id:durable-other",
+		RetiredLegacyProfileKey: "name:Profile A",
+		ProviderProfiles:        []ProviderProfileObservation{{ExternalProfileKey: "id:durable-other", DisplayName: "Profile B"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Forged retirement with non-durable target key must NOT retire name:Profile A.
+	now = now.Add(time.Minute)
+	if _, err := sink.Commit(ctx, fence, ValidatedBatch{
+		SyncRunID: "forged-nondurable", Capability: CapabilityProgress, Status: StatusPartial,
+		StartedAt: now, FinishedAt: now,
+		Assertion:               &PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
+		SnapshotProfileKey:      "name:Profile A",
+		RetiredLegacyProfileKey: "name:Profile A",
+		ProviderProfiles:        []ProviderProfileObservation{{ExternalProfileKey: "name:Profile A", DisplayName: "Profile A"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Forged retirement on a failed batch must NOT retire name:Profile A.
+	now = now.Add(time.Minute)
+	if _, err := sink.Commit(ctx, fence, ValidatedBatch{
+		SyncRunID: "forged-failed", Capability: CapabilityProgress, Status: StatusFailed,
+		StartedAt: now, FinishedAt: now,
+		SnapshotProfileKey:      "id:durable-001",
+		RetiredLegacyProfileKey: "name:Profile A",
+		Warnings:                []string{"provider_profile_unverified"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	profiles, err := database.ReadQueries().ListProviderProfilesByConnection(ctx, connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := activeCollectionProfiles(profiles)
+	foundLegacy := false
+	for _, p := range active {
+		if p.ExternalProfileKey == "name:Profile A" {
+			foundLegacy = true
+			if p.SupersededByProfileKey.Valid {
+				t.Fatalf("legacy profile was unexpectedly retired: %+v", p)
+			}
+		}
+	}
+	if !foundLegacy {
+		t.Fatalf("expected legacy profile name:Profile A to remain active, got %+v", active)
+	}
+}

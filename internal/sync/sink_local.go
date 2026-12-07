@@ -160,9 +160,25 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 				return fmt.Errorf("upsert provider profile %q: %w", key, err)
 			}
 			profileMap[pp.ExternalProfileKey] = pp
-			if legacyKey := strings.TrimSpace(obs.SupersededLegacyKey); IsNameOnlyProfileKey(legacyKey) && strings.HasPrefix(key, "id:") {
+		}
+
+		if legacyKey := strings.TrimSpace(batch.RetiredLegacyProfileKey); legacyKey != "" &&
+			(batch.Status == StatusComplete || batch.Status == StatusPartial) &&
+			batch.Assertion != nil && batch.Assertion.AuthenticatedMarkerSeen &&
+			IsNameOnlyProfileKey(legacyKey) {
+			targetKey := strings.TrimSpace(batch.SnapshotProfileKey)
+			legacyProfile, hasLegacy := profileMap[legacyKey]
+			upgraded, hasUpgraded := profileMap[targetKey]
+			upgradedObserved := slices.ContainsFunc(batch.ProviderProfiles, func(obs ProviderProfileObservation) bool {
+				return strings.TrimSpace(obs.ExternalProfileKey) == targetKey
+			})
+			legacyName := strings.TrimPrefix(legacyKey, "name:")
+			if hasLegacy && !legacyProfile.SupersededByProfileKey.Valid &&
+				strings.HasPrefix(targetKey, "id:") && hasUpgraded && upgradedObserved &&
+				strings.TrimSpace(upgraded.DisplayName) == legacyName &&
+				strings.TrimSpace(legacyProfile.DisplayName) == legacyName {
 				if err := q.MarkProviderProfileSuperseded(ctx, sqlc.MarkProviderProfileSupersededParams{
-					SupersededByProfileKey: nullString(key),
+					SupersededByProfileKey: nullString(targetKey),
 					UpdatedAt:              nowStr,
 					ConnectionID:           conn.ID,
 					ExternalProfileKey:     legacyKey,

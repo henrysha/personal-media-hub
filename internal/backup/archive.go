@@ -278,7 +278,7 @@ func decodeArchive(payload []byte) (Archive, error) {
 						row[column] = int64(0)
 						continue
 					case "pending_removal_run_id", "last_complete_watchlist_at", "last_complete_watchlist_lease_token",
-						"last_complete_watchlist_commit_seq", "commit_seq":
+						"last_complete_watchlist_commit_seq", "commit_seq", "superseded_by_profile_key":
 						row[column] = nil
 						continue
 					}
