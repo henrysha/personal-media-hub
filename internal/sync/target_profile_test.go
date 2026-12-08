@@ -113,6 +113,59 @@ func TestFailedHealthDetailTargetProfileWarnings(t *testing.T) {
 	}
 }
 
+func TestManualRunnerRejectsUnexpectedFirstTargetProfile(t *testing.T) {
+	ctx := t.Context()
+	database, connectionID, _ := openSyncTestDB(t)
+	if _, err := database.Write().ExecContext(ctx,
+		"UPDATE connections SET target_profile_name = ? WHERE id = ?", "Target Profile", connectionID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+	for _, tc := range []struct {
+		name    string
+		profile *ProviderProfileObservation
+	}{
+		{name: "wrong name", profile: &ProviderProfileObservation{ExternalProfileKey: "id:OTHER", DisplayName: "Other Profile"}},
+		{name: "missing profile"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := ManualRunner{
+				DB: database, Sink: NewLocalDBSyncSink(database, clock), Now: clock,
+				Runtime: func(sqlc.Connection) BrowserRuntime {
+					return stubBrowserRuntime(func(_ context.Context, _ string, input CollectInput) (CollectionResult, error) {
+						if input.ProviderProfileKey != "" || input.TargetProfileName != "Target Profile" {
+							t.Fatalf("expected a first sync of the configured target, got %+v", input)
+						}
+						return CollectionResult{
+							Status: StatusComplete, ObservedAt: now, ProviderProfile: tc.profile,
+							Records: []json.RawMessage{json.RawMessage(`{"title":"Synthetic Movie","external_profile_key":"id:OTHER","external_title_id":"90000001"}`)},
+							Assertion: PageAssertion{
+								AuthenticatedMarkerSeen: true,
+								ObservedURL:             "https://www.netflix.com/browse",
+							},
+						}, nil
+					})
+				},
+			}
+			summaries, err := runner.RunCapabilities(ctx, connectionID, []Capability{CapabilityProgress})
+			if err != nil || len(summaries) != 1 {
+				t.Fatalf("expected one persisted run, got %+v, %v", summaries, err)
+			}
+			summary := summaries[0]
+			if summary.Status != string(StatusFailed) || summary.RecordsStaged != 0 ||
+				summary.ProfilesUpserted != 0 || summary.SnapshotsInserted != 0 {
+				t.Fatalf("expected failure with zero observations, got %+v", summary)
+			}
+			run, err := database.ReadQueries().GetSyncRun(ctx, summary.SyncRunID)
+			if err != nil || !strings.Contains(run.WarningsJson, "profile_identity_mismatch") {
+				t.Fatalf("expected a profile mismatch warning, got %q, %v", run.WarningsJson, err)
+			}
+		})
+	}
+}
+
 func TestManualRunnerRenewsLeaseBeforeDelayedCommit(t *testing.T) {
 	database, connectionID, _ := openSyncTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)

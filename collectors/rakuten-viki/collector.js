@@ -458,12 +458,21 @@ async function collect(input, browser) {
       (name && sameProfileName(option.name, name) || !name && key && durableKey(option) === key) &&
       (!key || key.startsWith('name:') || durableKey(option) === key));
     if (candidates.length !== 1 || candidates[0].locked) return;
-    const [candidate] = candidates;
+    let [candidate] = candidates;
+    if (provider.atomicProfileSelection) {
+      const selection = await bounded(() => tab.evaluate(inspectPage, {
+        ...inspectArgs,
+        profileSelection: { name, key: candidate.key, origin: new URL(provider.home).origin },
+      }));
+      if (!selection.clicked) return selection.reason;
+      candidate = selection;
+    } else {
+      await click(tab.locator(provider.profileOptions).nth(candidate.index));
+    }
     if (candidate.key) {
       if (!key) identity = { ...input, provider_profile_key: durableKey(candidate), profileName: candidate.name };
       selectedProfile = { name: candidate.name, key: candidate.key };
     }
-    await click(tab.locator(provider.profileOptions).nth(candidate.index));
     await waitFor((page) => !page.gate && page.authenticated && (!name || sameProfileName(page.profile, name)));
     await inspectProfileMenu();
   }
@@ -515,8 +524,8 @@ async function collect(input, browser) {
     remaining();
     const needsHome = provider.profileOptions || provider.scroll;
     await goto(needsHome ? provider.home : target);
-    await selectProfile();
-    if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
+    const selectionIssue = await selectProfile();
+    if (!selectionIssue && profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
       verifiedHomeProfile = { name: snapshot.profile?.trim() || '', key: snapshot.profileKey?.trim() || '' };
       identity = { ...input, profileName: snapshot.profile,
         provider_profile_key: observedProfileKey(snapshot) };
@@ -531,7 +540,7 @@ async function collect(input, browser) {
       if (profileReady(snapshot) && trusted(url)) await paginate();
     }
     output = result(snapshot, url, !trusted(url) ? 'unexpected_provider_origin' :
-      snapshot.authenticated || snapshot.gate ? identityIssue(snapshot) || undefined : undefined);
+      selectionIssue || (snapshot.authenticated || snapshot.gate ? identityIssue(snapshot) || undefined : undefined));
   } catch (err) {
     output = result(snapshot, url, err === expired ? 'collector_deadline_exceeded' : 'browser_operation_failed');
   } finally {

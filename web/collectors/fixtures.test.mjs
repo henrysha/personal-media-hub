@@ -50,6 +50,27 @@ function parse(id, capability, fixture, options = {}) {
 }
 
 describe('provider parsers', () => {
+  it('accepts canonically equivalent selected Netflix roster and avatar labels with different case', () => {
+    const { inspectPage, provider } = netflix;
+    const url = provider.targets.watchlist;
+    const dom = fixtureDOM('netflix', 'my_netflix_ko', url);
+    try {
+      const { document } = dom.window;
+      document.querySelector(provider.profileMenu + ' img').alt = '테스트 A';
+      document.querySelector('[aria-current="true"]').textContent = '  테스트 a  '.normalize('NFD');
+      dom.window.arg = { capability: 'watchlist', profileOptions: provider.profileOptions };
+      const snapshot = dom.window.eval('(' + inspectPage.toString() + ')(arg)');
+      const input = { capability: 'watchlist', target_profile_name: '테스트 A' };
+      expect(collectionResult(snapshot, input, url, url, now)).toMatchObject({
+        status: 'partial',
+        provider_profile: { external_profile_key: 'id:PROFILE_KO_GUID', display_name: '테스트 A' },
+        records: [expect.objectContaining({ external_item_key: '90000012' })],
+      });
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it.each(normal)('%s %s normalizes %s', (id, capability, fixture, count, status, first) => {
     const result = parse(id, capability, fixture);
     expect(result.status).toBe(status);
@@ -530,6 +551,45 @@ describe('bundled Aside collectors', () => {
       status: 'complete',
       provider_profile: { external_profile_key: 'id:PROFILE_A_GUID', display_name: 'Profile A' },
     });
+  });
+
+  it('clicks the verified Netflix tile after hydration reorders the roster', async () => {
+    const { home, profileOptions } = netflix.provider;
+    const { result, actions } = await run('netflix', { capability: 'progress', target_profile_name: 'Profile A' }, {
+      [home]: {
+        fixture: 'profile_gate',
+        afterFirstInspect(document) {
+          const [first, second] = document.querySelectorAll(profileOptions);
+          second.after(first);
+        },
+        actions: [{ selector: profileOptions, index: 1, target: 'active' }],
+      },
+      active: { fixture: 'my_netflix', url: home },
+    });
+    expect(actions.filter(([kind]) => kind === 'click')).toEqual([['click', profileOptions, 1]]);
+    expect(result).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'id:PROFILE_A_GUID' },
+    });
+  });
+
+  it.each([
+    ['target_profile_locked', (tile) => tile.setAttribute('data-pin-locked', 'true')],
+    ['target_profile_not_found', (tile) => tile.remove()],
+    ['ambiguous_profile', (tile) => tile.after(tile.cloneNode(true))],
+    ['profile_identity_mismatch', (tile) => tile.setAttribute('data-profile-guid', 'REPLACEMENT_GUID')],
+  ])('refuses a Netflix click if the verified roster changes to %s', async (warning, mutate) => {
+    const { home, profileOptions } = netflix.provider;
+    const { result, actions } = await run('netflix', { capability: 'progress', target_profile_name: 'Profile A' }, {
+      [home]: {
+        fixture: 'profile_gate',
+        afterFirstInspect(document) {
+          mutate(document.querySelector(profileOptions));
+        },
+      },
+    });
+    expect(actions.filter(([kind]) => kind === 'click')).toEqual([]);
+    expect(result).toMatchObject({ status: 'failed', warnings: [warning], records: [] });
   });
 
   it('fails closed with zero clicks on Netflix gate when target_profile_name is missing, duplicated, or PIN-locked', async () => {

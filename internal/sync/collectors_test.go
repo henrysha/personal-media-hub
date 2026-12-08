@@ -14,14 +14,15 @@ import (
 	"time"
 
 	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
+	"golang.org/x/text/unicode/norm"
 )
 
 func TestStaticCollectorRegistryFiles(t *testing.T) {
 	root := filepath.Join("..", "..", "collectors")
 	expected := map[string][]Capability{
-		"netflix":     {CapabilityHistory, CapabilityProgress, CapabilityWatchlist},
-		"prime-video": {CapabilityHistory, CapabilityWatchlist},
-		"disney-plus": {CapabilityProgress, CapabilityWatchlist},
+		"netflix":      {CapabilityHistory, CapabilityProgress, CapabilityWatchlist},
+		"prime-video":  {CapabilityHistory, CapabilityWatchlist},
+		"disney-plus":  {CapabilityProgress, CapabilityWatchlist},
 		"hbo-max":      {CapabilityProgress, CapabilityWatchlist},
 		"apple-tv":     {CapabilityProgress, CapabilityWatchlist},
 		"rakuten-viki": {CapabilityProgress, CapabilityWatchlist},
@@ -517,6 +518,8 @@ func TestManualRunnerUpgradesLegacyNameProfileToDurableID(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	stamp := now.Format(time.RFC3339)
 	clock := func() time.Time { return now }
+	legacyKey := "name:" + norm.NFD.String("테스트 a")
+	const displayName = "테스트 A"
 	q := database.WriteQueries()
 	if _, err := q.SetConnectionCapabilities(ctx, sqlc.SetConnectionCapabilitiesParams{
 		ID: connID, EnabledCapabilities: `["progress"]`,
@@ -524,8 +527,8 @@ func TestManualRunnerUpgradesLegacyNameProfileToDurableID(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := q.UpsertProviderProfile(ctx, sqlc.UpsertProviderProfileParams{
-		ID: "legacy-profile", ConnectionID: connID, ExternalProfileKey: "name:Profile A",
-		DisplayName: "Profile A", CreatedAt: stamp, UpdatedAt: stamp,
+		ID: "legacy-profile", ConnectionID: connID, ExternalProfileKey: legacyKey,
+		DisplayName: displayName, CreatedAt: stamp, UpdatedAt: stamp,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +552,7 @@ func TestManualRunnerUpgradesLegacyNameProfileToDurableID(t *testing.T) {
 		t.Fatalf("mismatched legacy upgrade should fail closed: runs=%+v err=%v", runs, err)
 	}
 
-	// 2. Matching display name upgrades cleanly to the durable id: key and remains unmapped until explicitly verified.
+	// 2. A canonically equivalent display name with different case upgrades to the durable key.
 	now = now.Add(time.Minute)
 	var observedKeys []string
 	upgradeRunner := ManualRunner{
@@ -559,7 +562,7 @@ func TestManualRunnerUpgradesLegacyNameProfileToDurableID(t *testing.T) {
 				observedKeys = append(observedKeys, input.ProviderProfileKey)
 				return CollectionResult{
 					Status: StatusComplete, ObservedAt: now,
-					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: "id:durable-001", DisplayName: "Profile A"},
+					ProviderProfile: &ProviderProfileObservation{ExternalProfileKey: "id:durable-001", DisplayName: displayName},
 					Assertion:       PageAssertion{AuthenticatedMarkerSeen: true, ObservedURL: "https://tv.apple.com/"},
 					Records:         []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"title_id":%q,"remaining_seconds":600}`, titleID))},
 				}, nil
@@ -574,15 +577,20 @@ func TestManualRunnerUpgradesLegacyNameProfileToDurableID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var upgraded *sqlc.ProviderProfile
+	var upgraded, legacy *sqlc.ProviderProfile
 	for i := range profiles {
-		if profiles[i].ExternalProfileKey == "id:durable-001" {
+		switch profiles[i].ExternalProfileKey {
+		case "id:durable-001":
 			upgraded = &profiles[i]
-			break
+		case legacyKey:
+			legacy = &profiles[i]
 		}
 	}
-	if upgraded == nil || upgraded.DisplayName != "Profile A" || upgraded.ProfileID.Valid {
+	if upgraded == nil || upgraded.DisplayName != displayName || upgraded.ProfileID.Valid {
 		t.Fatalf("expected unmapped upgraded durable profile, got %+v", upgraded)
+	}
+	if legacy == nil || !legacy.SupersededByProfileKey.Valid || legacy.SupersededByProfileKey.String != "id:durable-001" {
+		t.Fatalf("expected the legacy profile to be retired, got %+v", legacy)
 	}
 
 	// 3. Subsequent sync runs only once using the durable id: key (retired legacy name: key is excluded),

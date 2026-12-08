@@ -334,7 +334,14 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 		return nil
 	}
 
-	if profile := result.ProviderProfile; profile != nil {
+	profile := result.ProviderProfile
+	if strings.TrimSpace(conn.TargetProfileName) != "" &&
+		(profile == nil || !sameNormalizedProfileName(profile.DisplayName, conn.TargetProfileName)) {
+		const reason = "profile_identity_mismatch"
+		failBatch(batch, "degraded", reason, failedHealthDetail(batch.Capability, []string{reason}))
+		return nil
+	}
+	if profile != nil {
 		key := strings.TrimSpace(profile.ExternalProfileKey)
 		expected := strings.TrimSpace(batch.SnapshotProfileKey)
 		legacyUpgrade := IsNameOnlyProfileKey(expected) && strings.HasPrefix(key, "id:") &&
