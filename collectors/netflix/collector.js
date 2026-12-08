@@ -67,7 +67,28 @@ function inspectPage({ capability, profileOptions, profileSelection }) {
     locked: isLockedOption(el),
   }));
   const selected = options.filter((option) => option.selected);
-  const activeKey = trigger?.getAttribute('data-profile-guid') || avatar?.getAttribute('data-profile-guid');
+  const triggerKey = trigger?.getAttribute('data-profile-guid')?.trim() || '';
+  const avatarKey = avatar?.getAttribute('data-profile-guid')?.trim() || '';
+  const transferKeys = all('[data-uia="navigation+profile-menu"] a[data-uia="navigation+profile-menu+transfer-profile"]')
+    .map((link) => {
+      const linkURL = URL.canParse(link.href) ? new URL(link.href) : null;
+      return (linkURL && linkURL.origin === location.origin &&
+        linkURL.pathname.match(/^\/account\/profile\/transfer\/([\w-]+)(?:\/|$)/)?.[1]) || '';
+    })
+    .filter(Boolean);
+  const reactUser = typeof window !== 'undefined' ? window.netflix?.reactContext?.models?.userInfo?.data : null;
+  const reactKey = typeof reactUser?.guid === 'string' && /^[\w-]+$/.test(reactUser.guid) &&
+    sameProfileName(reactUser?.name, profile) ? reactUser.guid : '';
+  const candidateKeys = [...new Set([
+    triggerKey,
+    avatarKey,
+    ...transferKeys,
+    ...selected.map((option) => option.key),
+    reactKey,
+  ].filter(Boolean))];
+  const resolvedKey = candidateKeys.length === 1 ? candidateKeys[0] : '';
+  const keyConflict = candidateKeys.length > 1 ||
+    (!!resolvedKey && options.some((option) => !option.selected && option.key === resolvedKey));
   const signedOut = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:login|logout|signup)(?:\/|$)/i.test(location.pathname) ||
     !!q('input[type="password"]') ||
     (location.pathname === '/' && !q(profileTrigger) && !isGate);
@@ -76,10 +97,9 @@ function inspectPage({ capability, profileOptions, profileSelection }) {
     (!history && !!q('[data-uia="my-netflix"]')) || (history && !!q('h1') && (!!q(activity) || !!viewedSubtitle)));
   const expected = history ? /^\/(?:viewingactivity|settings\/viewed)(?:\/|$)/ :
     capability === 'watchlist' ? /^\/browse\/my-list\/?$/ : /^\/(?:browse(?:\/my-list)?|my-netflix)\/?$/;
-  const profileKey = isGate ? '' : activeKey || selected[0]?.key || '';
-  const profileAmbiguous = selected.length > 1 || !!(!isGate && selected[0] &&
-    (!sameProfileName(selected[0].name, profile) ||
-      activeKey && selected[0].key && selected[0].key !== activeKey));
+  const profileKey = isGate || keyConflict ? '' : resolvedKey;
+  const profileAmbiguous = selected.length > 1 || (!isGate && (keyConflict || !!(selected[0] &&
+    !sameProfileName(selected[0].name, profile))));
   const noProfileMenu = history && !trigger && !!viewedSubtitle;
   const page = { signedOut, authenticated, profile, profileKey, profileAmbiguous, gate: isGate, options,
     noProfileMenu,
@@ -349,14 +369,19 @@ async function collect(input, browser) {
     const destination = new URL(raw);
     return destination.origin === new URL(provider.home).origin && !destination.username && !destination.password;
   };
+  const isTransientNavError = (err) => {
+    if (!err || err === expired) return false;
+    const msg = String(err?.message || err);
+    return /ERR_NETWORK_CHANGED|ERR_ABORTED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_HTTP2_PROTOCOL_ERROR|execution context was destroyed|cannot find context with specified id|inspected target navigated|navigation interrupted|frame was detached/i.test(msg);
+  };
   const goto = async (destination) => {
     if (!trusted(destination)) throw Error('unexpected navigation target');
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
         await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
         return;
       } catch (err) {
-        if (attempt === 0 && /ERR_NETWORK_CHANGED/i.test(err?.message || '')) {
+        if (attempt < 2 && isTransientNavError(err)) {
           await bounded(() => browser.sleep(500));
           continue;
         }
@@ -367,8 +392,20 @@ async function collect(input, browser) {
   let verifiedHomeProfile = null;
   let selectedProfile = null;
   const inspect = async () => {
-    const inspectedURL = await bounded(async () => tab.url());
-    const inspectedPage = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    let inspectedURL, inspectedPage;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        inspectedURL = await bounded(async () => tab.url());
+        inspectedPage = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+        break;
+      } catch (err) {
+        if (attempt < 3 && isTransientNavError(err)) {
+          await bounded(() => browser.sleep(250));
+          continue;
+        }
+        throw err;
+      }
+    }
     url = inspectedURL;
     snapshot = inspectedPage;
     // If we clicked a profile option with a durable GUID and the resulting

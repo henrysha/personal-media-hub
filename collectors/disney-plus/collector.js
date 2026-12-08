@@ -280,14 +280,19 @@ async function collect(input, browser) {
     const destination = new URL(raw);
     return destination.origin === new URL(provider.home).origin && !destination.username && !destination.password;
   };
+  const isTransientNavError = (err) => {
+    if (!err || err === expired) return false;
+    const msg = String(err?.message || err);
+    return /ERR_NETWORK_CHANGED|ERR_ABORTED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_HTTP2_PROTOCOL_ERROR|execution context was destroyed|cannot find context with specified id|inspected target navigated|navigation interrupted|frame was detached/i.test(msg);
+  };
   const goto = async (destination) => {
     if (!trusted(destination)) throw Error('unexpected navigation target');
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
         await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
         return;
       } catch (err) {
-        if (attempt === 0 && /ERR_NETWORK_CHANGED/i.test(err?.message || '')) {
+        if (attempt < 2 && isTransientNavError(err)) {
           await bounded(() => browser.sleep(500));
           continue;
         }
@@ -298,8 +303,20 @@ async function collect(input, browser) {
   let verifiedHomeProfile = null;
   let selectedProfile = null;
   const inspect = async () => {
-    const inspectedURL = await bounded(async () => tab.url());
-    const inspectedPage = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    let inspectedURL, inspectedPage;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        inspectedURL = await bounded(async () => tab.url());
+        inspectedPage = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+        break;
+      } catch (err) {
+        if (attempt < 3 && isTransientNavError(err)) {
+          await bounded(() => browser.sleep(250));
+          continue;
+        }
+        throw err;
+      }
+    }
     url = inspectedURL;
     snapshot = inspectedPage;
     // If we clicked a profile option with a durable GUID and the resulting
