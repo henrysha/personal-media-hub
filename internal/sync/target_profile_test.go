@@ -222,3 +222,150 @@ func TestManualRunnerRenewsLeaseBeforeDelayedCommit(t *testing.T) {
 		t.Fatalf("expected one committed progress batch with one staged record, got %+v", summaries)
 	}
 }
+
+func TestManualRunnerTwoConsecutiveNetflixPassesAfterDurableIDUpgrade(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	dir := t.TempDir()
+	database, err := db.Open(ctx, db.Options{
+		DataDir:      dir,
+		DatabasePath: filepath.Join(dir, "db", "media.sqlite"),
+		AutoMigrate:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	now := time.Date(2026, 12, 8, 5, 0, 0, 0, time.UTC)
+	nowStr := now.Format(time.RFC3339)
+
+	// Seed a Netflix connection with target_profile_name and a pre-existing legacy name: profile row.
+	if _, err := database.Write().ExecContext(ctx, `
+		INSERT INTO connections (id, provider_id, adapter, enabled, browser_profile_ref, target_profile_name, enabled_capabilities, health_state, health_detail, created_at, updated_at)
+		VALUES ('conn-nf-2pass', 'netflix', 'aside', 1, 'work', '테스트', '["history","progress","watchlist"]', 'healthy', '', ?, ?);
+		INSERT INTO provider_profiles (id, connection_id, external_profile_key, display_name, is_kids, is_shared, created_at, updated_at)
+		VALUES ('pp-legacy', 'conn-nf-2pass', 'name:테스트', '테스트', 0, 0, ?, ?);
+	`, nowStr, nowStr, nowStr, nowStr); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotInputs []CollectInput
+	recordFor := func(cap Capability) json.RawMessage {
+		switch cap {
+		case CapabilityHistory:
+			return json.RawMessage(`{"title":"Synthetic Show","external_title_id":"900001","external_event_key":"2026-12-01:title:900001:0","watched_date":"2026-12-01"}`)
+		case CapabilityProgress:
+			return json.RawMessage(`{"title":"Synthetic Show","external_title_id":"900001"}`)
+		default:
+			return json.RawMessage(`{"title":"Synthetic Show","external_title_id":"900001","external_item_key":"900001"}`)
+		}
+	}
+
+	runner := ManualRunner{
+		DB:   database,
+		Sink: NewLocalDBSyncSink(database, func() time.Time { return now }),
+		Now:  func() time.Time { return now },
+		Runtime: func(_ sqlc.Connection) BrowserRuntime {
+			return stubBrowserRuntime(func(_ context.Context, _ string, in CollectInput) (CollectionResult, error) {
+				gotInputs = append(gotInputs, in)
+				return CollectionResult{
+					Status:     StatusComplete,
+					ObservedAt: now,
+					ProviderProfile: &ProviderProfileObservation{
+						ExternalProfileKey: "id:SYNTHETIC_GUID_1",
+						DisplayName:        "테스트",
+					},
+					Records: []json.RawMessage{recordFor(in.Capability)},
+					Assertion: PageAssertion{
+						AuthenticatedMarkerSeen: true,
+						ObservedURL:             "https://www.netflix.com/browse",
+					},
+				}, nil
+			})
+		},
+	}
+
+	// Pass 1: history upgrades name:테스트 -> id:SYNTHETIC_GUID_1, and progress + watchlist immediately target id:SYNTHETIC_GUID_1.
+	pass1, err := runner.Run(ctx, "conn-nf-2pass")
+	if err != nil {
+		t.Fatalf("pass 1 runner.Run: %v", err)
+	}
+	if len(pass1) != 3 {
+		t.Fatalf("pass 1 summaries len = %d, want 3", len(pass1))
+	}
+	for i, s := range pass1 {
+		if s.Status == string(StatusFailed) || s.RecordsStaged != 1 {
+			t.Fatalf("pass 1 summary[%d] = %+v, want non-failed with 1 staged record", i, s)
+		}
+	}
+	if gotInputs[0].ProviderProfileKey != "name:테스트" ||
+		gotInputs[1].ProviderProfileKey != "id:SYNTHETIC_GUID_1" ||
+		gotInputs[2].ProviderProfileKey != "id:SYNTHETIC_GUID_1" {
+		t.Fatalf("unexpected pass 1 CollectInput keys: %q, %q, %q",
+			gotInputs[0].ProviderProfileKey, gotInputs[1].ProviderProfileKey, gotInputs[2].ProviderProfileKey)
+	}
+
+	// Pass 2: all 3 capabilities target id:SYNTHETIC_GUID_1 and succeed with zero duplicate active profiles.
+	gotInputs = nil
+	pass2, err := runner.Run(ctx, "conn-nf-2pass")
+	if err != nil {
+		t.Fatalf("pass 2 runner.Run: %v", err)
+	}
+	if len(pass2) != 3 {
+		t.Fatalf("pass 2 summaries len = %d, want 3", len(pass2))
+	}
+	for i, s := range pass2 {
+		if s.Status == string(StatusFailed) || s.ProfilesUpserted != 1 {
+			t.Fatalf("pass 2 summary[%d] = %+v, want non-failed with 1 profile upserted", i, s)
+		}
+		run, err := database.ReadQueries().GetSyncRun(ctx, s.SyncRunID)
+		if err != nil {
+			t.Fatalf("get pass 2 sync run[%d]: %v", i, err)
+		}
+		if strings.Contains(run.WarningsJson, "profile_identity_mismatch") {
+			t.Fatalf("pass 2 sync run[%d] unexpectedly warned: %s", i, run.WarningsJson)
+		}
+		if gotInputs[i].ProviderProfileKey != "id:SYNTHETIC_GUID_1" || gotInputs[i].TargetProfileName != "테스트" {
+			t.Fatalf("pass 2 input[%d] = %+v, want id:SYNTHETIC_GUID_1 / 테스트", i, gotInputs[i])
+		}
+	}
+
+	allProfiles, err := database.ReadQueries().ListProviderProfilesByConnection(ctx, "conn-nf-2pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := activeCollectionProfiles(allProfiles)
+	if len(active) != 1 || active[0].ExternalProfileKey != "id:SYNTHETIC_GUID_1" {
+		t.Fatalf("active profiles = %+v, want single id:SYNTHETIC_GUID_1", active)
+	}
+
+	// Negative check: a genuinely mismatched active profile on a subsequent run still fails closed with 0 staged records.
+	mismatchRunner := ManualRunner{
+		DB:   database,
+		Sink: NewLocalDBSyncSink(database, func() time.Time { return now }),
+		Now:  func() time.Time { return now },
+		Runtime: func(_ sqlc.Connection) BrowserRuntime {
+			return stubBrowserRuntime(func(_ context.Context, _ string, _ CollectInput) (CollectionResult, error) {
+				return CollectionResult{
+					Status:     StatusFailed,
+					ObservedAt: now,
+					Warnings:   []string{"profile_identity_mismatch"},
+					Assertion: PageAssertion{
+						AuthenticatedMarkerSeen: true,
+						ObservedURL:             "https://www.netflix.com/browse",
+					},
+				}, nil
+			})
+		},
+	}
+	mismatchSummaries, err := mismatchRunner.RunCapabilities(ctx, "conn-nf-2pass", []Capability{CapabilityProgress})
+	if err != nil {
+		t.Fatalf("mismatch runner: %v", err)
+	}
+	if len(mismatchSummaries) != 1 || mismatchSummaries[0].Status != string(StatusFailed) ||
+		mismatchSummaries[0].ProfilesUpserted != 0 || mismatchSummaries[0].RecordsStaged != 0 {
+		t.Fatalf("expected fail-closed mismatch summary, got %+v", mismatchSummaries)
+	}
+}

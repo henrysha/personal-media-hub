@@ -723,4 +723,281 @@ describe('bundled Aside collectors', () => {
       warnings: ['profile_identity_mismatch'],
     });
   });
+
+  it('extracts durable Netflix active profile GUID when already inside profile across history, progress, and watchlist (including post-upgrade)', async () => {
+    const { home, targets } = netflix.provider;
+    const viewed = actualURL('netflix', 'history');
+    const addTransferAndReact = (document, win, { guid = 'PROFILE_A_GUID', name = 'Profile A', transferHref = `/account/profile/transfer/${guid}` } = {}) => {
+      const menu = document.querySelector('[data-uia="navigation+profile-menu"]');
+      if (menu && transferHref) {
+        const a = document.createElement('a');
+        a.setAttribute('data-uia', 'navigation+profile-menu+transfer-profile');
+        a.setAttribute('href', transferHref);
+        a.textContent = 'Transfer Profile';
+        menu.appendChild(a);
+      }
+      if (guid && name) {
+        win.netflix = { reactContext: { models: { userInfo: { data: { guid, name } } } } };
+      }
+    };
+
+    // Pass 1: legacy name: key upgrades to id:PROFILE_A_GUID when already inside profile (no gate shown).
+    const pass1History = await run('netflix', {
+      capability: 'history',
+      target_profile_name: 'Profile A',
+      provider_profile_key: 'name:Profile A',
+      profileName: 'Profile A',
+      max_items: 1,
+    }, {
+      [home]: { fixture: 'browse_switch_button', prepare: (doc, win) => addTransferAndReact(doc, win) },
+      [targets.history]: {
+        fixture: 'viewing_activity_live_layout',
+        url: viewed,
+        prepare: (_doc, win) => {
+          win.netflix = { reactContext: { models: { userInfo: { data: { guid: 'PROFILE_A_GUID', name: 'Profile A' } } } } };
+        },
+      },
+    });
+    expect(pass1History.result).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'id:PROFILE_A_GUID', display_name: 'Profile A' },
+      records: [expect.objectContaining({ external_episode_id: '90000101' })],
+    });
+
+    // Pass 2: targeting the upgraded durable id:PROFILE_A_GUID succeeds across all 3 capabilities without profile_identity_mismatch.
+    for (const [capability, routeMap] of [
+      ['history', {
+        [home]: { fixture: 'browse_switch_button', prepare: (doc, win) => addTransferAndReact(doc, win) },
+        [targets.history]: {
+          fixture: 'viewing_activity_live_layout',
+          url: viewed,
+          prepare: (_doc, win) => {
+            win.netflix = { reactContext: { models: { userInfo: { data: { guid: 'PROFILE_A_GUID', name: 'Profile A' } } } } };
+          },
+        },
+      }],
+      ['progress', {
+        [home]: { fixture: 'browse_switch_button', prepare: (doc, win) => addTransferAndReact(doc, win) },
+      }],
+      ['watchlist', {
+        [home]: { fixture: 'browse_switch_button', prepare: (doc, win) => addTransferAndReact(doc, win) },
+        [targets.watchlist]: {
+          fixture: 'browse_switch_button',
+          url: targets.watchlist,
+          prepare: (doc, win) => {
+            addTransferAndReact(doc, win);
+            const sec = doc.querySelector('[data-uia^="carousel-row-section-"]');
+            sec.querySelector('h2').textContent = 'My List';
+            const card = sec.querySelector('[data-uia="progress-card"]');
+            card.setAttribute('data-uia', 'standard-card');
+          },
+        },
+      }],
+    ]) {
+      const res = await run('netflix', {
+        capability,
+        target_profile_name: 'Profile A',
+        provider_profile_key: 'id:PROFILE_A_GUID',
+        profileName: 'Profile A',
+        max_items: 1,
+      }, routeMap);
+      expect(res.result).toMatchObject({
+        provider_profile: { external_profile_key: 'id:PROFILE_A_GUID', display_name: 'Profile A' },
+      });
+      expect(res.result.status).not.toBe('failed');
+      expect(res.result.records.length).toBeGreaterThan(0);
+    }
+
+    // Works via reactContext alone (e.g. if transfer-profile link is absent) and ignores stale reactContext from a different name.
+    const reactOnly = await run('netflix', {
+      capability: 'progress',
+      target_profile_name: 'Profile A',
+      provider_profile_key: 'id:PROFILE_A_GUID',
+    }, {
+      [home]: {
+        fixture: 'browse_switch_button',
+        prepare: (doc, win) => addTransferAndReact(doc, win, { transferHref: '' }),
+      },
+    });
+    expect(reactOnly.result).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'id:PROFILE_A_GUID', display_name: 'Profile A' },
+    });
+
+    const staleReact = await run('netflix', {
+      capability: 'progress',
+      target_profile_name: 'Profile A',
+      provider_profile_key: 'id:PROFILE_A_GUID',
+    }, {
+      [home]: {
+        fixture: 'browse_switch_button',
+        prepare: (doc, win) => {
+          addTransferAndReact(doc, win, { guid: 'PROFILE_A_GUID', name: 'Profile A' });
+          win.netflix.reactContext.models.userInfo.data = { guid: 'PROFILE_B_GUID', name: 'Profile B' };
+        },
+      },
+    });
+    expect(staleReact.result).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'id:PROFILE_A_GUID', display_name: 'Profile A' },
+    });
+  });
+
+  it('fails closed on Netflix when active GUID is mismatched, conflicting, foreign-origin, or belongs to another menu profile', async () => {
+    const { home } = netflix.provider;
+
+    // 1. Mismatched active GUID (expected PROFILE_A_GUID, observed OTHER_GUID) -> profile_identity_mismatch.
+    const mismatched = await run('netflix', {
+      capability: 'progress',
+      target_profile_name: 'Profile A',
+      provider_profile_key: 'id:PROFILE_A_GUID',
+    }, {
+      [home]: {
+        fixture: 'browse_switch_button',
+        prepare: (doc, win) => {
+          win.netflix = { reactContext: { models: { userInfo: { data: { guid: 'OTHER_GUID', name: 'Profile A' } } } } };
+        },
+      },
+    });
+    expect(mismatched.result).toMatchObject({ status: 'failed', records: [], warnings: ['profile_identity_mismatch'] });
+
+    // 2. Conflicting transfer-profile GUID vs reactContext GUID for the same name -> ambiguous_profile.
+    const conflicting = await run('netflix', {
+      capability: 'progress',
+      target_profile_name: 'Profile A',
+      provider_profile_key: 'id:PROFILE_A_GUID',
+    }, {
+      [home]: {
+        fixture: 'browse_switch_button',
+        prepare: (doc, win) => {
+          const menu = doc.querySelector('[data-uia="navigation+profile-menu"]');
+          const a = doc.createElement('a');
+          a.setAttribute('data-uia', 'navigation+profile-menu+transfer-profile');
+          a.setAttribute('href', '/account/profile/transfer/PROFILE_A_GUID');
+          menu.appendChild(a);
+          win.netflix = { reactContext: { models: { userInfo: { data: { guid: 'CONFLICTING_GUID', name: 'Profile A' } } } } };
+        },
+      },
+    });
+    expect(conflicting.result).toMatchObject({ status: 'failed', records: [], warnings: ['ambiguous_profile'] });
+
+    // 3. reactContext GUID collides with an unselected switcher option -> ambiguous_profile.
+    const collidesOther = await run('netflix', {
+      capability: 'progress',
+      target_profile_name: 'Profile A',
+      provider_profile_key: 'id:PROFILE_B_GUID',
+    }, {
+      [home]: {
+        fixture: 'browse_switch_button',
+        prepare: (_doc, win) => {
+          win.netflix = { reactContext: { models: { userInfo: { data: { guid: 'PROFILE_B_GUID', name: 'Profile A' } } } } };
+        },
+      },
+    });
+    expect(collidesOther.result).toMatchObject({ status: 'failed', records: [], warnings: ['ambiguous_profile'] });
+
+    // 4. Foreign-origin transfer-profile link is ignored -> fails closed with profile_identity_mismatch when durable ID is expected.
+    const foreignTransfer = await run('netflix', {
+      capability: 'progress',
+      target_profile_name: 'Profile A',
+      provider_profile_key: 'id:PROFILE_A_GUID',
+    }, {
+      [home]: {
+        fixture: 'browse_switch_button',
+        prepare: (doc) => {
+          const menu = doc.querySelector('[data-uia="navigation+profile-menu"]');
+          const a = doc.createElement('a');
+          a.setAttribute('data-uia', 'navigation+profile-menu+transfer-profile');
+          a.setAttribute('href', 'https://evil.example/account/profile/transfer/PROFILE_A_GUID');
+          menu.appendChild(a);
+        },
+      },
+    });
+    expect(foreignTransfer.result).toMatchObject({ status: 'failed', records: [], warnings: ['profile_identity_mismatch'] });
+  });
+
+  it('recovers from transient Disney+ navigation and context-destroyed errors while failing closed on persistent or auth errors', async () => {
+    const { home, targets } = disney.provider;
+
+    // 1. Transient net::ERR_ABORTED on goto followed by recovery -> succeeds cleanly.
+    const gotoRecovered = await run('disney-plus', { capability: 'progress', timeoutMs: 5000 }, {
+      [home]: {
+        fixture: 'continue_watching',
+        url: actualURL('disney-plus', 'progress'),
+        gotoErrors: ['page.goto: net::ERR_ABORTED at https://www.disneyplus.com/home'],
+      },
+    });
+    expect(gotoRecovered.actions.filter(([kind]) => kind === 'goto')).toHaveLength(2);
+    expect(gotoRecovered.result).toMatchObject({
+      status: 'complete',
+      records: [expect.objectContaining({ external_episode_id: '00000000-0000-4000-8000-000000000101' })],
+    });
+
+    // 2. Transient Execution context was destroyed during redirect/hydration followed by recovery -> succeeds cleanly.
+    const evalRecovered = await run('disney-plus', { capability: 'watchlist', timeoutMs: 5000 }, {
+      [home]: {
+        fixture: 'continue_watching',
+        url: actualURL('disney-plus', 'progress'),
+        evaluateErrors: ['Execution context was destroyed, most likely because of a navigation'],
+      },
+      [targets.watchlist]: {
+        fixture: 'watchlist',
+        url: actualURL('disney-plus', 'watchlist'),
+        evaluateErrors: ['Cannot find context with specified id'],
+        actions: [{ selector: disney.provider.scroll, index: 0, target: targets.watchlist }],
+      },
+    });
+    expect(evalRecovered.result).toMatchObject({
+      status: 'partial',
+      records: [
+        expect.objectContaining({ title: '샘플 판타지 시리즈' }),
+        expect.any(Object),
+        expect.any(Object),
+      ],
+    });
+
+    // 3. Persistent transient errors exceeding retry budget -> fails closed as browser_operation_failed.
+    const persistent = await run('disney-plus', { capability: 'progress', timeoutMs: 5000 }, {
+      [home]: {
+        fixture: 'continue_watching',
+        url: actualURL('disney-plus', 'progress'),
+        gotoErrors: ['net::ERR_ABORTED', 'net::ERR_ABORTED', 'net::ERR_ABORTED'],
+      },
+    });
+    expect(persistent.actions.filter(([kind]) => kind === 'goto')).toHaveLength(3);
+    expect(persistent.result).toMatchObject({
+      status: 'failed',
+      records: [],
+      warnings: ['browser_operation_failed'],
+    });
+
+    // 4. Non-transient error -> fails immediately without retrying.
+    const nonTransient = await run('disney-plus', { capability: 'progress', timeoutMs: 5000 }, {
+      [home]: {
+        fixture: 'continue_watching',
+        url: actualURL('disney-plus', 'progress'),
+        evaluateErrors: ['TypeError: unexpected script error'],
+      },
+    });
+    expect(nonTransient.actions.filter(([kind]) => kind === 'goto')).toHaveLength(1);
+    expect(nonTransient.result).toMatchObject({
+      status: 'failed',
+      records: [],
+      warnings: ['browser_operation_failed'],
+    });
+
+    // 5. Auth failure after transient goto recovery -> still reports auth_required (never masked).
+    const authAfterRetry = await run('disney-plus', { capability: 'progress', timeoutMs: 5000 }, {
+      [home]: {
+        fixture: 'login',
+        url: 'https://www.disneyplus.com/login',
+        gotoErrors: ['net::ERR_ABORTED'],
+      },
+    });
+    expect(authAfterRetry.result).toMatchObject({
+      status: 'auth_required',
+      records: [],
+      assertion: { authenticated_marker_seen: false },
+    });
+  });
 });

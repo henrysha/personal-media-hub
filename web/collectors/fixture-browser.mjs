@@ -21,17 +21,26 @@ export async function runFixtureScript(source, scenario) {
     dom?.window.close();
     url = route.url || target;
     dom = fixtureDOM(scenario.provider, route.fixture, url);
-    route.prepare?.(dom.window.document);
+    route.prepare?.(dom.window.document, dom.window);
     inspected = false;
   }
   const tab = {
     url: () => url,
     goto(target) {
       actions.push(['goto', target]);
+      const next = scenario.routes[target];
+      if (next?.gotoErrors?.length) {
+        const err = next.gotoErrors.shift();
+        throw err instanceof Error ? err : new Error(String(err));
+      }
       load(target);
     },
     evaluate(fn, arg) {
       if (route.hang) return new Promise(() => {});
+      if (route.evaluateErrors?.length) {
+        const err = route.evaluateErrors.shift();
+        throw err instanceof Error ? err : new Error(String(err));
+      }
       // Like Playwright, serialize the function into the page realm.
       const { document } = dom.window;
       let clickedIndex = -1;

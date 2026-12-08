@@ -65,7 +65,19 @@ export function inspectPage({ capability, profileOptions, profileSelection }) {
     locked: isLockedOption(el),
   }));
   const selected = options.filter((option) => option.selected);
-  const activeKey = trigger?.getAttribute('data-profile-guid') || avatar?.getAttribute('data-profile-guid');
+  const triggerKey = trigger?.getAttribute('data-profile-guid') || avatar?.getAttribute('data-profile-guid') || '';
+  const transferLink = q('[data-uia="navigation+profile-menu"] a[data-uia="navigation+profile-menu+transfer-profile"]');
+  const transferURL = transferLink && URL.canParse(transferLink.href) ? new URL(transferLink.href) : null;
+  const transferKey = (transferURL && transferURL.origin === location.origin &&
+    transferURL.pathname.match(/^\/account\/profile\/transfer\/([\w-]+)(?:\/|$)/)?.[1]) || '';
+  const reactUser = typeof window !== 'undefined' ? window.netflix?.reactContext?.models?.userInfo?.data : null;
+  const reactKey = typeof reactUser?.guid === 'string' && /^[\w-]+$/.test(reactUser.guid) &&
+    sameProfileName(reactUser?.name, profile) ? reactUser.guid : '';
+  const domKeys = [...new Set([triggerKey, transferKey, selected[0]?.key].filter(Boolean))];
+  const resolvedKey = domKeys[0] || reactKey || '';
+  const keyConflict = domKeys.length > 1 ||
+    (domKeys.length === 1 && !!reactKey && reactKey !== domKeys[0]) ||
+    (!!resolvedKey && options.some((option) => !option.selected && option.key === resolvedKey));
   const signedOut = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:login|logout|signup)(?:\/|$)/i.test(location.pathname) ||
     !!q('input[type="password"]') ||
     (location.pathname === '/' && !q(profileTrigger) && !isGate);
@@ -74,10 +86,9 @@ export function inspectPage({ capability, profileOptions, profileSelection }) {
     (!history && !!q('[data-uia="my-netflix"]')) || (history && !!q('h1') && (!!q(activity) || !!viewedSubtitle)));
   const expected = history ? /^\/(?:viewingactivity|settings\/viewed)(?:\/|$)/ :
     capability === 'watchlist' ? /^\/browse\/my-list\/?$/ : /^\/(?:browse(?:\/my-list)?|my-netflix)\/?$/;
-  const profileKey = isGate ? '' : activeKey || selected[0]?.key || '';
-  const profileAmbiguous = selected.length > 1 || !!(!isGate && selected[0] &&
-    (!sameProfileName(selected[0].name, profile) ||
-      activeKey && selected[0].key && selected[0].key !== activeKey));
+  const profileKey = isGate || keyConflict ? '' : resolvedKey;
+  const profileAmbiguous = selected.length > 1 || (!isGate && (keyConflict || !!(selected[0] &&
+    !sameProfileName(selected[0].name, profile))));
   const noProfileMenu = history && !trigger && !!viewedSubtitle;
   const page = { signedOut, authenticated, profile, profileKey, profileAmbiguous, gate: isGate, options,
     noProfileMenu,
