@@ -991,6 +991,7 @@ export interface components {
             lease_expires_at?: string;
             pending_removal_run_id?: string;
             provider_id: string;
+            target_profile_name?: string;
         };
         ConnectionProfilesOutputBody: {
             profiles: components["schemas"]["ProviderProfileDTO"][] | null;
@@ -1005,6 +1006,7 @@ export interface components {
             enabled?: boolean;
             enabled_capabilities?: string[] | null;
             provider_id: string;
+            target_profile_name?: string;
         };
         CreateHistoryInputBody: {
             /** @description Required for TV titles; must be empty for movies */
@@ -1443,6 +1445,7 @@ export interface components {
             enabled_capabilities?: string[];
             /** @description Pending proposal run ID required for confirmation */
             run_id?: string;
+            target_profile_name?: string;
         };
         PatchHistoryInputBody: {
             /**

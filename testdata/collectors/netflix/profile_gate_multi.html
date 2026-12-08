@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko">
+<head><title>넷플릭스</title></head>
+<body>
+  <header>
+    <a data-uia="navigation+logo" href="/">Netflix</a>
+  </header>
+  <main data-uia="profile-gate-screen">
+    <h1>넷플릭스를 시청할 프로필을 선택하세요.</h1>
+    <div data-uia="profile-selector">
+      <button type="button" tabindex="0" data-uia="profile-selector+tile-PROFILE_KO_GUID">
+        <div><img alt="" title="" src="/placeholder-avatar-ko.png" /></div>
+        <span><span>테스트</span></span>
+      </button>
+      <button type="button" tabindex="0" data-uia="profile-selector+tile-PROFILE_LOCKED_GUID">
+        <div><img alt="" title="" src="/placeholder-avatar-locked.png" /></div>
+        <span><span>Locked Profile</span></span>
+        <svg data-uia="profile-lock-icon" aria-label="잠금" role="img" viewBox="0 0 24 24"><title>Locked</title></svg>
+      </button>
+      <button type="button" tabindex="0" data-uia="profile-selector+tile-PROFILE_DUP_1">
+        <div><img alt="" title="" src="/placeholder-avatar-dup1.png" /></div>
+        <span><span>Duplicate</span></span>
+      </button>
+      <button type="button" tabindex="0" data-uia="profile-selector+tile-PROFILE_DUP_2">
+        <div><img alt="" title="" src="/placeholder-avatar-dup2.png" /></div>
+        <span><span>Duplicate</span></span>
+      </button>
+      <button data-uia="profile-selector+add" type="button">프로필 추가</button>
+    </div>
+    <button data-uia="profile-gate-screen+manage" type="button">프로필 관리</button>
+  </main>
+</body>
+</html>

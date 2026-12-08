@@ -7,32 +7,62 @@ export const provider = {
   },
   profileMenu: '[data-uia="navigation+profile-menu+trigger"]',
   profileOptions: 'button[data-uia^="profile-selector+tile-"], [data-uia="navigation+profile-menu"] a[href*="SwitchProfile"], [data-uia="navigation+profile-menu"] button[data-uia^="navigation+profile-menu+switch-profile-"]',
+  atomicProfileSelection: true,
   more: 'button[data-uia="viewing-activity-page+show-more-btn"]:not([disabled])',
 };
 
-export function inspectPage({ capability, profileOptions }) {
+export function inspectPage({ capability, profileOptions, profileSelection }) {
   const profileTrigger = '[data-uia="navigation+profile-menu+trigger"]';
   const activity = '[data-uia="viewing-activity-page+list-item+action-list"]';
   const manage = '[data-uia="profile-gate-screen+manage"]';
   const q = (selector, root = document) => root.querySelector(selector);
   const all = (selector, root = document) => [...root.querySelectorAll(selector)];
   const title = (el) => el?.textContent.trim() || '';
+  // The page realm cannot close over result.mjs. Keep the same NFC and simple case-folding rules.
+  const trimProfileName = (value) => String(value || '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+  const normalizeProfileName = (value) => trimProfileName(value).normalize('NFC');
+  const sameProfileName = (a, b) => {
+    const na = normalizeProfileName(a);
+    const nb = normalizeProfileName(b);
+    if (!na || !nb) return false;
+    const literal = na.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('^' + literal + '$', 'iu').test(nb);
+  };
   const history = capability === 'history';
   const isGate = !!q(manage);
   const trigger = q(profileTrigger);
   const avatar = trigger && q('img', trigger);
   const viewedSubtitle = q('[data-uia="viewing-activity-page+header+nested-page-nav+title+TitleBlock+Subtitle"]');
-  const viewedProfile = title(viewedSubtitle)
+  const viewedProfile = trimProfileName(viewedSubtitle?.textContent)
     .replace(/\s*님$/, '')
-    .replace(/^For\s+/i, '')
-    .trim();
-  const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || (history ? viewedProfile : '');
-  const options = all(profileOptions).map((el, index) => ({
-    index, name: q('img', el)?.getAttribute('alt')?.trim() || title(el),
+    .replace(/^For\s+/i, '');
+  const profile = isGate ? '' : trimProfileName(avatar?.getAttribute('alt')) || (history ? viewedProfile : '');
+  const optionName = (el) => {
+    const imgAlt = trimProfileName(q('img', el)?.getAttribute('alt'));
+    if (imgAlt) return imgAlt;
+    const directSpan = el.querySelector(':scope > span');
+    return trimProfileName((directSpan || el).textContent);
+  };
+  const isLockedOption = (el) => {
+    if (el.matches('[data-locked="true"], [data-is-locked="true"], [data-pin-locked="true"]')) return true;
+    const lockSelector = '[data-uia*="lock" i], [data-icon*="lock" i], [data-name*="lock" i], ' +
+      '[class*="lock" i], [aria-label*="lock" i], [aria-label*="pin" i], [aria-label*="잠금"], ' +
+      'svg[aria-label*="lock" i], svg[aria-label*="잠금"]';
+    const item = el.closest('li');
+    const scope = item && all(profileOptions, item).length === 1 ? item : el;
+    if (q(lockSelector, scope)) return true;
+    if (all('svg title', scope).some((t) => /lock|pin|잠금/i.test(title(t)))) return true;
+    return /\b(?:locked|pin\s*protected)\b|잠금/i.test(el.getAttribute('aria-label') || '');
+  };
+  const elements = all(profileOptions);
+  const options = elements.map((el, index) => ({
+    index,
+    name: optionName(el),
     key: el.getAttribute('data-profile-guid') ||
       el.getAttribute('data-uia')?.match(/^(?:profile-selector\+tile-|navigation\+profile-menu\+switch-profile-)([\w-]+)$/)?.[1] ||
       (el.tagName === 'A' && URL.canParse(el.href) && new URL(el.href).searchParams.get('switchProfileGuid')) || '',
     selected: el.getAttribute('aria-current') === 'true' || el.getAttribute('aria-selected') === 'true',
+    locked: isLockedOption(el),
   }));
   const selected = options.filter((option) => option.selected);
   const activeKey = trigger?.getAttribute('data-profile-guid') || avatar?.getAttribute('data-profile-guid');
@@ -46,11 +76,32 @@ export function inspectPage({ capability, profileOptions }) {
     capability === 'watchlist' ? /^\/browse\/my-list\/?$/ : /^\/(?:browse(?:\/my-list)?|my-netflix)\/?$/;
   const profileKey = isGate ? '' : activeKey || selected[0]?.key || '';
   const profileAmbiguous = selected.length > 1 || !!(!isGate && selected[0] &&
-    (selected[0].name !== profile || activeKey && selected[0].key && selected[0].key !== activeKey));
+    (!sameProfileName(selected[0].name, profile) ||
+      activeKey && selected[0].key && selected[0].key !== activeKey));
   const noProfileMenu = history && !trigger && !!viewedSubtitle;
   const page = { signedOut, authenticated, profile, profileKey, profileAmbiguous, gate: isGate, options,
     noProfileMenu,
     profileRoster: isGate || !!q('[data-uia="navigation+profile-menu"]') && options.length > 0 };
+  if (profileSelection) {
+    const refused = (reason) => ({ clicked: false, reason });
+    if (location.origin !== profileSelection.origin) return refused('unexpected_provider_origin');
+    if (signedOut || !page.profileRoster || (!isGate && !authenticated)) return refused('provider_profile_unverified');
+    const name = profileSelection.name;
+    const matches = options.filter((option) => name
+      ? sameProfileName(option.name, name)
+      : profileSelection.key && option.key === profileSelection.key);
+    if (profileAmbiguous || matches.length > 1) return refused('ambiguous_profile');
+    if (matches.length === 0) return refused('target_profile_not_found');
+    const [match] = matches;
+    if (profileSelection.key && match.key !== profileSelection.key) return refused('profile_identity_mismatch');
+    if (match.locked) return refused('target_profile_locked');
+    const element = elements[match.index];
+    if (element.matches(':disabled, [aria-disabled="true"]') ||
+        (element.tagName === 'A' && element.origin !== location.origin)) return refused('provider_profile_unverified');
+    // Re-read and click in the same browser task so hydration cannot retarget the click.
+    element.click();
+    return { clicked: true, key: match.key, name: match.name };
+  }
   if (signedOut || isGate || !expected.test(location.pathname)) return page;
 
   if (history) {

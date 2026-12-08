@@ -174,8 +174,8 @@ func (s *LocalDBSyncSink) Commit(ctx context.Context, fence LeaseFence, batch Va
 			})
 			legacyName := strings.TrimPrefix(legacyKey, "name:")
 			durableNameUpgrade := strings.HasPrefix(targetKey, "id:") &&
-				strings.TrimSpace(upgraded.DisplayName) == legacyName &&
-				strings.TrimSpace(legacyProfile.DisplayName) == legacyName
+				sameNormalizedProfileName(upgraded.DisplayName, legacyName) &&
+				sameNormalizedProfileName(legacyProfile.DisplayName, legacyName)
 			primePlaceholderUpgrade := isPrimeVideoGenericProfilePlaceholder(conn.ProviderID, legacyKey) &&
 				!isPrimeVideoGenericProfilePlaceholder(conn.ProviderID, targetKey) &&
 				targetKey != "" &&

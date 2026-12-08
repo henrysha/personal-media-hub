@@ -36,6 +36,7 @@ type Connection struct {
 	UpdatedAt           string         `json:"updated_at"`
 	EnabledCapabilities string         `json:"enabled_capabilities"`
 	PendingRemovalRunID sql.NullString `json:"pending_removal_run_id"`
+	TargetProfileName   string         `json:"target_profile_name"`
 }
 
 type Episode struct {

@@ -5,7 +5,7 @@ async function collect(input, browser) {
   if (!target || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1) {
     return result({}, fallback, 'invalid_collect_input');
   }
-  const end = Date.now() + input.timeoutMs;
+  let end = Date.now() + input.timeoutMs;
   let identity = input;
   const inspectArgs = { capability: input.capability, profileOptions: provider.profileOptions };
 
@@ -14,7 +14,7 @@ async function collect(input, browser) {
   let snapshot = {};
   let output;
   let timer;
-  const deadline = new Promise((resolve) => { timer = browser.delay(input.timeoutMs, resolve); });
+  let deadline = new Promise((resolve) => { timer = browser.delay(input.timeoutMs, resolve); });
   const expired = Symbol('expired');
   const remaining = () => {
     const ms = end - Date.now();
@@ -34,18 +34,39 @@ async function collect(input, browser) {
   };
   const goto = async (destination) => {
     if (!trusted(destination)) throw Error('unexpected navigation target');
-    await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
+        return;
+      } catch (err) {
+        if (attempt === 0 && /ERR_NETWORK_CHANGED/i.test(err?.message || '')) {
+          await bounded(() => browser.sleep(500));
+          continue;
+        }
+        throw err;
+      }
+    }
   };
   let verifiedHomeProfile = null;
+  let selectedProfile = null;
   const inspect = async () => {
-    url = await bounded(async () => tab.url());
-    snapshot = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    const inspectedURL = await bounded(async () => tab.url());
+    const inspectedPage = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    url = inspectedURL;
+    snapshot = inspectedPage;
+    // If we clicked a profile option with a durable GUID and the resulting
+    // authenticated page confirms the same display name without exposing the
+    // active profile's GUID on the header trigger, carry forward that GUID.
+    if (selectedProfile && selectedProfile.key && !snapshot.gate && snapshot.authenticated &&
+        sameProfileName(snapshot.profile, selectedProfile.name) && !snapshot.profileAmbiguous && !snapshot.profileKey) {
+      snapshot.profileKey = selectedProfile.key;
+    }
     // Subpages like Netflix /settings/viewed render no profile switcher menu or
     // durable GUID, only the active profile's display name. If we already verified
     // the full roster and durable key on provider.home and the subpage confirms the
     // exact same display name, carry forward the verified roster & key.
     if (verifiedHomeProfile && snapshot.noProfileMenu && snapshot.authenticated &&
-        snapshot.profile?.trim() === verifiedHomeProfile.name && !snapshot.profileAmbiguous) {
+        sameProfileName(snapshot.profile, verifiedHomeProfile.name) && !snapshot.profileAmbiguous) {
       snapshot.profileRoster = true;
       if (!snapshot.profileKey && verifiedHomeProfile.key) snapshot.profileKey = verifiedHomeProfile.key;
     }
@@ -80,35 +101,63 @@ async function collect(input, browser) {
     await inspectProfileMenu();
     if (!usable() || !requireRoster || profileReady(snapshot)) return;
     const issue = identityIssue(snapshot);
-    if (issue === "ambiguous_profile" || issue === "profile_identity_mismatch") return;
+    if (issue === 'ambiguous_profile' || issue === 'target_profile_locked' || issue === 'target_profile_not_found') return;
+    if (issue === 'profile_identity_mismatch' && !normalizeProfileName(input.target_profile_name)) return;
     const name = targetName(input);
-    const key = input.provider_profile_key?.trim();
+    const key = trimProfileName(input.provider_profile_key);
     const durableKey = (option) => option.key ? 'id:' + option.key : '';
     const candidates = (snapshot.options || []).filter((option) =>
-      (name && option.name === name || !name && key && durableKey(option) === key) &&
-      (!key || key.startsWith("name:") || durableKey(option) === key));
-    if (candidates.length !== 1) return;
-    const [candidate] = candidates;
-    if (candidate.key && !key) identity = { ...input, provider_profile_key: durableKey(candidate), profileName: candidate.name };
-    await click(tab.locator(provider.profileOptions).nth(candidate.index));
-    await waitFor((page) => page.authenticated && (!name || page.profile === name));
+      (name && sameProfileName(option.name, name) || !name && key && durableKey(option) === key) &&
+      (!key || key.startsWith('name:') || durableKey(option) === key));
+    if (candidates.length !== 1 || candidates[0].locked) return;
+    let [candidate] = candidates;
+    if (provider.atomicProfileSelection) {
+      const selection = await bounded(() => tab.evaluate(inspectPage, {
+        ...inspectArgs,
+        profileSelection: { name, key: candidate.key, origin: new URL(provider.home).origin },
+      }));
+      if (!selection.clicked) return selection.reason;
+      candidate = selection;
+    } else {
+      await click(tab.locator(provider.profileOptions).nth(candidate.index));
+    }
+    if (candidate.key) {
+      if (!key) identity = { ...input, provider_profile_key: durableKey(candidate), profileName: candidate.name };
+      selectedProfile = { name: candidate.name, key: candidate.key };
+    }
+    await waitFor((page) => !page.gate && page.authenticated && (!name || sameProfileName(page.profile, name)));
     await inspectProfileMenu();
   }
 
-  const paginationReserveMs = Math.min(8000, Math.floor(input.timeoutMs / 4));
   async function paginate() {
-    if ((!provider.more && !provider.scroll) || !snapshot.rows?.length) return;
+    if ((!provider.more && !provider.scroll) || !snapshot.more ||
+        !snapshot.rows?.length || snapshot.rows.length >= maxItems(input)) return;
+    // Stop pagination early enough to close the tab and return the verified
+    // pages even if a browser call stalls on the final page.
+    end -= Math.min(8000, Math.floor(input.timeoutMs / 4));
+    const paginationBudget = end - Date.now();
+    if (paginationBudget < 1) return;
+    if (timer !== undefined) browser.cancelDelay(timer);
+    deadline = new Promise((resolve) => { timer = browser.delay(paginationBudget, resolve); });
     // Compare the actual rows after each append. An unchanged page with a
     // remaining control stays partial. Never turn a stalled load into removals.
     while (snapshot.more && snapshot.rows.length < maxItems(input)) {
-      if (end - Date.now() <= paginationReserveMs) return;
+      const verifiedSnapshot = snapshot;
+      const verifiedURL = url;
       const priorLength = snapshot.rows.length;
       const prior = JSON.stringify(snapshot.rows);
       const control = tab.locator(provider.more || provider.scroll).first();
-      if (!(await bounded(() => control.isVisible()))) return;
-      if (provider.more) await click(control);
-      else await bounded((timeout) => control.scrollIntoViewIfNeeded({ timeout }));
-      await waitFor((page) => !page.more || JSON.stringify(page.rows) !== prior, 2000);
+      try {
+        if (!(await bounded(() => control.isVisible()))) return;
+        if (provider.more) await click(control);
+        else await bounded((timeout) => control.scrollIntoViewIfNeeded({ timeout }));
+        await waitFor((page) => !page.more || JSON.stringify(page.rows) !== prior, 2000);
+      } catch (err) {
+        if (err !== expired) throw err;
+        snapshot = verifiedSnapshot;
+        url = verifiedURL;
+        return;
+      }
       if (snapshot.signedOut || snapshot.blocked || !trusted(url) || !profileReady(snapshot) ||
           !snapshot.rows?.length || JSON.stringify(snapshot.rows) === prior) return;
       // Verified pagination is append-only. A replaced/virtualized grid is
@@ -127,11 +176,11 @@ async function collect(input, browser) {
     remaining();
     const needsHome = provider.profileOptions || provider.scroll;
     await goto(needsHome ? provider.home : target);
-    await selectProfile();
-    if (profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
-      verifiedHomeProfile = { name: snapshot.profile?.trim() || '', key: snapshot.profileKey?.trim() || '' };
+    const selectionIssue = await selectProfile();
+    if (!selectionIssue && profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
+      verifiedHomeProfile = { name: normalizeProfileName(snapshot.profile), key: snapshot.profileKey?.trim() || '' };
       identity = { ...input, profileName: snapshot.profile,
-        provider_profile_key: observedProfileKey(snapshot) };
+        provider_profile_key: observedProfileKey(snapshot, identity) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;
       if (needsHome && destination && destination !== provider.home && url !== destination &&
           !snapshot.rows?.length && !snapshot.empty) {
@@ -143,7 +192,7 @@ async function collect(input, browser) {
       if (profileReady(snapshot) && trusted(url)) await paginate();
     }
     output = result(snapshot, url, !trusted(url) ? 'unexpected_provider_origin' :
-      snapshot.authenticated || snapshot.gate ? identityIssue(snapshot) || undefined : undefined);
+      selectionIssue || (snapshot.authenticated || snapshot.gate ? identityIssue(snapshot) || undefined : undefined));
   } catch (err) {
     output = result(snapshot, url, err === expired ? 'collector_deadline_exceeded' : 'browser_operation_failed');
   } finally {

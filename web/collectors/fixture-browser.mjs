@@ -14,13 +14,15 @@ export function fixtureDOM(provider, fixture, url) {
 export async function runFixtureScript(source, scenario) {
   const frames = [];
   const actions = [];
-  let dom, url, route;
+  let dom, url, route, inspected;
   function load(target) {
     route = scenario.routes[target];
     if (!route) throw Error('Unconfigured fixture URL: ' + target);
     dom?.window.close();
     url = route.url || target;
     dom = fixtureDOM(scenario.provider, route.fixture, url);
+    route.prepare?.(dom.window.document);
+    inspected = false;
   }
   const tab = {
     url: () => url,
@@ -31,8 +33,23 @@ export async function runFixtureScript(source, scenario) {
     evaluate(fn, arg) {
       if (route.hang) return new Promise(() => {});
       // Like Playwright, serialize the function into the page realm.
+      const { document } = dom.window;
+      let clickedIndex = -1;
+      const captureClick = (event) => {
+        const elements = [...document.querySelectorAll(arg.profileOptions)];
+        clickedIndex = elements.indexOf(event.target);
+        event.preventDefault();
+      };
+      if (arg.profileSelection) document.addEventListener('click', captureClick);
       dom.window.arg = arg;
-      return dom.window.eval('(' + fn.toString() + ')(arg)');
+      const result = dom.window.eval('(' + fn.toString() + ')(arg)');
+      if (arg.profileSelection) document.removeEventListener('click', captureClick);
+      if (!inspected) {
+        inspected = true;
+        route.afterFirstInspect?.(document);
+      }
+      if (clickedIndex !== -1) act('click', arg.profileOptions, clickedIndex);
+      return result;
     },
     locator(selector) {
       const locate = (index) => ({

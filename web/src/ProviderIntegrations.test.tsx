@@ -53,7 +53,7 @@ describe('Provider integrations', () => {
   it('reviews a mass drop, confirms its exact run, maps an unlocked profile and disables manual sync offline', async () => {
     let connection: Connection = {
       id: 'netflix-1', provider_id: 'netflix', adapter: 'aside', enabled: true,
-      browser_profile_ref: 'dedicated', enabled_capabilities: ['watchlist'],
+      browser_profile_ref: 'dedicated', target_profile_name: '', enabled_capabilities: ['watchlist'],
       available_capabilities: ['watchlist'], health_state: 'circuit_open',
       health_detail: 'More than half of the provider watchlist disappeared.',
       pending_removal_run_id: 'run-1',
@@ -409,6 +409,85 @@ describe('Provider integrations', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['connections'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['connection-profiles'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sync-review'] });
+  });
+
+  it('creates, edits, displays, and clears target_profile_name on a connection', async () => {
+    let connections: Connection[] = [];
+    const createdBodies: unknown[] = [];
+    const patchedBodies: unknown[] = [];
+    mockAPI((path, method, body) => {
+      if (path === '/api/providers') return json({ providers: [{ id: 'netflix', display_name: 'Netflix' }] });
+      if (path === '/api/connections/sync-all/status') {
+        return json({ batch_id: '', status: 'idle', total: 0, completed: 0, succeeded: 0, degraded: 0, auth_required: 0, failed: 0, results: [] });
+      }
+      if (path === '/api/connections' && method === 'GET') return json({ connections });
+      if (path === '/api/connections' && method === 'POST') {
+        createdBodies.push(body);
+        const payload = body as { provider_id: string; adapter: Connection['adapter']; target_profile_name?: string };
+        const created: Connection = {
+          id: 'netflix-target-1',
+          provider_id: payload.provider_id,
+          adapter: payload.adapter,
+          enabled: false,
+          browser_profile_ref: '',
+          target_profile_name: (payload.target_profile_name ?? '').trim(),
+          enabled_capabilities: [],
+          available_capabilities: ['history', 'progress', 'watchlist'],
+          health_state: 'unknown',
+          health_detail: '',
+        };
+        connections = [created];
+        return json(created, 201);
+      }
+      if (path === '/api/connections/netflix-target-1/profiles' && method === 'GET') {
+        return json({ profiles: [] });
+      }
+      if (path === '/api/connections/netflix-target-1' && method === 'PATCH') {
+        patchedBodies.push(body);
+        const payload = body as { enabled?: boolean; browser_profile_ref?: string; target_profile_name?: string; enabled_capabilities?: Connection['enabled_capabilities'] };
+        connections = connections.map((item) => item.id === 'netflix-target-1' ? {
+          ...item,
+          enabled: payload.enabled ?? item.enabled,
+          browser_profile_ref: payload.browser_profile_ref ?? item.browser_profile_ref,
+          target_profile_name: payload.target_profile_name !== undefined ? payload.target_profile_name.trim() : item.target_profile_name,
+          enabled_capabilities: payload.enabled_capabilities ?? item.enabled_capabilities,
+        } : item);
+        return json(connections[0]);
+      }
+    });
+
+    renderApp('/settings');
+    fireEvent.click(await screen.findByRole('button', { name: 'Integrations' }));
+
+    // Create a connection with target_profile_name.
+    await screen.findByRole('option', { name: 'Netflix' });
+    const providerSelect = screen.getByLabelText('Provider');
+    fireEvent.change(providerSelect, { target: { value: 'netflix' } });
+    const createTargetInput = screen.getByLabelText('Target profile name');
+    fireEvent.change(createTargetInput, { target: { value: '테스트' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add connection' }));
+
+    await screen.findByText('Target profile: 테스트');
+    expect(createdBodies).toEqual([{ provider_id: 'netflix', adapter: 'aside', target_profile_name: '테스트' }]);
+
+    // Expand settings, verify saved value in edit input, and update it.
+    fireEvent.click(screen.getByText('Connection settings and profile mapping'));
+    const card = screen.getByRole('article');
+    const editTargetInput = within(card).getByLabelText('Target profile name');
+    expect(editTargetInput).toHaveValue('테스트');
+
+    fireEvent.change(editTargetInput, { target: { value: '프로필A' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Save connection' }));
+    await screen.findByText('Target profile: 프로필A');
+    expect(patchedBodies[0]).toMatchObject({ target_profile_name: '프로필A' });
+
+    // Clear target_profile_name and save.
+    const updatedEditInput = within(card).getByLabelText('Target profile name');
+    expect(updatedEditInput).toHaveValue('프로필A');
+    fireEvent.change(updatedEditInput, { target: { value: '' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Save connection' }));
+    await waitFor(() => expect(screen.queryByText(/Target profile:/)).not.toBeInTheDocument());
+    expect(patchedBodies[1]).toMatchObject({ target_profile_name: '' });
   });
 });
 

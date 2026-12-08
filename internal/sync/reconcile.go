@@ -64,6 +64,8 @@ var collectorFailureReasons = map[string]string{
 	"provider_profile_unverified":  "active provider profile could not be verified.",
 	"ambiguous_profile":            "multiple matching provider profiles found.",
 	"profile_identity_mismatch":    "active provider profile does not match the expected profile.",
+	"target_profile_not_found":     "configured target profile was not found on the provider.",
+	"target_profile_locked":        "configured target profile is PIN-locked and cannot be selected automatically.",
 	"provider_selectors_changed":   "provider page layout or selectors changed.",
 	"unexpected_empty_state":       "no records found and no empty-state marker was seen.",
 	EmptyDOMWarning:                "empty watchlist without a verified empty-state sentinel.",

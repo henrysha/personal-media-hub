@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><title>My Netflix</title></head>
+<body>
+  <header>
+    <button data-uia="navigation+profile-menu+trigger" data-profile-guid="PROFILE_B_GUID" type="button">
+      <img alt="Profile B" src="/placeholder-avatar-b.png" />
+    </button>
+    <div data-uia="navigation+profile-menu">
+      <a href="https://www.netflix.com/SwitchProfile?switchProfileGuid=PROFILE_B_GUID" aria-current="true">Profile B</a>
+      <a href="https://www.netflix.com/SwitchProfile?switchProfileGuid=PROFILE_A_GUID">Profile A</a>
+      <a href="https://www.netflix.com/SwitchProfile?switchProfileGuid=PROFILE_LOCKED_GUID">
+        Locked Profile
+        <svg data-uia="profile-lock-icon" aria-label="PIN Locked" role="img"></svg>
+      </a>
+    </div>
+  </header>
+  <main data-uia="my-netflix">
+    <section data-uia="carousel-row-section-mylist">
+      <h2>My List</h2>
+      <a data-uia="standard-card" href="https://www.netflix.com/browse?jbv=90000099" aria-label="Wrong Profile Title"></a>
+    </section>
+  </main>
+</body>
+</html>
