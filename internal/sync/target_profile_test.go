@@ -19,6 +19,25 @@ func (f stubBrowserRuntime) Run(ctx context.Context, scriptID string, input Coll
 	return f(ctx, scriptID, input)
 }
 
+func TestSameNormalizedProfileName(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{a: "Σ", b: "ς", want: true},
+		{a: "Σ", b: "σ", want: true},
+		{a: "ς", b: "σ", want: true},
+		{a: "\u0085" + norm.NFD.String("테스트 A"), b: "테스트 a", want: true},
+		{a: "ẞ", b: "ß", want: true},
+		{a: "SS", b: "ß", want: false},
+		{a: "I", b: "ı", want: false},
+	} {
+		if got := sameNormalizedProfileName(tc.a, tc.b); got != tc.want {
+			t.Errorf("sameNormalizedProfileName(%q, %q) = %t, want %t", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
 func TestManualRunnerPlumbsTargetProfileNameAndFiltersProfiles(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

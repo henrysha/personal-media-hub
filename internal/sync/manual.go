@@ -234,6 +234,7 @@ func activeCollectionProfiles(profiles []sqlc.ProviderProfile) []sqlc.ProviderPr
 func sameNormalizedProfileName(a, b string) bool {
 	na := norm.NFC.String(strings.TrimSpace(a))
 	nb := norm.NFC.String(strings.TrimSpace(b))
+	// Match the Unicode simple folding used by the collectors' /iu comparison.
 	return na != "" && nb != "" && strings.EqualFold(na, nb)
 }
 

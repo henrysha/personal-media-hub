@@ -104,34 +104,41 @@ function calendarDate(raw, style) {
   return date.getUTCMonth() === month - 1 ? date.toISOString().slice(0, 10) : '';
 }
 
-function normalizeProfileName(value) {
-  return String(value || '').normalize('NFC').trim().toLowerCase();
-}
+const trimProfileName = (value) => String(value || '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+const normalizeProfileName = (value) => trimProfileName(value).normalize('NFC');
 
 function sameProfileName(a, b) {
   const na = normalizeProfileName(a);
   const nb = normalizeProfileName(b);
-  return Boolean(na && nb && na === nb);
+  if (!na || !nb) return false;
+  // Unicode-aware regex matching uses simple case folding, like Go's strings.EqualFold.
+  const literal = na.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('^' + literal + '$', 'iu').test(nb);
 }
 
 function targetName(input) {
-  const explicit = input.target_profile_name?.normalize('NFC').trim() || '';
+  const explicit = normalizeProfileName(input.target_profile_name);
   if (explicit) return explicit;
-  const key = input.provider_profile_key?.trim() || '';
-  return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || '';
+  const key = trimProfileName(input.provider_profile_key);
+  return key.startsWith('name:') ? key.slice(5) : normalizeProfileName(input.profileName);
 }
 
-function observedProfileKey(snapshot) {
+function observedProfileKey(snapshot, input) {
   const id = snapshot.profileKey?.trim();
-  return id ? 'id:' + id : 'name:' + (snapshot.profile?.normalize('NFC').trim() || '');
+  if (id) return 'id:' + id;
+  const name = normalizeProfileName(snapshot.profile);
+  const expected = trimProfileName(input.provider_profile_key);
+  // The identity still refers to the stored row if only its encoding differs.
+  if (name && expected.startsWith('name:') && expected.slice(5).normalize('NFC') === name) return expected;
+  return 'name:' + name;
 }
 
 function profileIssue(snapshot, input, requireRoster = false) {
-  const name = snapshot.profile?.normalize('NFC').trim() || '';
-  const explicitTarget = input.target_profile_name?.normalize('NFC').trim() || '';
+  const name = normalizeProfileName(snapshot.profile);
+  const explicitTarget = normalizeProfileName(input.target_profile_name);
   const expectedName = targetName(input);
   const observedKey = snapshot.profileKey || '';
-  const key = input.provider_profile_key?.trim() || '';
+  const key = trimProfileName(input.provider_profile_key);
   const options = snapshot.options || [];
   const matching = (candidate) => options.filter((option) => sameProfileName(option.name, candidate));
   const duplicate = (candidate) => candidate && (matching(candidate).length > 1 ||
@@ -153,7 +160,7 @@ function profileIssue(snapshot, input, requireRoster = false) {
   } else if (!name || (expectedName && !sameProfileName(expectedName, name))) {
     return 'provider_profile_unverified';
   }
-  const observed = observedProfileKey(snapshot);
+  const observed = observedProfileKey(snapshot, input);
   const legacyNameUpgrade = key.startsWith('name:') && observed.startsWith('id:') && sameProfileName(key.slice(5), name);
   if (key && key !== observed && !legacyNameUpgrade) return 'profile_identity_mismatch';
   if (requireRoster && !snapshot.profileRoster) return 'provider_profile_unverified';
@@ -174,7 +181,7 @@ function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (reason) return fail(reason);
   if (snapshot.blocked) return fail('provider_page_blocked');
   if (!result.assertion.authenticated_marker_seen) return fail('authenticated_marker_missing');
-  const name = snapshot.profile?.normalize('NFC').trim() || '';
+  const name = normalizeProfileName(snapshot.profile);
   const identityIssue = profileIssue(snapshot, input);
   if (identityIssue) return fail(identityIssue);
   if (!Array.isArray(snapshot.rows) || snapshot.rows.some((row) => !row || !row.title || row.title.length > 1000)) {
@@ -184,7 +191,7 @@ function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (!snapshot.rows.length && !snapshot.empty) {
     return fail(input.capability === 'watchlist' ? 'empty_dom_circuit_breaker' : 'unexpected_empty_state');
   }
-  const profileKey = observedProfileKey(snapshot);
+  const profileKey = observedProfileKey(snapshot, input);
   const records = [];
   const keys = new Map();
   let filtered = false;
@@ -328,9 +335,9 @@ async function collect(input, browser) {
     if (!usable() || !requireRoster || profileReady(snapshot)) return;
     const issue = identityIssue(snapshot);
     if (issue === 'ambiguous_profile' || issue === 'target_profile_locked' || issue === 'target_profile_not_found') return;
-    if (issue === 'profile_identity_mismatch' && !input.target_profile_name?.trim()) return;
+    if (issue === 'profile_identity_mismatch' && !normalizeProfileName(input.target_profile_name)) return;
     const name = targetName(input);
-    const key = input.provider_profile_key?.trim();
+    const key = trimProfileName(input.provider_profile_key);
     const durableKey = (option) => option.key ? 'id:' + option.key : '';
     const candidates = (snapshot.options || []).filter((option) =>
       (name && sameProfileName(option.name, name) || !name && key && durableKey(option) === key) &&
@@ -404,9 +411,9 @@ async function collect(input, browser) {
     await goto(needsHome ? provider.home : target);
     const selectionIssue = await selectProfile();
     if (!selectionIssue && profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
-      verifiedHomeProfile = { name: snapshot.profile?.trim() || '', key: snapshot.profileKey?.trim() || '' };
+      verifiedHomeProfile = { name: normalizeProfileName(snapshot.profile), key: snapshot.profileKey?.trim() || '' };
       identity = { ...input, profileName: snapshot.profile,
-        provider_profile_key: observedProfileKey(snapshot) };
+        provider_profile_key: observedProfileKey(snapshot, identity) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;
       if (needsHome && destination && destination !== provider.home && url !== destination &&
           !snapshot.rows?.length && !snapshot.empty) {

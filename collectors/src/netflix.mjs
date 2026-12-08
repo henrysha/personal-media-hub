@@ -18,24 +18,30 @@ export function inspectPage({ capability, profileOptions, profileSelection }) {
   const q = (selector, root = document) => root.querySelector(selector);
   const all = (selector, root = document) => [...root.querySelectorAll(selector)];
   const title = (el) => el?.textContent.trim() || '';
-  // This function runs in the page realm, so it cannot close over the helper in result.mjs.
-  const normalizeProfileName = (value) => String(value || '').normalize('NFC').trim().toLowerCase();
+  // The page realm cannot close over result.mjs. Keep the same NFC and simple case-folding rules.
+  const trimProfileName = (value) => String(value || '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+  const normalizeProfileName = (value) => trimProfileName(value).normalize('NFC');
+  const sameProfileName = (a, b) => {
+    const na = normalizeProfileName(a);
+    const nb = normalizeProfileName(b);
+    if (!na || !nb) return false;
+    const literal = na.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('^' + literal + '$', 'iu').test(nb);
+  };
   const history = capability === 'history';
   const isGate = !!q(manage);
   const trigger = q(profileTrigger);
   const avatar = trigger && q('img', trigger);
   const viewedSubtitle = q('[data-uia="viewing-activity-page+header+nested-page-nav+title+TitleBlock+Subtitle"]');
-  const viewedProfile = title(viewedSubtitle)
+  const viewedProfile = trimProfileName(viewedSubtitle?.textContent)
     .replace(/\s*님$/, '')
-    .replace(/^For\s+/i, '')
-    .trim();
-  const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || (history ? viewedProfile : '');
+    .replace(/^For\s+/i, '');
+  const profile = isGate ? '' : trimProfileName(avatar?.getAttribute('alt')) || (history ? viewedProfile : '');
   const optionName = (el) => {
-    const imgAlt = q('img', el)?.getAttribute('alt')?.trim();
+    const imgAlt = trimProfileName(q('img', el)?.getAttribute('alt'));
     if (imgAlt) return imgAlt;
     const directSpan = el.querySelector(':scope > span');
-    if (directSpan) return title(directSpan);
-    return title(el);
+    return trimProfileName((directSpan || el).textContent);
   };
   const isLockedOption = (el) => {
     if (el.matches('[data-locked="true"], [data-is-locked="true"], [data-pin-locked="true"]')) return true;
@@ -70,7 +76,7 @@ export function inspectPage({ capability, profileOptions, profileSelection }) {
     capability === 'watchlist' ? /^\/browse\/my-list\/?$/ : /^\/(?:browse(?:\/my-list)?|my-netflix)\/?$/;
   const profileKey = isGate ? '' : activeKey || selected[0]?.key || '';
   const profileAmbiguous = selected.length > 1 || !!(!isGate && selected[0] &&
-    (normalizeProfileName(selected[0].name) !== normalizeProfileName(profile) ||
+    (!sameProfileName(selected[0].name, profile) ||
       activeKey && selected[0].key && selected[0].key !== activeKey));
   const noProfileMenu = history && !trigger && !!viewedSubtitle;
   const page = { signedOut, authenticated, profile, profileKey, profileAmbiguous, gate: isGate, options,
@@ -80,9 +86,9 @@ export function inspectPage({ capability, profileOptions, profileSelection }) {
     const refused = (reason) => ({ clicked: false, reason });
     if (location.origin !== profileSelection.origin) return refused('unexpected_provider_origin');
     if (signedOut || !page.profileRoster || (!isGate && !authenticated)) return refused('provider_profile_unverified');
-    const name = normalizeProfileName(profileSelection.name);
+    const name = profileSelection.name;
     const matches = options.filter((option) => name
-      ? normalizeProfileName(option.name) === name
+      ? sameProfileName(option.name, name)
       : profileSelection.key && option.key === profileSelection.key);
     if (profileAmbiguous || matches.length > 1) return refused('ambiguous_profile');
     if (matches.length === 0) return refused('target_profile_not_found');

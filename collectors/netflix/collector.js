@@ -20,24 +20,30 @@ function inspectPage({ capability, profileOptions, profileSelection }) {
   const q = (selector, root = document) => root.querySelector(selector);
   const all = (selector, root = document) => [...root.querySelectorAll(selector)];
   const title = (el) => el?.textContent.trim() || '';
-  // This function runs in the page realm, so it cannot close over the helper in result.mjs.
-  const normalizeProfileName = (value) => String(value || '').normalize('NFC').trim().toLowerCase();
+  // The page realm cannot close over result.mjs. Keep the same NFC and simple case-folding rules.
+  const trimProfileName = (value) => String(value || '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+  const normalizeProfileName = (value) => trimProfileName(value).normalize('NFC');
+  const sameProfileName = (a, b) => {
+    const na = normalizeProfileName(a);
+    const nb = normalizeProfileName(b);
+    if (!na || !nb) return false;
+    const literal = na.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('^' + literal + '$', 'iu').test(nb);
+  };
   const history = capability === 'history';
   const isGate = !!q(manage);
   const trigger = q(profileTrigger);
   const avatar = trigger && q('img', trigger);
   const viewedSubtitle = q('[data-uia="viewing-activity-page+header+nested-page-nav+title+TitleBlock+Subtitle"]');
-  const viewedProfile = title(viewedSubtitle)
+  const viewedProfile = trimProfileName(viewedSubtitle?.textContent)
     .replace(/\s*님$/, '')
-    .replace(/^For\s+/i, '')
-    .trim();
-  const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || (history ? viewedProfile : '');
+    .replace(/^For\s+/i, '');
+  const profile = isGate ? '' : trimProfileName(avatar?.getAttribute('alt')) || (history ? viewedProfile : '');
   const optionName = (el) => {
-    const imgAlt = q('img', el)?.getAttribute('alt')?.trim();
+    const imgAlt = trimProfileName(q('img', el)?.getAttribute('alt'));
     if (imgAlt) return imgAlt;
     const directSpan = el.querySelector(':scope > span');
-    if (directSpan) return title(directSpan);
-    return title(el);
+    return trimProfileName((directSpan || el).textContent);
   };
   const isLockedOption = (el) => {
     if (el.matches('[data-locked="true"], [data-is-locked="true"], [data-pin-locked="true"]')) return true;
@@ -72,7 +78,7 @@ function inspectPage({ capability, profileOptions, profileSelection }) {
     capability === 'watchlist' ? /^\/browse\/my-list\/?$/ : /^\/(?:browse(?:\/my-list)?|my-netflix)\/?$/;
   const profileKey = isGate ? '' : activeKey || selected[0]?.key || '';
   const profileAmbiguous = selected.length > 1 || !!(!isGate && selected[0] &&
-    (normalizeProfileName(selected[0].name) !== normalizeProfileName(profile) ||
+    (!sameProfileName(selected[0].name, profile) ||
       activeKey && selected[0].key && selected[0].key !== activeKey));
   const noProfileMenu = history && !trigger && !!viewedSubtitle;
   const page = { signedOut, authenticated, profile, profileKey, profileAmbiguous, gate: isGate, options,
@@ -82,9 +88,9 @@ function inspectPage({ capability, profileOptions, profileSelection }) {
     const refused = (reason) => ({ clicked: false, reason });
     if (location.origin !== profileSelection.origin) return refused('unexpected_provider_origin');
     if (signedOut || !page.profileRoster || (!isGate && !authenticated)) return refused('provider_profile_unverified');
-    const name = normalizeProfileName(profileSelection.name);
+    const name = profileSelection.name;
     const matches = options.filter((option) => name
-      ? normalizeProfileName(option.name) === name
+      ? sameProfileName(option.name, name)
       : profileSelection.key && option.key === profileSelection.key);
     if (profileAmbiguous || matches.length > 1) return refused('ambiguous_profile');
     if (matches.length === 0) return refused('target_profile_not_found');
@@ -182,34 +188,41 @@ function calendarDate(raw, style) {
   return date.getUTCMonth() === month - 1 ? date.toISOString().slice(0, 10) : '';
 }
 
-function normalizeProfileName(value) {
-  return String(value || '').normalize('NFC').trim().toLowerCase();
-}
+const trimProfileName = (value) => String(value || '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+const normalizeProfileName = (value) => trimProfileName(value).normalize('NFC');
 
 function sameProfileName(a, b) {
   const na = normalizeProfileName(a);
   const nb = normalizeProfileName(b);
-  return Boolean(na && nb && na === nb);
+  if (!na || !nb) return false;
+  // Unicode-aware regex matching uses simple case folding, like Go's strings.EqualFold.
+  const literal = na.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('^' + literal + '$', 'iu').test(nb);
 }
 
 function targetName(input) {
-  const explicit = input.target_profile_name?.normalize('NFC').trim() || '';
+  const explicit = normalizeProfileName(input.target_profile_name);
   if (explicit) return explicit;
-  const key = input.provider_profile_key?.trim() || '';
-  return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || '';
+  const key = trimProfileName(input.provider_profile_key);
+  return key.startsWith('name:') ? key.slice(5) : normalizeProfileName(input.profileName);
 }
 
-function observedProfileKey(snapshot) {
+function observedProfileKey(snapshot, input) {
   const id = snapshot.profileKey?.trim();
-  return id ? 'id:' + id : 'name:' + (snapshot.profile?.normalize('NFC').trim() || '');
+  if (id) return 'id:' + id;
+  const name = normalizeProfileName(snapshot.profile);
+  const expected = trimProfileName(input.provider_profile_key);
+  // The identity still refers to the stored row if only its encoding differs.
+  if (name && expected.startsWith('name:') && expected.slice(5).normalize('NFC') === name) return expected;
+  return 'name:' + name;
 }
 
 function profileIssue(snapshot, input, requireRoster = false) {
-  const name = snapshot.profile?.normalize('NFC').trim() || '';
-  const explicitTarget = input.target_profile_name?.normalize('NFC').trim() || '';
+  const name = normalizeProfileName(snapshot.profile);
+  const explicitTarget = normalizeProfileName(input.target_profile_name);
   const expectedName = targetName(input);
   const observedKey = snapshot.profileKey || '';
-  const key = input.provider_profile_key?.trim() || '';
+  const key = trimProfileName(input.provider_profile_key);
   const options = snapshot.options || [];
   const matching = (candidate) => options.filter((option) => sameProfileName(option.name, candidate));
   const duplicate = (candidate) => candidate && (matching(candidate).length > 1 ||
@@ -231,7 +244,7 @@ function profileIssue(snapshot, input, requireRoster = false) {
   } else if (!name || (expectedName && !sameProfileName(expectedName, name))) {
     return 'provider_profile_unverified';
   }
-  const observed = observedProfileKey(snapshot);
+  const observed = observedProfileKey(snapshot, input);
   const legacyNameUpgrade = key.startsWith('name:') && observed.startsWith('id:') && sameProfileName(key.slice(5), name);
   if (key && key !== observed && !legacyNameUpgrade) return 'profile_identity_mismatch';
   if (requireRoster && !snapshot.profileRoster) return 'provider_profile_unverified';
@@ -252,7 +265,7 @@ function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (reason) return fail(reason);
   if (snapshot.blocked) return fail('provider_page_blocked');
   if (!result.assertion.authenticated_marker_seen) return fail('authenticated_marker_missing');
-  const name = snapshot.profile?.normalize('NFC').trim() || '';
+  const name = normalizeProfileName(snapshot.profile);
   const identityIssue = profileIssue(snapshot, input);
   if (identityIssue) return fail(identityIssue);
   if (!Array.isArray(snapshot.rows) || snapshot.rows.some((row) => !row || !row.title || row.title.length > 1000)) {
@@ -262,7 +275,7 @@ function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (!snapshot.rows.length && !snapshot.empty) {
     return fail(input.capability === 'watchlist' ? 'empty_dom_circuit_breaker' : 'unexpected_empty_state');
   }
-  const profileKey = observedProfileKey(snapshot);
+  const profileKey = observedProfileKey(snapshot, input);
   const records = [];
   const keys = new Map();
   let filtered = false;
@@ -406,9 +419,9 @@ async function collect(input, browser) {
     if (!usable() || !requireRoster || profileReady(snapshot)) return;
     const issue = identityIssue(snapshot);
     if (issue === 'ambiguous_profile' || issue === 'target_profile_locked' || issue === 'target_profile_not_found') return;
-    if (issue === 'profile_identity_mismatch' && !input.target_profile_name?.trim()) return;
+    if (issue === 'profile_identity_mismatch' && !normalizeProfileName(input.target_profile_name)) return;
     const name = targetName(input);
-    const key = input.provider_profile_key?.trim();
+    const key = trimProfileName(input.provider_profile_key);
     const durableKey = (option) => option.key ? 'id:' + option.key : '';
     const candidates = (snapshot.options || []).filter((option) =>
       (name && sameProfileName(option.name, name) || !name && key && durableKey(option) === key) &&
@@ -482,9 +495,9 @@ async function collect(input, browser) {
     await goto(needsHome ? provider.home : target);
     const selectionIssue = await selectProfile();
     if (!selectionIssue && profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
-      verifiedHomeProfile = { name: snapshot.profile?.trim() || '', key: snapshot.profileKey?.trim() || '' };
+      verifiedHomeProfile = { name: normalizeProfileName(snapshot.profile), key: snapshot.profileKey?.trim() || '' };
       identity = { ...input, profileName: snapshot.profile,
-        provider_profile_key: observedProfileKey(snapshot) };
+        provider_profile_key: observedProfileKey(snapshot, identity) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;
       if (needsHome && destination && destination !== provider.home && url !== destination &&
           !snapshot.rows?.length && !snapshot.empty) {

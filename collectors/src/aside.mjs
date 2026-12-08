@@ -102,9 +102,9 @@ async function collect(input, browser) {
     if (!usable() || !requireRoster || profileReady(snapshot)) return;
     const issue = identityIssue(snapshot);
     if (issue === 'ambiguous_profile' || issue === 'target_profile_locked' || issue === 'target_profile_not_found') return;
-    if (issue === 'profile_identity_mismatch' && !input.target_profile_name?.trim()) return;
+    if (issue === 'profile_identity_mismatch' && !normalizeProfileName(input.target_profile_name)) return;
     const name = targetName(input);
-    const key = input.provider_profile_key?.trim();
+    const key = trimProfileName(input.provider_profile_key);
     const durableKey = (option) => option.key ? 'id:' + option.key : '';
     const candidates = (snapshot.options || []).filter((option) =>
       (name && sameProfileName(option.name, name) || !name && key && durableKey(option) === key) &&
@@ -178,9 +178,9 @@ async function collect(input, browser) {
     await goto(needsHome ? provider.home : target);
     const selectionIssue = await selectProfile();
     if (!selectionIssue && profileReady(snapshot) && trusted(url) && !snapshot.signedOut && !snapshot.blocked) {
-      verifiedHomeProfile = { name: snapshot.profile?.trim() || '', key: snapshot.profileKey?.trim() || '' };
+      verifiedHomeProfile = { name: normalizeProfileName(snapshot.profile), key: snapshot.profileKey?.trim() || '' };
       identity = { ...input, profileName: snapshot.profile,
-        provider_profile_key: observedProfileKey(snapshot) };
+        provider_profile_key: observedProfileKey(snapshot, identity) };
       const destination = provider.scroll && input.capability === 'watchlist' ? snapshot.watchlistURL : target;
       if (needsHome && destination && destination !== provider.home && url !== destination &&
           !snapshot.rows?.length && !snapshot.empty) {

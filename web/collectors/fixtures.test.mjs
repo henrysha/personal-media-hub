@@ -573,6 +573,62 @@ describe('bundled Aside collectors', () => {
     });
   });
 
+  it.each([false, true])('treats Netflix sigma case variants as ambiguous (hydration changes the roster: %s)', async (hydrate) => {
+    const { home, profileOptions } = netflix.provider;
+    const renameTile = (document, index, name) => {
+      const tile = document.querySelectorAll(profileOptions)[index];
+      tile.querySelector('img').alt = name;
+      tile.querySelector('span').textContent = name;
+    };
+    const { result, actions } = await run('netflix', { capability: 'progress', target_profile_name: 'Σ' }, {
+      [home]: {
+        fixture: 'profile_gate',
+        prepare(document) {
+          renameTile(document, 0, 'Σ');
+          if (!hydrate) renameTile(document, 1, 'ς');
+        },
+        afterFirstInspect(document) {
+          if (hydrate) renameTile(document, 1, 'ς');
+        },
+      },
+    });
+    expect(actions.filter(([kind]) => kind === 'click')).toEqual([]);
+    expect(result).toMatchObject({ status: 'failed', warnings: ['ambiguous_profile'], records: [] });
+  });
+
+  it('retains the stored decomposed name-only key when Netflix has no durable ID', async () => {
+    const { home, targets, profileMenu } = netflix.provider;
+    const displayName = '테스트';
+    const legacyKey = 'name:' + displayName.normalize('NFD');
+    const { result, actions } = await run('netflix', {
+      capability: 'history',
+      provider_profile_key: legacyKey,
+      profileName: displayName,
+      target_profile_name: displayName,
+      max_items: 1,
+    }, {
+      [home]: {
+        fixture: 'browse_switch_button',
+        prepare(document) {
+          document.querySelector(profileMenu + ' img').alt = displayName;
+        },
+      },
+      [targets.history]: {
+        fixture: 'viewing_activity_live_layout',
+        url: actualURL('netflix', 'history'),
+        prepare(document) {
+          document.querySelector('[data-uia$="TitleBlock+Subtitle"]').textContent = displayName + ' 님';
+        },
+      },
+    });
+    expect(actions).toContainEqual(['goto', targets.history]);
+    expect(result).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: legacyKey, display_name: displayName },
+      records: [expect.objectContaining({ external_episode_id: '90000101' })],
+    });
+  });
+
   it.each([
     ['target_profile_locked', (tile) => tile.setAttribute('data-pin-locked', 'true')],
     ['target_profile_not_found', (tile) => tile.remove()],

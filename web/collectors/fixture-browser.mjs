@@ -21,6 +21,7 @@ export async function runFixtureScript(source, scenario) {
     dom?.window.close();
     url = route.url || target;
     dom = fixtureDOM(scenario.provider, route.fixture, url);
+    route.prepare?.(dom.window.document);
     inspected = false;
   }
   const tab = {
