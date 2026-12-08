@@ -67,18 +67,27 @@ function inspectPage({ capability, profileOptions, profileSelection }) {
     locked: isLockedOption(el),
   }));
   const selected = options.filter((option) => option.selected);
-  const triggerKey = trigger?.getAttribute('data-profile-guid') || avatar?.getAttribute('data-profile-guid') || '';
-  const transferLink = q('[data-uia="navigation+profile-menu"] a[data-uia="navigation+profile-menu+transfer-profile"]');
-  const transferURL = transferLink && URL.canParse(transferLink.href) ? new URL(transferLink.href) : null;
-  const transferKey = (transferURL && transferURL.origin === location.origin &&
-    transferURL.pathname.match(/^\/account\/profile\/transfer\/([\w-]+)(?:\/|$)/)?.[1]) || '';
+  const triggerKey = trigger?.getAttribute('data-profile-guid')?.trim() || '';
+  const avatarKey = avatar?.getAttribute('data-profile-guid')?.trim() || '';
+  const transferKeys = all('[data-uia="navigation+profile-menu"] a[data-uia="navigation+profile-menu+transfer-profile"]')
+    .map((link) => {
+      const linkURL = URL.canParse(link.href) ? new URL(link.href) : null;
+      return (linkURL && linkURL.origin === location.origin &&
+        linkURL.pathname.match(/^\/account\/profile\/transfer\/([\w-]+)(?:\/|$)/)?.[1]) || '';
+    })
+    .filter(Boolean);
   const reactUser = typeof window !== 'undefined' ? window.netflix?.reactContext?.models?.userInfo?.data : null;
   const reactKey = typeof reactUser?.guid === 'string' && /^[\w-]+$/.test(reactUser.guid) &&
     sameProfileName(reactUser?.name, profile) ? reactUser.guid : '';
-  const domKeys = [...new Set([triggerKey, transferKey, selected[0]?.key].filter(Boolean))];
-  const resolvedKey = domKeys[0] || reactKey || '';
-  const keyConflict = domKeys.length > 1 ||
-    (domKeys.length === 1 && !!reactKey && reactKey !== domKeys[0]) ||
+  const candidateKeys = [...new Set([
+    triggerKey,
+    avatarKey,
+    ...transferKeys,
+    ...selected.map((option) => option.key),
+    reactKey,
+  ].filter(Boolean))];
+  const resolvedKey = candidateKeys.length === 1 ? candidateKeys[0] : '';
+  const keyConflict = candidateKeys.length > 1 ||
     (!!resolvedKey && options.some((option) => !option.selected && option.key === resolvedKey));
   const signedOut = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:login|logout|signup)(?:\/|$)/i.test(location.pathname) ||
     !!q('input[type="password"]') ||

@@ -914,6 +914,44 @@ describe('bundled Aside collectors', () => {
       },
     });
     expect(foreignTransfer.result).toMatchObject({ status: 'failed', records: [], warnings: ['profile_identity_mismatch'] });
+
+    // 5. Two same-origin transfer-profile links with different GUIDs -> fails closed as ambiguous_profile with 0 records.
+    const duplicateTransferLinks = await run('netflix', {
+      capability: 'progress',
+      target_profile_name: 'Profile A',
+      provider_profile_key: 'id:PROFILE_A_GUID',
+    }, {
+      [home]: {
+        fixture: 'browse_switch_button',
+        prepare: (doc) => {
+          const menu = doc.querySelector('[data-uia="navigation+profile-menu"]');
+          for (const guid of ['PROFILE_A_GUID', 'CONFLICTING_GUID']) {
+            const a = doc.createElement('a');
+            a.setAttribute('data-uia', 'navigation+profile-menu+transfer-profile');
+            a.setAttribute('href', `/account/profile/transfer/${guid}`);
+            menu.appendChild(a);
+          }
+        },
+      },
+    });
+    expect(duplicateTransferLinks.result).toMatchObject({ status: 'failed', records: [], warnings: ['ambiguous_profile'] });
+
+    // 6. Trigger and avatar exposing conflicting data-profile-guid values -> fails closed as ambiguous_profile with 0 records.
+    const conflictingTriggerAvatar = await run('netflix', {
+      capability: 'progress',
+      target_profile_name: 'Profile A',
+      provider_profile_key: 'id:PROFILE_A_GUID',
+    }, {
+      [home]: {
+        fixture: 'browse_switch_button',
+        prepare: (doc) => {
+          const trigger = doc.querySelector(netflix.provider.profileMenu);
+          trigger.setAttribute('data-profile-guid', 'PROFILE_A_GUID');
+          trigger.querySelector('img').setAttribute('data-profile-guid', 'CONFLICTING_GUID');
+        },
+      },
+    });
+    expect(conflictingTriggerAvatar.result).toMatchObject({ status: 'failed', records: [], warnings: ['ambiguous_profile'] });
   });
 
   it('recovers from transient Disney+ navigation and context-destroyed errors while failing closed on persistent or auth errors', async () => {
