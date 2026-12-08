@@ -364,6 +364,9 @@
           },
           "provider_id": {
             "type": "string"
+          },
+          "target_profile_name": {
+            "type": "string"
           }
         },
         "required": [
@@ -446,6 +449,10 @@
           "provider_id": {
             "maxLength": 100,
             "minLength": 1,
+            "type": "string"
+          },
+          "target_profile_name": {
+            "maxLength": 256,
             "type": "string"
           }
         },
@@ -1916,6 +1923,10 @@
           },
           "run_id": {
             "description": "Pending proposal run ID required for confirmation",
+            "type": "string"
+          },
+          "target_profile_name": {
+            "maxLength": 256,
             "type": "string"
           }
         },

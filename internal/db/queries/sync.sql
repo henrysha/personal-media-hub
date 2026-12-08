@@ -7,6 +7,7 @@ INSERT INTO connections (
     adapter,
     enabled,
     browser_profile_ref,
+    target_profile_name,
     lease_owner,
     lease_token,
     lease_expires_at,
@@ -16,7 +17,7 @@ INSERT INTO connections (
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: GetConnection :one
@@ -34,6 +35,7 @@ UPDATE connections
 SET adapter = ?,
     enabled = ?,
     browser_profile_ref = ?,
+    target_profile_name = ?,
     updated_at = ?
 WHERE id = ?
 RETURNING *;

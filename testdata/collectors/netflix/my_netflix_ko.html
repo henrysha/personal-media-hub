@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko">
+<head><title>마이 넷플릭스</title></head>
+<body>
+  <header>
+    <button data-uia="navigation+profile-menu+trigger" data-profile-guid="PROFILE_KO_GUID" type="button">
+      <img alt="테스트" src="/placeholder-avatar-ko.png" />
+    </button>
+    <div data-uia="navigation+profile-menu">
+      <a href="https://www.netflix.com/SwitchProfile?switchProfileGuid=PROFILE_KO_GUID" aria-current="true">테스트</a>
+      <a href="https://www.netflix.com/SwitchProfile?switchProfileGuid=PROFILE_LOCKED_GUID">
+        Locked Profile
+        <svg data-uia="profile-lock-icon" aria-label="잠금" role="img"></svg>
+      </a>
+    </div>
+  </header>
+  <main data-uia="my-netflix">
+    <section data-uia="carousel-row-section-continue">
+      <h2>테스트 님이 시청 중인 콘텐츠</h2>
+      <a data-uia="progress-card" href="https://www.netflix.com/browse?jbv=90000011" aria-label="Synthetic Drama One"></a>
+    </section>
+    <section data-uia="carousel-row-section-mylist">
+      <h2>내가 찜한 리스트</h2>
+      <a data-uia="standard-card" href="https://www.netflix.com/browse?jbv=90000012" aria-label="Synthetic Movie Two"></a>
+    </section>
+  </main>
+</body>
+</html>

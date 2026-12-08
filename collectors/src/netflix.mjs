@@ -27,12 +27,32 @@ export function inspectPage({ capability, profileOptions }) {
     .replace(/^For\s+/i, '')
     .trim();
   const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || (history ? viewedProfile : '');
+  const optionName = (el) => {
+    const imgAlt = q('img', el)?.getAttribute('alt')?.trim();
+    if (imgAlt) return imgAlt;
+    const directSpan = el.querySelector(':scope > span');
+    if (directSpan) return title(directSpan);
+    return title(el);
+  };
+  const isLockedOption = (el) => {
+    if (el.matches('[data-locked="true"], [data-is-locked="true"], [data-pin-locked="true"]')) return true;
+    const lockSelector = '[data-uia*="lock" i], [data-icon*="lock" i], [data-name*="lock" i], ' +
+      '[class*="lock" i], [aria-label*="lock" i], [aria-label*="pin" i], [aria-label*="잠금"], ' +
+      'svg[aria-label*="lock" i], svg[aria-label*="잠금"]';
+    const item = el.closest('li');
+    const scope = item && all(profileOptions, item).length === 1 ? item : el;
+    if (q(lockSelector, scope)) return true;
+    if (all('svg title', scope).some((t) => /lock|pin|잠금/i.test(title(t)))) return true;
+    return /\b(?:locked|pin\s*protected)\b|잠금/i.test(el.getAttribute('aria-label') || '');
+  };
   const options = all(profileOptions).map((el, index) => ({
-    index, name: q('img', el)?.getAttribute('alt')?.trim() || title(el),
+    index,
+    name: optionName(el),
     key: el.getAttribute('data-profile-guid') ||
       el.getAttribute('data-uia')?.match(/^(?:profile-selector\+tile-|navigation\+profile-menu\+switch-profile-)([\w-]+)$/)?.[1] ||
       (el.tagName === 'A' && URL.canParse(el.href) && new URL(el.href).searchParams.get('switchProfileGuid')) || '',
     selected: el.getAttribute('aria-current') === 'true' || el.getAttribute('aria-selected') === 'true',
+    locked: isLockedOption(el),
   }));
   const selected = options.filter((option) => option.selected);
   const activeKey = trigger?.getAttribute('data-profile-guid') || avatar?.getAttribute('data-profile-guid');

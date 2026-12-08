@@ -37,38 +37,60 @@ function calendarDate(raw, style) {
   return date.getUTCMonth() === month - 1 ? date.toISOString().slice(0, 10) : '';
 }
 
+function normalizeProfileName(value) {
+  return String(value || '').normalize('NFC').trim().toLowerCase();
+}
+
+function sameProfileName(a, b) {
+  const na = normalizeProfileName(a);
+  const nb = normalizeProfileName(b);
+  return Boolean(na && nb && na === nb);
+}
+
 function targetName(input) {
+  const explicit = input.target_profile_name?.normalize('NFC').trim() || '';
+  if (explicit) return explicit;
   const key = input.provider_profile_key?.trim() || '';
-  return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || "";
+  return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || '';
 }
 
 function observedProfileKey(snapshot) {
   const id = snapshot.profileKey?.trim();
-  return id ? 'id:' + id : 'name:' + snapshot.profile?.trim();
+  return id ? 'id:' + id : 'name:' + (snapshot.profile?.normalize('NFC').trim() || '');
 }
 
 function profileIssue(snapshot, input, requireRoster = false) {
-  const name = snapshot.profile?.trim();
+  const name = snapshot.profile?.normalize('NFC').trim() || '';
+  const explicitTarget = input.target_profile_name?.normalize('NFC').trim() || '';
   const expectedName = targetName(input);
-  const observedKey = snapshot.profileKey || "";
-  const key = input.provider_profile_key?.trim() || "";
+  const observedKey = snapshot.profileKey || '';
+  const key = input.provider_profile_key?.trim() || '';
   const options = snapshot.options || [];
-  const matching = (candidate) => options.filter((option) => option.name === candidate);
+  const matching = (candidate) => options.filter((option) => sameProfileName(option.name, candidate));
   const duplicate = (candidate) => candidate && (matching(candidate).length > 1 ||
-    (candidate === name && matching(candidate).some((option) =>
+    (sameProfileName(candidate, name) && matching(candidate).some((option) =>
       !option.selected && (!observedKey || observedKey !== option.key))));
   if (snapshot.profileAmbiguous || duplicate(expectedName) || duplicate(name) ||
-      (observedKey && options.some((option) => option.key === observedKey && option.name !== name))) {
-    return "ambiguous_profile";
+      (observedKey && options.some((option) => option.key === observedKey && !sameProfileName(option.name, name)))) {
+    return 'ambiguous_profile';
   }
-  if (!name || (expectedName && expectedName !== name)) {
-    return "provider_profile_unverified";
+  if (explicitTarget) {
+    const targetMatches = matching(explicitTarget);
+    if (!name || !sameProfileName(explicitTarget, name)) {
+      if (targetMatches.length === 1 && targetMatches[0].locked) return 'target_profile_locked';
+      if (!name) {
+        return snapshot.profileRoster && targetMatches.length === 0 ? 'target_profile_not_found' : 'provider_profile_unverified';
+      }
+      return 'profile_identity_mismatch';
+    }
+  } else if (!name || (expectedName && !sameProfileName(expectedName, name))) {
+    return 'provider_profile_unverified';
   }
   const observed = observedProfileKey(snapshot);
-  const legacyNameUpgrade = key.startsWith("name:") && observed.startsWith("id:") && key.slice(5) === name;
-  if (key && key !== observed && !legacyNameUpgrade) return "profile_identity_mismatch";
-  if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
-  return "";
+  const legacyNameUpgrade = key.startsWith('name:') && observed.startsWith('id:') && sameProfileName(key.slice(5), name);
+  if (key && key !== observed && !legacyNameUpgrade) return 'profile_identity_mismatch';
+  if (requireRoster && !snapshot.profileRoster) return 'provider_profile_unverified';
+  return '';
 }
 
 export function collectionResult(snapshot, input, url, fallback, now, reason) {
@@ -85,7 +107,7 @@ export function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (reason) return fail(reason);
   if (snapshot.blocked) return fail('provider_page_blocked');
   if (!result.assertion.authenticated_marker_seen) return fail('authenticated_marker_missing');
-  const name = snapshot.profile?.trim();
+  const name = snapshot.profile?.normalize('NFC').trim() || '';
   const identityIssue = profileIssue(snapshot, input);
   if (identityIssue) return fail(identityIssue);
   if (!Array.isArray(snapshot.rows) || snapshot.rows.some((row) => !row || !row.title || row.title.length > 1000)) {

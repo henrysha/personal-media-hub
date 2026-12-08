@@ -126,6 +126,7 @@ INSERT INTO connections (
     adapter,
     enabled,
     browser_profile_ref,
+    target_profile_name,
     lease_owner,
     lease_token,
     lease_expires_at,
@@ -135,8 +136,8 @@ INSERT INTO connections (
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id, target_profile_name
 `
 
 type CreateConnectionParams struct {
@@ -145,6 +146,7 @@ type CreateConnectionParams struct {
 	Adapter           string         `json:"adapter"`
 	Enabled           int64          `json:"enabled"`
 	BrowserProfileRef string         `json:"browser_profile_ref"`
+	TargetProfileName string         `json:"target_profile_name"`
 	LeaseOwner        sql.NullString `json:"lease_owner"`
 	LeaseToken        int64          `json:"lease_token"`
 	LeaseExpiresAt    sql.NullString `json:"lease_expires_at"`
@@ -163,6 +165,7 @@ func (q *Queries) CreateConnection(ctx context.Context, arg CreateConnectionPara
 		arg.Adapter,
 		arg.Enabled,
 		arg.BrowserProfileRef,
+		arg.TargetProfileName,
 		arg.LeaseOwner,
 		arg.LeaseToken,
 		arg.LeaseExpiresAt,
@@ -189,6 +192,7 @@ func (q *Queries) CreateConnection(ctx context.Context, arg CreateConnectionPara
 		&i.UpdatedAt,
 		&i.EnabledCapabilities,
 		&i.PendingRemovalRunID,
+		&i.TargetProfileName,
 	)
 	return i, err
 }
@@ -438,7 +442,7 @@ func (q *Queries) FindCollectorTitleByAlias(ctx context.Context, normalizedAlias
 }
 
 const getConnection = `-- name: GetConnection :one
-SELECT id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id
+SELECT id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id, target_profile_name
 FROM connections
 WHERE id = ?
 `
@@ -462,6 +466,7 @@ func (q *Queries) GetConnection(ctx context.Context, id string) (Connection, err
 		&i.UpdatedAt,
 		&i.EnabledCapabilities,
 		&i.PendingRemovalRunID,
+		&i.TargetProfileName,
 	)
 	return i, err
 }
@@ -793,7 +798,7 @@ func (q *Queries) ListActiveProviderWatchlistItems(ctx context.Context, provider
 }
 
 const listConnections = `-- name: ListConnections :many
-SELECT id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id
+SELECT id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id, target_profile_name
 FROM connections
 ORDER BY provider_id ASC, id ASC
 `
@@ -823,6 +828,7 @@ func (q *Queries) ListConnections(ctx context.Context) ([]Connection, error) {
 			&i.UpdatedAt,
 			&i.EnabledCapabilities,
 			&i.PendingRemovalRunID,
+			&i.TargetProfileName,
 		); err != nil {
 			return nil, err
 		}
@@ -1576,7 +1582,7 @@ func (q *Queries) RenewConnectionLease(ctx context.Context, arg RenewConnectionL
 }
 
 const setConnectionCapabilities = `-- name: SetConnectionCapabilities :one
-UPDATE connections SET enabled_capabilities = ? WHERE id = ? RETURNING id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id
+UPDATE connections SET enabled_capabilities = ? WHERE id = ? RETURNING id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id, target_profile_name
 `
 
 type SetConnectionCapabilitiesParams struct {
@@ -1603,6 +1609,7 @@ func (q *Queries) SetConnectionCapabilities(ctx context.Context, arg SetConnecti
 		&i.UpdatedAt,
 		&i.EnabledCapabilities,
 		&i.PendingRemovalRunID,
+		&i.TargetProfileName,
 	)
 	return i, err
 }
@@ -1730,15 +1737,17 @@ UPDATE connections
 SET adapter = ?,
     enabled = ?,
     browser_profile_ref = ?,
+    target_profile_name = ?,
     updated_at = ?
 WHERE id = ?
-RETURNING id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id
+RETURNING id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id, target_profile_name
 `
 
 type UpdateConnectionConfigParams struct {
 	Adapter           string `json:"adapter"`
 	Enabled           int64  `json:"enabled"`
 	BrowserProfileRef string `json:"browser_profile_ref"`
+	TargetProfileName string `json:"target_profile_name"`
 	UpdatedAt         string `json:"updated_at"`
 	ID                string `json:"id"`
 }
@@ -1748,6 +1757,7 @@ func (q *Queries) UpdateConnectionConfig(ctx context.Context, arg UpdateConnecti
 		arg.Adapter,
 		arg.Enabled,
 		arg.BrowserProfileRef,
+		arg.TargetProfileName,
 		arg.UpdatedAt,
 		arg.ID,
 	)
@@ -1768,6 +1778,7 @@ func (q *Queries) UpdateConnectionConfig(ctx context.Context, arg UpdateConnecti
 		&i.UpdatedAt,
 		&i.EnabledCapabilities,
 		&i.PendingRemovalRunID,
+		&i.TargetProfileName,
 	)
 	return i, err
 }
@@ -1779,7 +1790,7 @@ SET health_state = ?,
     last_success_at = COALESCE(?, last_success_at),
     updated_at = ?
 WHERE id = ?
-RETURNING id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id
+RETURNING id, provider_id, adapter, enabled, browser_profile_ref, lease_owner, lease_token, lease_expires_at, last_success_at, health_state, health_detail, created_at, updated_at, enabled_capabilities, pending_removal_run_id, target_profile_name
 `
 
 type UpdateConnectionHealthParams struct {
@@ -1815,6 +1826,7 @@ func (q *Queries) UpdateConnectionHealth(ctx context.Context, arg UpdateConnecti
 		&i.UpdatedAt,
 		&i.EnabledCapabilities,
 		&i.PendingRemovalRunID,
+		&i.TargetProfileName,
 	)
 	return i, err
 }

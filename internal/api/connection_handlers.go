@@ -14,6 +14,7 @@ import (
 	"github.com/henrysha/personal-media-hub/internal/auth"
 	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
 	collect "github.com/henrysha/personal-media-hub/internal/sync"
+	"golang.org/x/text/unicode/norm"
 )
 
 type ConnectionDTO struct {
@@ -22,6 +23,7 @@ type ConnectionDTO struct {
 	Adapter               string               `json:"adapter" enum:"aside,playwright,remote_push"`
 	Enabled               bool                 `json:"enabled"`
 	BrowserProfileRef     string               `json:"browser_profile_ref"`
+	TargetProfileName     string               `json:"target_profile_name,omitempty"`
 	EnabledCapabilities   []collect.Capability `json:"enabled_capabilities"`
 	AvailableCapabilities []collect.Capability `json:"available_capabilities"`
 	HealthState           string               `json:"health_state" enum:"unknown,healthy,degraded,auth_required,circuit_open,error"`
@@ -48,6 +50,7 @@ type CreateConnectionInput struct {
 		Adapter             string               `json:"adapter" enum:"aside,playwright,remote_push"`
 		Enabled             bool                 `json:"enabled,omitempty"`
 		BrowserProfileRef   string               `json:"browser_profile_ref,omitempty" maxLength:"256"`
+		TargetProfileName   string               `json:"target_profile_name,omitempty" maxLength:"256"`
 		EnabledCapabilities []collect.Capability `json:"enabled_capabilities,omitempty" maxItems:"4"`
 	}
 }
@@ -58,6 +61,7 @@ type PatchConnectionInput struct {
 		Adapter             *string               `json:"adapter,omitempty" enum:"aside,playwright,remote_push"`
 		Enabled             *bool                 `json:"enabled,omitempty"`
 		BrowserProfileRef   *string               `json:"browser_profile_ref,omitempty" maxLength:"256"`
+		TargetProfileName   *string               `json:"target_profile_name,omitempty" maxLength:"256"`
 		EnabledCapabilities *[]collect.Capability `json:"enabled_capabilities,omitempty" maxItems:"4"`
 		CircuitAction       string                `json:"circuit_action,omitempty" enum:"reset,confirm"`
 		RunID               string                `json:"run_id,omitempty" doc:"Pending proposal run ID required for confirmation"`
@@ -157,11 +161,16 @@ func encodeCapabilities(provider, adapter string, caps []collect.Capability) (st
 	return string(encoded), err
 }
 
+func normalizeTargetProfileName(value string) string {
+	return norm.NFC.String(strings.TrimSpace(value))
+}
+
 func connectionDTO(c sqlc.Connection) ConnectionDTO {
 	caps, _ := collect.Capabilities(c)
 	return ConnectionDTO{
 		ID: c.ID, ProviderID: c.ProviderID, Adapter: c.Adapter, Enabled: c.Enabled == 1,
-		BrowserProfileRef: c.BrowserProfileRef, EnabledCapabilities: caps, AvailableCapabilities: availableCapabilities(c.ProviderID),
+		BrowserProfileRef: c.BrowserProfileRef, TargetProfileName: c.TargetProfileName,
+		EnabledCapabilities: caps, AvailableCapabilities: availableCapabilities(c.ProviderID),
 		HealthState: c.HealthState, HealthDetail: c.HealthDetail, LastSuccessAt: c.LastSuccessAt.String,
 		LeaseExpiresAt: c.LeaseExpiresAt.String, PendingRemovalRunID: c.PendingRemovalRunID.String,
 	}
@@ -212,7 +221,9 @@ func (s *Server) handleCreateConnection(ctx context.Context, in *CreateConnectio
 		now := s.clock().UTC().Format(time.RFC3339)
 		row, err := q.CreateConnection(ctx, sqlc.CreateConnectionParams{
 			ID: uuid.NewString(), ProviderID: providerID, Adapter: body.Adapter, Enabled: boolInt(body.Enabled),
-			BrowserProfileRef: strings.TrimSpace(body.BrowserProfileRef), HealthState: "unknown", CreatedAt: now, UpdatedAt: now,
+			BrowserProfileRef: strings.TrimSpace(body.BrowserProfileRef),
+			TargetProfileName: normalizeTargetProfileName(body.TargetProfileName),
+			HealthState:       "unknown", CreatedAt: now, UpdatedAt: now,
 		})
 		if err != nil {
 			return err
@@ -278,6 +289,9 @@ func (s *Server) handlePatchConnection(ctx context.Context, in *PatchConnectionI
 		if body.BrowserProfileRef != nil {
 			row.BrowserProfileRef = strings.TrimSpace(*body.BrowserProfileRef)
 		}
+		if body.TargetProfileName != nil {
+			row.TargetProfileName = normalizeTargetProfileName(*body.TargetProfileName)
+		}
 		caps, err := collect.Capabilities(row)
 		if err != nil {
 			return err
@@ -290,7 +304,8 @@ func (s *Server) handlePatchConnection(ctx context.Context, in *PatchConnectionI
 			return err
 		}
 		if _, err := q.UpdateConnectionConfig(ctx, sqlc.UpdateConnectionConfigParams{
-			ID: row.ID, Adapter: row.Adapter, Enabled: row.Enabled, BrowserProfileRef: row.BrowserProfileRef, UpdatedAt: now,
+			ID: row.ID, Adapter: row.Adapter, Enabled: row.Enabled,
+			BrowserProfileRef: row.BrowserProfileRef, TargetProfileName: row.TargetProfileName, UpdatedAt: now,
 		}); err != nil {
 			return err
 		}

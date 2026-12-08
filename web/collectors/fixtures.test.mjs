@@ -317,6 +317,26 @@ describe('bundled Aside collectors', () => {
     });
   });
 
+  it('returns verified Netflix history when a Show More load stalls', async () => {
+    const { home, targets, more } = netflix.provider;
+    const viewed = actualURL('netflix', 'history');
+    const { result, actions } = await run('netflix', { capability: 'history', timeoutMs: 150 }, {
+      [home]: { fixture: 'browse_switch_button' },
+      [targets.history]: {
+        fixture: 'viewing_activity_live_layout',
+        url: viewed,
+        actions: [{ selector: more, index: 0, target: 'stalled' }],
+      },
+      stalled: { fixture: 'viewing_activity_live_layout', url: viewed, hang: true },
+    });
+    expect(actions).toContainEqual(['click', more, 0]);
+    expect(result).toMatchObject({
+      status: 'partial',
+      warnings: ['incomplete_provider_snapshot'],
+      records: [expect.objectContaining({ watched_date: '2026-12-01' }), expect.any(Object)],
+    });
+  });
+
   it("checks the profile menu before accepting an already-active display name", async () => {
     const { home, profileMenu } = netflix.provider;
     const { result, actions } = await run("netflix", { capability: "watchlist", profileName: "Profile A" }, {
@@ -474,5 +494,117 @@ describe('bundled Aside collectors', () => {
     } finally {
       dom.window.close();
     }
+  });
+
+  it('selects a single unlocked Netflix profile with Unicode NFC normalization and case-insensitive matching', async () => {
+    const { home, targets, profileOptions } = netflix.provider;
+    const nfdKorean = '테스트'.normalize('NFD');
+    expect(nfdKorean).not.toBe('테스트'.normalize('NFC'));
+
+    const { result, actions } = await run('netflix', {
+      capability: 'watchlist',
+      target_profile_name: `  ${nfdKorean}  `,
+    }, {
+      [home]: { fixture: 'profile_gate_multi', actions: [{ selector: profileOptions, index: 0, target: 'active' }] },
+      active: { fixture: 'my_netflix_ko', url: home },
+      [targets.watchlist]: { fixture: 'my_netflix_ko', url: targets.watchlist },
+    });
+    expect(actions.filter(([kind]) => kind === 'click')).toEqual([['click', profileOptions, 0]]);
+    expect(result).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'id:PROFILE_KO_GUID', display_name: '테스트' },
+      records: [expect.objectContaining({ external_item_key: '90000012', title: 'Synthetic Movie Two' })],
+    });
+
+    // A known gate GUID verifies the active page even if its header omits it.
+    const asciiRun = await run('netflix', {
+      capability: 'progress',
+      target_profile_name: 'profile a',
+      provider_profile_key: 'id:PROFILE_A_GUID',
+    }, {
+      [home]: { fixture: 'profile_gate', actions: [{ selector: profileOptions, index: 0, target: 'active' }] },
+      active: { fixture: 'browse_switch_button', url: home },
+    });
+    expect(asciiRun.actions.filter(([kind]) => kind === 'click')).toEqual([['click', profileOptions, 0]]);
+    expect(asciiRun.result).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'id:PROFILE_A_GUID', display_name: 'Profile A' },
+    });
+  });
+
+  it('fails closed with zero clicks on Netflix gate when target_profile_name is missing, duplicated, or PIN-locked', async () => {
+    const { home } = netflix.provider;
+
+    // Zero matches -> target_profile_not_found, 0 clicks.
+    const missing = await run('netflix', { capability: 'watchlist', target_profile_name: 'Nonexistent Profile' }, {
+      [home]: { fixture: 'profile_gate_multi' },
+    });
+    expect(missing.actions.filter(([kind]) => kind === 'click')).toEqual([]);
+    expect(missing.result).toMatchObject({
+      status: 'failed',
+      records: [],
+      warnings: ['target_profile_not_found'],
+    });
+
+    // Multiple matches -> ambiguous_profile, 0 clicks.
+    const duplicate = await run('netflix', { capability: 'watchlist', target_profile_name: 'duplicate' }, {
+      [home]: { fixture: 'profile_gate_multi' },
+    });
+    expect(duplicate.actions.filter(([kind]) => kind === 'click')).toEqual([]);
+    expect(duplicate.result).toMatchObject({
+      status: 'failed',
+      records: [],
+      warnings: ['ambiguous_profile'],
+    });
+
+    // PIN-locked matching profile -> target_profile_locked, 0 clicks.
+    const locked = await run('netflix', { capability: 'watchlist', target_profile_name: 'Locked Profile' }, {
+      [home]: { fixture: 'profile_gate_multi' },
+    });
+    expect(locked.actions.filter(([kind]) => kind === 'click')).toEqual([]);
+    expect(locked.result).toMatchObject({
+      status: 'failed',
+      records: [],
+      warnings: ['target_profile_locked'],
+    });
+  });
+
+  it('handles active Netflix profile mismatch by switching only to a single unlocked target or failing closed', async () => {
+    const { home, targets, profileOptions } = netflix.provider;
+
+    // 1. Mismatched active profile ("Profile B"), target ("Profile A") is unlocked in menu -> switch and collect.
+    const switched = await run('netflix', { capability: 'watchlist', target_profile_name: 'Profile A' }, {
+      [home]: { fixture: 'my_netflix_other', actions: [{ selector: profileOptions, index: 1, target: 'switched' }] },
+      switched: { fixture: 'my_netflix', url: home },
+      [targets.watchlist]: { fixture: 'my_netflix', url: targets.watchlist },
+    });
+    expect(switched.actions.filter(([kind]) => kind === 'click')).toEqual([['click', profileOptions, 1]]);
+    expect(switched.result).toMatchObject({
+      status: 'partial',
+      provider_profile: { external_profile_key: 'id:PROFILE_A_GUID', display_name: 'Profile A' },
+      records: [expect.objectContaining({ external_item_key: '90000003' }), expect.objectContaining({ external_item_key: '90000004' })],
+    });
+
+    // 2. Mismatched active profile ("Profile B"), target ("Locked Profile") is PIN-locked -> fail closed, 0 clicks, 0 records.
+    const lockedMismatch = await run('netflix', { capability: 'watchlist', target_profile_name: 'Locked Profile' }, {
+      [home]: { fixture: 'my_netflix_other' },
+    });
+    expect(lockedMismatch.actions.filter(([kind]) => kind === 'click')).toEqual([]);
+    expect(lockedMismatch.result).toMatchObject({
+      status: 'failed',
+      records: [],
+      warnings: ['target_profile_locked'],
+    });
+
+    // 3. Mismatched active profile ("Profile B"), target ("Other Missing") not in menu -> fail closed, 0 clicks, 0 records.
+    const missingMismatch = await run('netflix', { capability: 'watchlist', target_profile_name: 'Other Missing' }, {
+      [home]: { fixture: 'my_netflix_other' },
+    });
+    expect(missingMismatch.actions.filter(([kind]) => kind === 'click')).toEqual([]);
+    expect(missingMismatch.result).toMatchObject({
+      status: 'failed',
+      records: [],
+      warnings: ['profile_identity_mismatch'],
+    });
   });
 });

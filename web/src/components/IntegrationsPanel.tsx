@@ -56,6 +56,7 @@ function ConnectionConfig({ connection, busy, onSave }: {
 }) {
   const [enabled, setEnabled] = useState(connection.enabled);
   const [browserProfileRef, setBrowserProfileRef] = useState(connection.browser_profile_ref);
+  const [targetProfileName, setTargetProfileName] = useState(connection.target_profile_name ?? '');
   const [caps, setCaps] = useState(connection.enabled_capabilities ?? []);
   const capabilities = connection.adapter === 'remote_push'
     ? ['history', 'watchlist', 'progress', 'billing']
@@ -63,7 +64,7 @@ function ConnectionConfig({ connection, busy, onSave }: {
   return (
     <form className="space-y-3" onSubmit={(e) => {
       e.preventDefault();
-      onSave({ enabled, browser_profile_ref: browserProfileRef, enabled_capabilities: caps });
+      onSave({ enabled, browser_profile_ref: browserProfileRef, target_profile_name: targetProfileName, enabled_capabilities: caps });
     }}>
       <fieldset disabled={busy} className="space-y-3">
         <label className="flex items-center gap-2 text-sm text-slate-200">
@@ -72,6 +73,16 @@ function ConnectionConfig({ connection, busy, onSave }: {
         <label className="flex flex-col gap-1 text-sm text-slate-300">
           Browser profile ID
           <input className={control} value={browserProfileRef} maxLength={256} onChange={(e) => setBrowserProfileRef(e.target.value)} />
+        </label>
+        <label className="flex flex-col gap-1 text-sm text-slate-300">
+          Target profile name
+          <input
+            className={control}
+            value={targetProfileName}
+            maxLength={256}
+            placeholder="Optional (e.g. Netflix profile name)"
+            onChange={(e) => setTargetProfileName(e.target.value)}
+          />
         </label>
         <fieldset className="flex flex-wrap gap-3 text-sm text-slate-300">
           <legend className="mb-1">Capabilities</legend>
@@ -155,6 +166,9 @@ function ConnectionCard({ connection, name, profiles, syncAllRunning }: {
           <p className={breakerOpen ? 'text-sm text-amber-300' : 'text-sm text-slate-300'}>
             {healthLabels[connection.health_state]}{!connection.enabled && ' · Disabled'}
           </p>
+          {connection.target_profile_name && (
+            <p className="mt-1 text-xs text-slate-400">Target profile: {connection.target_profile_name}</p>
+          )}
           {connection.last_success_at && <p className="mt-1 text-xs text-slate-400">Last successful sync {new Date(connection.last_success_at).toLocaleString()}</p>}
         </div>
         <button
@@ -234,6 +248,7 @@ export function IntegrationsPanel() {
   const invalidateTracking = useInvalidateTracking();
   const [providerId, setProviderId] = useState('');
   const [adapter, setAdapter] = useState<Connection['adapter']>('aside');
+  const [targetProfileName, setTargetProfileName] = useState('');
   const connections = useQuery({ queryKey: ['connections'], queryFn: ({ signal }) => listConnections(signal), enabled: !offline, retry: false });
   const providers = useQuery({ queryKey: ['providers'], queryFn: ({ signal }) => listProviders(undefined, signal), enabled: !offline, retry: false });
   const profiles = useQuery({ queryKey: ['profiles'], queryFn: ({ signal }) => listProfiles(signal), enabled: !offline, retry: false });
@@ -293,9 +308,14 @@ export function IntegrationsPanel() {
   }, [syncAllStatus.data, queryClient, invalidateTracking]);
 
   const create = useMutation({
-    mutationFn: () => createConnection({ provider_id: providerId, adapter }),
+    mutationFn: () => createConnection({
+      provider_id: providerId,
+      adapter,
+      ...(targetProfileName.trim() ? { target_profile_name: targetProfileName } : {}),
+    }),
     onSuccess: async () => {
       setProviderId('');
+      setTargetProfileName('');
       await queryClient.invalidateQueries({ queryKey: ['connections'] });
     },
   });
@@ -360,6 +380,17 @@ export function IntegrationsPanel() {
             <option value="playwright">Playwright</option>
             <option value="remote_push">Remote push</option>
           </select>
+        </label>
+        <label className="flex flex-col gap-1 text-sm text-slate-300">
+          Target profile name
+          <input
+            className={control}
+            disabled={offline || create.isPending}
+            value={targetProfileName}
+            maxLength={256}
+            placeholder="Optional (e.g. Netflix profile name)"
+            onChange={(e) => setTargetProfileName(e.target.value)}
+          />
         </label>
         <button className={button} disabled={offline || create.isPending || !providerId}>Add connection</button>
       </form>

@@ -152,6 +152,7 @@ describe('ImportsPage (Settings & Imports)', () => {
     expect(screen.getByText('pre-restore-test.sqlite')).toBeInTheDocument();
     expect(restoreCalls).toBe(1);
     expect(restoreButton).toBeDisabled();
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:household-export'), { timeout: 2000 });
   });
 
   it('shows a failed backup and disables backup and restore controls offline', async () => {

@@ -367,3 +367,108 @@ func TestArchiveOmitsAndPreservesHouseholdPasswordHash(t *testing.T) {
 		})
 	}
 }
+
+func TestArchiveRestorePre0014ConnectionsTargetProfileNameRoundTrip(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	srcDir := t.TempDir()
+	src, err := db.Open(ctx, db.Options{
+		DataDir: srcDir, DatabasePath: filepath.Join(srcDir, "db", "media.sqlite"), AutoMigrate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+
+	const now = "2026-12-07T18:00:00Z"
+	if _, err := src.Write().ExecContext(ctx, `
+		INSERT INTO connections (id, provider_id, adapter, enabled, browser_profile_ref, target_profile_name, enabled_capabilities, health_state, health_detail, created_at, updated_at)
+		VALUES ('conn-1', 'netflix', 'aside', 1, 'profile-ref', '프로필A', '["history","progress","watchlist"]', 'healthy', '', ?, ?);
+	`, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	archive, err := Export(ctx, src.Read(), nil)
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	exported, err := json.Marshal(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Round-trip current-format archive preserves non-empty target_profile_name.
+	dstDir := t.TempDir()
+	dst, err := db.Open(ctx, db.Options{
+		DataDir: dstDir, DatabasePath: filepath.Join(dstDir, "db", "media.sqlite"), AutoMigrate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+
+	prepared, err := PrepareRestore(ctx, exported)
+	if err != nil {
+		t.Fatalf("PrepareRestore current format: %v", err)
+	}
+	if _, err := prepared.Apply(ctx, dst, filepath.Join(dstDir, "backups"), nil); err != nil {
+		t.Fatalf("Apply current format: %v", err)
+	}
+	var gotTarget string
+	if err := dst.Read().QueryRowContext(ctx,
+		"SELECT target_profile_name FROM connections WHERE id = 'conn-1'",
+	).Scan(&gotTarget); err != nil {
+		t.Fatal(err)
+	}
+	if gotTarget != "프로필A" {
+		t.Fatalf("restored target_profile_name = %q, want %q", gotTarget, "프로필A")
+	}
+	roundTrip, err := Export(ctx, dst.Read(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(roundTrip.Tables, archive.Tables) {
+		t.Fatal("current-format archive round trip changed archived rows")
+	}
+
+	// 2. Pre-0014 archive omitting target_profile_name from connections rows must restore cleanly as "".
+	var raw map[string]any
+	if err := json.Unmarshal(exported, &raw); err != nil {
+		t.Fatal(err)
+	}
+	tables := raw["tables"].(map[string]any)
+	for _, item := range tables["connections"].([]any) {
+		delete(item.(map[string]any), "target_profile_name")
+	}
+	pre0014Bytes, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	legacyDstDir := t.TempDir()
+	legacyDst, err := db.Open(ctx, db.Options{
+		DataDir: legacyDstDir, DatabasePath: filepath.Join(legacyDstDir, "db", "media.sqlite"), AutoMigrate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacyDst.Close()
+
+	legacyPrepared, err := PrepareRestore(ctx, pre0014Bytes)
+	if err != nil {
+		t.Fatalf("PrepareRestore pre-0014 archive failed: %v", err)
+	}
+	if _, err := legacyPrepared.Apply(ctx, legacyDst, filepath.Join(legacyDstDir, "backups"), nil); err != nil {
+		t.Fatalf("Apply pre-0014 archive failed: %v", err)
+	}
+	var legacyTarget string
+	if err := legacyDst.Read().QueryRowContext(ctx,
+		"SELECT target_profile_name FROM connections WHERE id = 'conn-1'",
+	).Scan(&legacyTarget); err != nil {
+		t.Fatal(err)
+	}
+	if legacyTarget != "" {
+		t.Fatalf("pre-0014 restored target_profile_name = %q, want empty string", legacyTarget)
+	}
+}

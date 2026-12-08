@@ -29,12 +29,32 @@ function inspectPage({ capability, profileOptions }) {
     .replace(/^For\s+/i, '')
     .trim();
   const profile = isGate ? '' : avatar?.getAttribute('alt')?.trim() || (history ? viewedProfile : '');
+  const optionName = (el) => {
+    const imgAlt = q('img', el)?.getAttribute('alt')?.trim();
+    if (imgAlt) return imgAlt;
+    const directSpan = el.querySelector(':scope > span');
+    if (directSpan) return title(directSpan);
+    return title(el);
+  };
+  const isLockedOption = (el) => {
+    if (el.matches('[data-locked="true"], [data-is-locked="true"], [data-pin-locked="true"]')) return true;
+    const lockSelector = '[data-uia*="lock" i], [data-icon*="lock" i], [data-name*="lock" i], ' +
+      '[class*="lock" i], [aria-label*="lock" i], [aria-label*="pin" i], [aria-label*="잠금"], ' +
+      'svg[aria-label*="lock" i], svg[aria-label*="잠금"]';
+    const item = el.closest('li');
+    const scope = item && all(profileOptions, item).length === 1 ? item : el;
+    if (q(lockSelector, scope)) return true;
+    if (all('svg title', scope).some((t) => /lock|pin|잠금/i.test(title(t)))) return true;
+    return /\b(?:locked|pin\s*protected)\b|잠금/i.test(el.getAttribute('aria-label') || '');
+  };
   const options = all(profileOptions).map((el, index) => ({
-    index, name: q('img', el)?.getAttribute('alt')?.trim() || title(el),
+    index,
+    name: optionName(el),
     key: el.getAttribute('data-profile-guid') ||
       el.getAttribute('data-uia')?.match(/^(?:profile-selector\+tile-|navigation\+profile-menu\+switch-profile-)([\w-]+)$/)?.[1] ||
       (el.tagName === 'A' && URL.canParse(el.href) && new URL(el.href).searchParams.get('switchProfileGuid')) || '',
     selected: el.getAttribute('aria-current') === 'true' || el.getAttribute('aria-selected') === 'true',
+    locked: isLockedOption(el),
   }));
   const selected = options.filter((option) => option.selected);
   const activeKey = trigger?.getAttribute('data-profile-guid') || avatar?.getAttribute('data-profile-guid');
@@ -137,38 +157,60 @@ function calendarDate(raw, style) {
   return date.getUTCMonth() === month - 1 ? date.toISOString().slice(0, 10) : '';
 }
 
+function normalizeProfileName(value) {
+  return String(value || '').normalize('NFC').trim().toLowerCase();
+}
+
+function sameProfileName(a, b) {
+  const na = normalizeProfileName(a);
+  const nb = normalizeProfileName(b);
+  return Boolean(na && nb && na === nb);
+}
+
 function targetName(input) {
+  const explicit = input.target_profile_name?.normalize('NFC').trim() || '';
+  if (explicit) return explicit;
   const key = input.provider_profile_key?.trim() || '';
-  return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || "";
+  return key.startsWith('name:') ? key.slice(5) : input.profileName?.trim() || '';
 }
 
 function observedProfileKey(snapshot) {
   const id = snapshot.profileKey?.trim();
-  return id ? 'id:' + id : 'name:' + snapshot.profile?.trim();
+  return id ? 'id:' + id : 'name:' + (snapshot.profile?.normalize('NFC').trim() || '');
 }
 
 function profileIssue(snapshot, input, requireRoster = false) {
-  const name = snapshot.profile?.trim();
+  const name = snapshot.profile?.normalize('NFC').trim() || '';
+  const explicitTarget = input.target_profile_name?.normalize('NFC').trim() || '';
   const expectedName = targetName(input);
-  const observedKey = snapshot.profileKey || "";
-  const key = input.provider_profile_key?.trim() || "";
+  const observedKey = snapshot.profileKey || '';
+  const key = input.provider_profile_key?.trim() || '';
   const options = snapshot.options || [];
-  const matching = (candidate) => options.filter((option) => option.name === candidate);
+  const matching = (candidate) => options.filter((option) => sameProfileName(option.name, candidate));
   const duplicate = (candidate) => candidate && (matching(candidate).length > 1 ||
-    (candidate === name && matching(candidate).some((option) =>
+    (sameProfileName(candidate, name) && matching(candidate).some((option) =>
       !option.selected && (!observedKey || observedKey !== option.key))));
   if (snapshot.profileAmbiguous || duplicate(expectedName) || duplicate(name) ||
-      (observedKey && options.some((option) => option.key === observedKey && option.name !== name))) {
-    return "ambiguous_profile";
+      (observedKey && options.some((option) => option.key === observedKey && !sameProfileName(option.name, name)))) {
+    return 'ambiguous_profile';
   }
-  if (!name || (expectedName && expectedName !== name)) {
-    return "provider_profile_unverified";
+  if (explicitTarget) {
+    const targetMatches = matching(explicitTarget);
+    if (!name || !sameProfileName(explicitTarget, name)) {
+      if (targetMatches.length === 1 && targetMatches[0].locked) return 'target_profile_locked';
+      if (!name) {
+        return snapshot.profileRoster && targetMatches.length === 0 ? 'target_profile_not_found' : 'provider_profile_unverified';
+      }
+      return 'profile_identity_mismatch';
+    }
+  } else if (!name || (expectedName && !sameProfileName(expectedName, name))) {
+    return 'provider_profile_unverified';
   }
   const observed = observedProfileKey(snapshot);
-  const legacyNameUpgrade = key.startsWith("name:") && observed.startsWith("id:") && key.slice(5) === name;
-  if (key && key !== observed && !legacyNameUpgrade) return "profile_identity_mismatch";
-  if (requireRoster && !snapshot.profileRoster) return "provider_profile_unverified";
-  return "";
+  const legacyNameUpgrade = key.startsWith('name:') && observed.startsWith('id:') && sameProfileName(key.slice(5), name);
+  if (key && key !== observed && !legacyNameUpgrade) return 'profile_identity_mismatch';
+  if (requireRoster && !snapshot.profileRoster) return 'provider_profile_unverified';
+  return '';
 }
 
 function collectionResult(snapshot, input, url, fallback, now, reason) {
@@ -185,7 +227,7 @@ function collectionResult(snapshot, input, url, fallback, now, reason) {
   if (reason) return fail(reason);
   if (snapshot.blocked) return fail('provider_page_blocked');
   if (!result.assertion.authenticated_marker_seen) return fail('authenticated_marker_missing');
-  const name = snapshot.profile?.trim();
+  const name = snapshot.profile?.normalize('NFC').trim() || '';
   const identityIssue = profileIssue(snapshot, input);
   if (identityIssue) return fail(identityIssue);
   if (!Array.isArray(snapshot.rows) || snapshot.rows.some((row) => !row || !row.title || row.title.length > 1000)) {
@@ -242,7 +284,7 @@ async function collect(input, browser) {
   if (!target || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1) {
     return result({}, fallback, 'invalid_collect_input');
   }
-  const end = Date.now() + input.timeoutMs;
+  let end = Date.now() + input.timeoutMs;
   let identity = input;
   const inspectArgs = { capability: input.capability, profileOptions: provider.profileOptions };
 
@@ -251,7 +293,7 @@ async function collect(input, browser) {
   let snapshot = {};
   let output;
   let timer;
-  const deadline = new Promise((resolve) => { timer = browser.delay(input.timeoutMs, resolve); });
+  let deadline = new Promise((resolve) => { timer = browser.delay(input.timeoutMs, resolve); });
   const expired = Symbol('expired');
   const remaining = () => {
     const ms = end - Date.now();
@@ -271,18 +313,39 @@ async function collect(input, browser) {
   };
   const goto = async (destination) => {
     if (!trusted(destination)) throw Error('unexpected navigation target');
-    await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await bounded((timeout) => tab.goto(destination, { waitUntil: 'domcontentloaded', timeout }));
+        return;
+      } catch (err) {
+        if (attempt === 0 && /ERR_NETWORK_CHANGED/i.test(err?.message || '')) {
+          await bounded(() => browser.sleep(500));
+          continue;
+        }
+        throw err;
+      }
+    }
   };
   let verifiedHomeProfile = null;
+  let selectedProfile = null;
   const inspect = async () => {
-    url = await bounded(async () => tab.url());
-    snapshot = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    const inspectedURL = await bounded(async () => tab.url());
+    const inspectedPage = await bounded(() => tab.evaluate(inspectPage, inspectArgs));
+    url = inspectedURL;
+    snapshot = inspectedPage;
+    // If we clicked a profile option with a durable GUID and the resulting
+    // authenticated page confirms the same display name without exposing the
+    // active profile's GUID on the header trigger, carry forward that GUID.
+    if (selectedProfile && selectedProfile.key && !snapshot.gate && snapshot.authenticated &&
+        sameProfileName(snapshot.profile, selectedProfile.name) && !snapshot.profileAmbiguous && !snapshot.profileKey) {
+      snapshot.profileKey = selectedProfile.key;
+    }
     // Subpages like Netflix /settings/viewed render no profile switcher menu or
     // durable GUID, only the active profile's display name. If we already verified
     // the full roster and durable key on provider.home and the subpage confirms the
     // exact same display name, carry forward the verified roster & key.
     if (verifiedHomeProfile && snapshot.noProfileMenu && snapshot.authenticated &&
-        snapshot.profile?.trim() === verifiedHomeProfile.name && !snapshot.profileAmbiguous) {
+        sameProfileName(snapshot.profile, verifiedHomeProfile.name) && !snapshot.profileAmbiguous) {
       snapshot.profileRoster = true;
       if (!snapshot.profileKey && verifiedHomeProfile.key) snapshot.profileKey = verifiedHomeProfile.key;
     }
@@ -317,35 +380,54 @@ async function collect(input, browser) {
     await inspectProfileMenu();
     if (!usable() || !requireRoster || profileReady(snapshot)) return;
     const issue = identityIssue(snapshot);
-    if (issue === "ambiguous_profile" || issue === "profile_identity_mismatch") return;
+    if (issue === 'ambiguous_profile' || issue === 'target_profile_locked' || issue === 'target_profile_not_found') return;
+    if (issue === 'profile_identity_mismatch' && !input.target_profile_name?.trim()) return;
     const name = targetName(input);
     const key = input.provider_profile_key?.trim();
     const durableKey = (option) => option.key ? 'id:' + option.key : '';
     const candidates = (snapshot.options || []).filter((option) =>
-      (name && option.name === name || !name && key && durableKey(option) === key) &&
-      (!key || key.startsWith("name:") || durableKey(option) === key));
-    if (candidates.length !== 1) return;
+      (name && sameProfileName(option.name, name) || !name && key && durableKey(option) === key) &&
+      (!key || key.startsWith('name:') || durableKey(option) === key));
+    if (candidates.length !== 1 || candidates[0].locked) return;
     const [candidate] = candidates;
-    if (candidate.key && !key) identity = { ...input, provider_profile_key: durableKey(candidate), profileName: candidate.name };
+    if (candidate.key) {
+      if (!key) identity = { ...input, provider_profile_key: durableKey(candidate), profileName: candidate.name };
+      selectedProfile = { name: candidate.name, key: candidate.key };
+    }
     await click(tab.locator(provider.profileOptions).nth(candidate.index));
-    await waitFor((page) => page.authenticated && (!name || page.profile === name));
+    await waitFor((page) => !page.gate && page.authenticated && (!name || sameProfileName(page.profile, name)));
     await inspectProfileMenu();
   }
 
-  const paginationReserveMs = Math.min(8000, Math.floor(input.timeoutMs / 4));
   async function paginate() {
-    if ((!provider.more && !provider.scroll) || !snapshot.rows?.length) return;
+    if ((!provider.more && !provider.scroll) || !snapshot.more ||
+        !snapshot.rows?.length || snapshot.rows.length >= maxItems(input)) return;
+    // Stop pagination early enough to close the tab and return the verified
+    // pages even if a browser call stalls on the final page.
+    end -= Math.min(8000, Math.floor(input.timeoutMs / 4));
+    const paginationBudget = end - Date.now();
+    if (paginationBudget < 1) return;
+    if (timer !== undefined) browser.cancelDelay(timer);
+    deadline = new Promise((resolve) => { timer = browser.delay(paginationBudget, resolve); });
     // Compare the actual rows after each append. An unchanged page with a
     // remaining control stays partial. Never turn a stalled load into removals.
     while (snapshot.more && snapshot.rows.length < maxItems(input)) {
-      if (end - Date.now() <= paginationReserveMs) return;
+      const verifiedSnapshot = snapshot;
+      const verifiedURL = url;
       const priorLength = snapshot.rows.length;
       const prior = JSON.stringify(snapshot.rows);
       const control = tab.locator(provider.more || provider.scroll).first();
-      if (!(await bounded(() => control.isVisible()))) return;
-      if (provider.more) await click(control);
-      else await bounded((timeout) => control.scrollIntoViewIfNeeded({ timeout }));
-      await waitFor((page) => !page.more || JSON.stringify(page.rows) !== prior, 2000);
+      try {
+        if (!(await bounded(() => control.isVisible()))) return;
+        if (provider.more) await click(control);
+        else await bounded((timeout) => control.scrollIntoViewIfNeeded({ timeout }));
+        await waitFor((page) => !page.more || JSON.stringify(page.rows) !== prior, 2000);
+      } catch (err) {
+        if (err !== expired) throw err;
+        snapshot = verifiedSnapshot;
+        url = verifiedURL;
+        return;
+      }
       if (snapshot.signedOut || snapshot.blocked || !trusted(url) || !profileReady(snapshot) ||
           !snapshot.rows?.length || JSON.stringify(snapshot.rows) === prior) return;
       // Verified pagination is append-only. A replaced/virtualized grid is

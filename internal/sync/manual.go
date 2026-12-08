@@ -16,6 +16,7 @@ import (
 	"github.com/henrysha/personal-media-hub/internal/db"
 	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
 	"github.com/henrysha/personal-media-hub/internal/domain/history"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -120,11 +121,12 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 		}
 		caps = filtered
 	}
+	targetProfileName := norm.NFC.String(strings.TrimSpace(conn.TargetProfileName))
 	profiles, err := q.ListProviderProfilesByConnection(ctx, conn.ID)
 	if err != nil {
 		return nil, err
 	}
-	profiles = activeCollectionProfiles(profiles)
+	profiles = selectCollectionProfiles(activeCollectionProfiles(profiles), targetProfileName)
 	if len(profiles) == 0 {
 		profiles = append(profiles, sqlc.ProviderProfile{})
 	}
@@ -137,6 +139,11 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 		if !allowed {
 			return summaries, ErrRuntimeUnavailable
 		}
+		timeoutMs := DefaultScriptTimeoutMs
+		if script == "netflix:history" {
+			// Allow extra time for profile selection and Show More pagination.
+			timeoutMs = DefaultSubprocessTimeout.Milliseconds()
+		}
 		for _, profile := range profiles {
 			key := profile.ExternalProfileKey
 			collectKey := key
@@ -146,12 +153,18 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 				collectName = ""
 			}
 			if _, err := leases.Renew(ctx, fence, ttl); err != nil {
-				return summaries, err
+				return summaries, fmt.Errorf("renew lease before %s collection: %w", capability, err)
 			}
 			started := r.Now()
-			result, runErr := runtime.Run(ctx, script, CollectInput{
-				Capability: capability, ProviderProfileKey: collectKey, ProfileName: collectName, MaxItems: 500, TimeoutMs: 60_000,
+			collectCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
+			result, runErr := runtime.Run(collectCtx, script, CollectInput{
+				Capability: capability, ProviderProfileKey: collectKey, ProfileName: collectName,
+				TargetProfileName: targetProfileName, MaxItems: 500, TimeoutMs: timeoutMs,
 			})
+			if runErr == nil {
+				runErr = collectCtx.Err()
+			}
+			cancel()
 			batch := ValidatedBatch{
 				SyncRunID: uuid.NewString(), Capability: capability, SnapshotProfileKey: key,
 				StartedAt: started, FinishedAt: r.Now(), Status: result.Status,
@@ -182,9 +195,14 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 				batch.HealthState = "degraded"
 				batch.HealthDetail = strings.Join(failureDetails, "; ")
 			}
+			// Give the write transaction a fresh lease after collection and
+			// normalization. An expired or superseded fence still cannot commit.
+			if _, err := leases.Renew(ctx, fence, ttl); err != nil {
+				return summaries, fmt.Errorf("renew lease before %s commit: %w", capability, err)
+			}
 			summary, err := r.Sink.Commit(ctx, fence, batch)
 			if err != nil {
-				return summaries, err
+				return summaries, fmt.Errorf("commit %s: %w", capability, err)
 			}
 			summaries = append(summaries, summary)
 			if summary.Status == string(StatusAuthRequired) || summary.WatchlistPending > 0 {
@@ -192,7 +210,7 @@ func (r ManualRunner) RunCapabilities(ctx context.Context, connectionID string, 
 			}
 			if (key == "" || IsNameOnlyProfileKey(key)) && summary.ProfilesUpserted > 0 {
 				if refreshed, err := q.ListProviderProfilesByConnection(ctx, conn.ID); err == nil {
-					if active := activeCollectionProfiles(refreshed); len(active) > 0 {
+					if active := selectCollectionProfiles(activeCollectionProfiles(refreshed), targetProfileName); len(active) > 0 {
 						profiles = active
 					}
 				}
@@ -211,6 +229,25 @@ func activeCollectionProfiles(profiles []sqlc.ProviderProfile) []sqlc.ProviderPr
 		active = append(active, p)
 	}
 	return active
+}
+
+func sameNormalizedProfileName(a, b string) bool {
+	na := norm.NFC.String(strings.TrimSpace(a))
+	nb := norm.NFC.String(strings.TrimSpace(b))
+	return na != "" && nb != "" && strings.EqualFold(na, nb)
+}
+
+func selectCollectionProfiles(profiles []sqlc.ProviderProfile, targetProfileName string) []sqlc.ProviderProfile {
+	if targetProfileName == "" {
+		return profiles
+	}
+	matched := make([]sqlc.ProviderProfile, 0, len(profiles))
+	for _, p := range profiles {
+		if sameNormalizedProfileName(p.DisplayName, targetProfileName) {
+			matched = append(matched, p)
+		}
+	}
+	return matched
 }
 
 func (r ManualRunner) ready(conn sqlc.Connection) (BrowserRuntime, []Capability, error) {
@@ -301,7 +338,7 @@ func (r ManualRunner) normalize(ctx context.Context, q *sqlc.Queries, conn sqlc.
 		key := strings.TrimSpace(profile.ExternalProfileKey)
 		expected := strings.TrimSpace(batch.SnapshotProfileKey)
 		legacyUpgrade := IsNameOnlyProfileKey(expected) && strings.HasPrefix(key, "id:") &&
-			strings.TrimSpace(profile.DisplayName) == strings.TrimPrefix(expected, "name:")
+			sameNormalizedProfileName(profile.DisplayName, strings.TrimPrefix(expected, "name:"))
 		primePlaceholderUpgrade := isPrimeVideoGenericProfilePlaceholder(conn.ProviderID, expected) &&
 			!isPrimeVideoGenericProfilePlaceholder(conn.ProviderID, key) &&
 			strings.TrimSpace(profile.DisplayName) != "" &&
