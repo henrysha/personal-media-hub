@@ -15,7 +15,7 @@ import {
   type SearchResponse,
 } from '../api/client';
 import { useActiveProfileId } from '../hooks/useLibrary';
-import { localTodayISO, useBulkTitlesJob } from '../hooks/useBulkTitlesJob';
+import { useBulkTitlesJob } from '../hooks/useBulkTitlesJob';
 import { useOffline } from '../offline/connection';
 import {
   BulkActionBar,
@@ -154,8 +154,15 @@ export function DiscoverPage() {
   // Multi-select bulk mark-as-watched state (shared across Discover and Search modes).
   const [selectMode, setSelectMode] = useState(false);
   const [selectedTargets, setSelectedTargets] = useState<Record<string, BatchTitleTarget>>({});
-  const [watchedDate, setWatchedDate] = useState<string>(() => localTodayISO());
+  const [watchedDate, setWatchedDate] = useState<string>('');
   const bulkJob = useBulkTitlesJob(profileId);
+
+  // Scope multi-select state strictly to the active profile.
+  useEffect(() => {
+    setSelectMode(false);
+    setSelectedTargets({});
+    setWatchedDate('');
+  }, [profileId]);
 
   // Discover filter state
   const [entitledOnly, setEntitledOnly] = useState<boolean>(true);

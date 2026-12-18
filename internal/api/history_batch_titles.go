@@ -12,10 +12,13 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
+	"github.com/henrysha/personal-media-hub/internal/auth"
 	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
 	"github.com/henrysha/personal-media-hub/internal/domain/history"
 	"github.com/henrysha/personal-media-hub/internal/tmdb"
 )
+
+var errBatchAuthRevoked = errors.New("session or profile authorization revoked")
 
 const (
 	maxRetainedBatchTitleJobsPerProfile = 10
@@ -74,6 +77,8 @@ type BatchTitlesJobDTO struct {
 	MarkedEvents         int                   `json:"marked_events"`
 	CurrentTitle         string                `json:"current_title,omitempty"`
 	CurrentPhase         string                `json:"current_phase,omitempty"`
+	Error                string                `json:"error,omitempty"`
+	Undone               bool                  `json:"undone,omitempty"`
 	CreatedEventIDs      []string              `json:"created_event_ids"`
 	Results              []BatchTitleResultDTO `json:"results"`
 }
@@ -273,6 +278,11 @@ func (s *Server) handleStartBatchTitles(ctx context.Context, in *BatchTitlesInpu
 		return nil, huma.Error500InternalServerError("database is not initialized")
 	}
 
+	sess, ok := auth.SessionFromContext(ctx)
+	if !ok || sess == nil || sess.ID == "" {
+		return nil, huma.Error401Unauthorized("authentication required")
+	}
+
 	q, closeSnapshot, err := s.trackingReadQueries(ctx)
 	if err != nil {
 		return nil, err
@@ -349,9 +359,61 @@ func (s *Server) handleStartBatchTitles(ctx context.Context, in *BatchTitlesInpu
 	s.batchTitles.mu.Unlock()
 	releaseOnErr = false
 
-	go s.runBatchTitlesJob(opCtx, done, jobID, in.ProfileID, targets, moment)
+	go s.runBatchTitlesJob(opCtx, done, jobID, sess.ID, in.ProfileID, targets, moment)
 
 	return &BatchTitlesJobOutput{Body: snapshot}, nil
+}
+
+func (s *Server) batchTitlesEventIDsForUndo(profileID, jobID string) ([]string, error) {
+	s.batchTitles.mu.Lock()
+	defer s.batchTitles.mu.Unlock()
+	rec, ok := s.batchTitles.jobs[jobID]
+	if !ok || rec.profileID != profileID {
+		return nil, huma.Error404NotFound("bulk mark-as-watched job not found")
+	}
+	if rec.status.Status == "running" {
+		return nil, huma.Error409Conflict("cannot undo a bulk mark-as-watched job while it is still running")
+	}
+	out := make([]string, len(rec.status.CreatedEventIDs))
+	copy(out, rec.status.CreatedEventIDs)
+	return out, nil
+}
+
+func (s *Server) markBatchTitlesUndone(profileID, jobID string) {
+	s.batchTitles.mu.Lock()
+	defer s.batchTitles.mu.Unlock()
+	if rec, ok := s.batchTitles.jobs[jobID]; ok && rec.profileID == profileID {
+		rec.status.Undone = true
+	}
+}
+
+// revalidateBatchSessionTx verifies inside a DB read/write transaction that the
+// originating session still exists and is unexpired, that the target profile
+// still exists, and (when PIN-protected) that the session still holds a matching
+// PIN unlock grant for the profile's current pin_hash.
+func (s *Server) revalidateBatchSessionTx(ctx context.Context, q *sqlc.Queries, sessionID, profileID string) error {
+	if sessionID == "" {
+		return errBatchAuthRevoked
+	}
+	sessionRow, err := q.GetSessionByID(ctx, sessionID)
+	if err != nil {
+		return errBatchAuthRevoked
+	}
+	expiresAt, err := time.Parse(time.RFC3339, sessionRow.ExpiresAt)
+	if err != nil || !expiresAt.After(s.clock().UTC()) {
+		return errBatchAuthRevoked
+	}
+	profile, err := q.GetProfile(ctx, profileID)
+	if err != nil {
+		return errBatchAuthRevoked
+	}
+	if profile.PinHash.Valid && profile.PinHash.String != "" {
+		grants := auth.ParseUnlockedGrants(sessionRow.UnlockedProfilesJson)
+		if !auth.HasMatchingPINGrant(grants, profile.ID, profile.PinHash.String) {
+			return errBatchAuthRevoked
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleGetBatchTitlesJob(ctx context.Context, in *BatchTitlesJobInput) (*BatchTitlesJobOutput, error) {
@@ -451,6 +513,7 @@ func (s *Server) runBatchTitlesJob(
 	ctx context.Context,
 	done func(),
 	jobID string,
+	sessionID string,
 	profileID string,
 	targets []normalizedBatchTarget,
 	moment history.Moment,
@@ -474,18 +537,52 @@ func (s *Server) runBatchTitlesJob(
 		if ctx.Err() != nil {
 			return
 		}
-		res, createdIDs := s.executeSingleBatchTitle(ctx, jobID, profileID, target, moment)
+		// Fast-fail before network/hydration if session or PIN grant was already revoked.
+		if err := s.revalidateBatchSessionTx(ctx, s.db.ReadQueries(), sessionID, profileID); err != nil {
+			s.abortBatchJobAuthRevoked(jobID, target)
+			return
+		}
+		res, createdIDs, authRevoked := s.executeSingleBatchTitle(ctx, jobID, sessionID, profileID, target, moment)
 		s.recordBatchTitleResult(jobID, res, createdIDs)
+		if authRevoked {
+			s.batchTitles.mu.Lock()
+			if rec, ok := s.batchTitles.jobs[jobID]; ok {
+				rec.status.Error = "session or profile authorization revoked; remaining titles stopped"
+			}
+			s.batchTitles.mu.Unlock()
+			return
+		}
 	}
+}
+
+func (s *Server) abortBatchJobAuthRevoked(jobID string, target normalizedBatchTarget) {
+	res := BatchTitleResultDTO{
+		TargetKey: target.Key,
+		TitleID:   target.TitleID,
+		MediaType: target.MediaType,
+		Status:    "failed",
+		Error:     "session or profile authorization revoked",
+	}
+	if target.TMDBID > 0 {
+		id := target.TMDBID
+		res.TMDBID = &id
+	}
+	s.recordBatchTitleResult(jobID, res, nil)
+	s.batchTitles.mu.Lock()
+	if rec, ok := s.batchTitles.jobs[jobID]; ok {
+		rec.status.Error = "session or profile authorization revoked; remaining titles stopped"
+	}
+	s.batchTitles.mu.Unlock()
 }
 
 func (s *Server) executeSingleBatchTitle(
 	ctx context.Context,
 	jobID string,
+	sessionID string,
 	profileID string,
 	target normalizedBatchTarget,
 	moment history.Moment,
-) (BatchTitleResultDTO, []string) {
+) (BatchTitleResultDTO, []string, bool) {
 	res := BatchTitleResultDTO{
 		TargetKey: target.Key,
 		TitleID:   target.TitleID,
@@ -502,7 +599,7 @@ func (s *Server) executeSingleBatchTitle(
 	if err != nil {
 		res.Status = "failed"
 		res.Error = sanitizeBatchTitleError(err)
-		return res, nil
+		return res, nil, false
 	}
 
 	res.TitleID = title.ID
@@ -515,13 +612,13 @@ func (s *Server) executeSingleBatchTitle(
 
 	if title.Type == "movie" {
 		s.updateBatchTitleProgress(jobID, title.Title, "marking")
-		return s.markBatchMovie(ctx, profileID, title, moment, res)
+		return s.markBatchMovie(ctx, sessionID, profileID, title, moment, res)
 	}
 
 	if title.Type != "tv" {
 		res.Status = "failed"
 		res.Error = "unsupported title type"
-		return res, nil
+		return res, nil, false
 	}
 
 	// TV show: hydrate episodes sequentially if not yet hydrated.
@@ -530,30 +627,30 @@ func (s *Server) executeSingleBatchTitle(
 		if s.hydrator == nil {
 			res.Status = "failed"
 			res.Error = "episode hydration unavailable (TMDB not configured)"
-			return res, nil
+			return res, nil, false
 		}
 		if !title.TmdbID.Valid || title.TmdbID.Int64 <= 0 {
 			res.Status = "failed"
 			res.Error = "missing TMDB ID for episode hydration"
-			return res, nil
+			return res, nil, false
 		}
 		if err := s.hydrator.HydrateNow(ctx, title.ID, title.TmdbID.Int64, ""); err != nil {
 			res.Status = "failed"
 			res.Error = sanitizeBatchTitleError(err)
-			return res, nil
+			return res, nil, false
 		}
 		// Re-check episodes_fetched_at to preserve fail-closed hydration guard.
 		refreshed, err := s.db.ReadQueries().GetMediaTitle(ctx, title.ID)
 		if err != nil || !refreshed.EpisodesFetchedAt.Valid {
 			res.Status = "failed"
 			res.Error = "episode hydration did not complete"
-			return res, nil
+			return res, nil, false
 		}
 		title = refreshed
 	}
 
 	s.updateBatchTitleProgress(jobID, title.Title, "marking")
-	return s.markBatchTV(ctx, profileID, title, moment, res)
+	return s.markBatchTV(ctx, sessionID, profileID, title, moment, res)
 }
 
 func (s *Server) resolveBatchTitle(ctx context.Context, target normalizedBatchTarget) (sqlc.MediaTitle, error) {
@@ -587,13 +684,17 @@ func (s *Server) resolveBatchTitle(ctx context.Context, target normalizedBatchTa
 
 func (s *Server) markBatchMovie(
 	ctx context.Context,
+	sessionID string,
 	profileID string,
 	title sqlc.MediaTitle,
 	moment history.Moment,
 	res BatchTitleResultDTO,
-) (BatchTitleResultDTO, []string) {
+) (BatchTitleResultDTO, []string, bool) {
 	var createdIDs []string
 	err := s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		if err := s.revalidateBatchSessionTx(ctx, q, sessionID, profileID); err != nil {
+			return err
+		}
 		pid := sql.NullString{String: profileID, Valid: true}
 		active, err := q.ListActiveWatchEventsByProfileTitle(ctx, sqlc.ListActiveWatchEventsByProfileTitleParams{
 			ProfileID: pid,
@@ -631,20 +732,24 @@ func (s *Server) markBatchMovie(
 	if err != nil {
 		res.Status = "failed"
 		res.Error = sanitizeBatchTitleError(err)
-		return res, nil
+		return res, nil, errors.Is(err, errBatchAuthRevoked)
 	}
-	return res, createdIDs
+	return res, createdIDs, false
 }
 
 func (s *Server) markBatchTV(
 	ctx context.Context,
+	sessionID string,
 	profileID string,
 	title sqlc.MediaTitle,
 	moment history.Moment,
 	res BatchTitleResultDTO,
-) (BatchTitleResultDTO, []string) {
+) (BatchTitleResultDTO, []string, bool) {
 	var createdIDs []string
 	err := s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		if err := s.revalidateBatchSessionTx(ctx, q, sessionID, profileID); err != nil {
+			return err
+		}
 		eps, err := q.ListEpisodesByTitle(ctx, title.ID)
 		if err != nil {
 			return err
@@ -731,15 +836,17 @@ func (s *Server) markBatchTV(
 	if err != nil {
 		res.Status = "failed"
 		res.Error = sanitizeBatchTitleError(err)
-		return res, nil
+		return res, nil, errors.Is(err, errBatchAuthRevoked)
 	}
-	return res, createdIDs
+	return res, createdIDs, false
 }
 
 func sanitizeBatchTitleError(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	case errors.Is(err, errBatchAuthRevoked):
+		return "session or profile authorization revoked"
 	case errors.Is(err, context.Canceled):
 		return "operation canceled"
 	case errors.Is(err, tmdb.ErrNotConfigured):

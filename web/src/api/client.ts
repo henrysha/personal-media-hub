@@ -653,11 +653,11 @@ export async function batchHistory(
 
 export async function batchVoidHistory(
   profileId: string,
-  eventIds: string[],
+  body: BatchVoidHistoryBody,
 ): Promise<BatchVoidHistoryResponse> {
   return apiRequest<BatchVoidHistoryResponse>(
     `/api/profiles/${encodeURIComponent(profileId)}/history/batch-void`,
-    { method: 'POST', body: { event_ids: eventIds } },
+    { method: 'POST', body },
   );
 }
 

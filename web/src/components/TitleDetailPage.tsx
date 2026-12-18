@@ -1,5 +1,5 @@
 import { useOffline } from '../offline/connection';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
@@ -19,7 +19,6 @@ import {
   type TitleDetail,
 } from '../api/client';
 import { useActiveProfileId, useInvalidateTracking } from '../hooks/useLibrary';
-import { localTodayISO } from '../hooks/useBulkTitlesJob';
 import { BulkUndoBanner } from './BulkMarkControls';
 import { ErrorAlert, STATUS_LABELS, StatusBadge, errorMessage, progressSummary } from './libraryUi';
 
@@ -619,14 +618,22 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
   const profileId = useActiveProfileId();
   const invalidate = useInvalidateTracking();
   const [actionError, setActionError] = useState<string | null>(null);
-  const today = localTodayISO();
-  const [watchedDate, setWatchedDate] = useState<string>(today);
+  const [watchedDate, setWatchedDate] = useState<string>('');
   const [undoState, setUndoState] = useState<{
     eventIds: string[];
+    undoBatchId?: string;
     message: string;
     undone: boolean;
   } | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
+
+  // Scope batch date, error, and undo state strictly to the active profile and title.
+  useEffect(() => {
+    setActionError(null);
+    setWatchedDate('');
+    setUndoState(null);
+    setUndoError(null);
+  }, [profileId, titleId]);
 
   const libraryQuery = useQuery({
     queryKey: ['library-entry', profileId, titleId],
@@ -646,7 +653,13 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
   });
 
   const undoMutation = useMutation({
-    mutationFn: (eventIds: string[]) => batchVoidHistory(profileId as string, eventIds),
+    mutationFn: (target: { undoBatchId?: string; eventIds: string[] }) =>
+      batchVoidHistory(
+        profileId as string,
+        target.undoBatchId
+          ? { undo_batch_id: target.undoBatchId }
+          : { event_ids: target.eventIds },
+      ),
     onSuccess: () => {
       setUndoError(null);
       setUndoState((prev) => (prev ? { ...prev, undone: true } : null));
@@ -694,10 +707,11 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
       return;
     }
     setUndoError(null);
+    const trimmedDate = watchedDate.trim();
     const payload: BatchHistoryBody = {
       ...body,
       title_id: titleId,
-      ...(watchedDate && watchedDate !== today ? { watched_date: watchedDate } : {}),
+      ...(trimmedDate ? { watched_date: trimmedDate } : {}),
     };
     trackMutation.mutate(async () => {
       const res: BatchHistoryResponse = await batchHistory(profileId, payload);
@@ -705,6 +719,7 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
       if (createdIds.length > 0) {
         setUndoState({
           eventIds: createdIds,
+          undoBatchId: res.undo_batch_id || undefined,
           message: `Marked ${createdIds.length} episode${createdIds.length === 1 ? '' : 's'} watched.`,
           undone: false,
         });
@@ -901,12 +916,11 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
               {profileId && (
                 <>
                   <label className="flex items-center gap-1.5 text-xs text-slate-300">
-                    <span>Watched date</span>
+                    <span>Watched date (blank = today)</span>
                     <input
                       type="date"
                       aria-label="Watched date"
                       value={watchedDate}
-                      max={today}
                       disabled={trackingPending}
                       onChange={(e) => setWatchedDate(e.target.value)}
                       className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
@@ -937,7 +951,12 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
                 undoing={undoMutation.isPending}
                 undone={undoState.undone}
                 error={undoError}
-                onUndo={() => undoMutation.mutate(undoState.eventIds)}
+                onUndo={() =>
+                  undoMutation.mutate({
+                    undoBatchId: undoState.undoBatchId,
+                    eventIds: undoState.eventIds,
+                  })
+                }
                 onDismiss={() => {
                   setUndoState(null);
                   setUndoError(null);

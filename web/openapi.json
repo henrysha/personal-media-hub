@@ -196,6 +196,10 @@
             "description": "Episodes skipped by season/all_released/up_to_episode because they had not aired by the viewing date",
             "format": "int64",
             "type": "integer"
+          },
+          "undo_batch_id": {
+            "description": "Server-side undo batch reference supporting atomic undo for batches of any size",
+            "type": "string"
           }
         },
         "required": [
@@ -333,6 +337,9 @@
           "current_title": {
             "type": "string"
           },
+          "error": {
+            "type": "string"
+          },
           "failed_titles": {
             "format": "int64",
             "type": "integer"
@@ -378,6 +385,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "undone": {
+            "type": "boolean"
+          },
           "watched_date": {
             "type": "string"
           }
@@ -401,21 +411,25 @@
         "additionalProperties": false,
         "properties": {
           "event_ids": {
-            "description": "Watch event IDs belonging to this profile to void",
+            "description": "Watch event IDs belonging to this profile to void (mutually exclusive with undo_batch_id and job_id)",
             "items": {
               "type": "string"
             },
             "maxItems": 2000,
-            "minItems": 1,
             "type": [
               "array",
               "null"
             ]
+          },
+          "job_id": {
+            "description": "Completed batch-titles job ID owned by this profile (supports \u003e2000 events atomically)",
+            "type": "string"
+          },
+          "undo_batch_id": {
+            "description": "Server-side undo batch ID returned by POST /history/batch (supports \u003e2000 events atomically)",
+            "type": "string"
           }
         },
-        "required": [
-          "event_ids"
-        ],
         "type": "object"
       },
       "BatchVoidHistoryOutputBody": {

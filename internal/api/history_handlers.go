@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -88,6 +90,7 @@ type BatchHistoryOutput struct {
 		AlreadyWatched    int            `json:"already_watched_count" doc:"Episodes skipped because an active completed event already exists"`
 		SkippedUnreleased int            `json:"skipped_unreleased_count" doc:"Episodes skipped by season/all_released/up_to_episode because they had not aired by the viewing date"`
 		CreatedEventIDs   []string       `json:"created_event_ids" doc:"IDs of newly created watch events (for one-click undo)"`
+		UndoBatchID       string         `json:"undo_batch_id,omitempty" doc:"Server-side undo batch reference supporting atomic undo for batches of any size"`
 		Library           LibraryItemDTO `json:"library"`
 	}
 }
@@ -95,7 +98,9 @@ type BatchHistoryOutput struct {
 type BatchVoidHistoryInput struct {
 	ProfileID string `path:"id" doc:"Profile ID"`
 	Body      struct {
-		EventIDs []string `json:"event_ids" minItems:"1" maxItems:"2000" doc:"Watch event IDs belonging to this profile to void"`
+		EventIDs    []string `json:"event_ids,omitempty" maxItems:"2000" doc:"Watch event IDs belonging to this profile to void (mutually exclusive with undo_batch_id and job_id)"`
+		UndoBatchID string   `json:"undo_batch_id,omitempty" doc:"Server-side undo batch ID returned by POST /history/batch (supports >2000 events atomically)"`
+		JobID       string   `json:"job_id,omitempty" doc:"Completed batch-titles job ID owned by this profile (supports >2000 events atomically)"`
 	}
 }
 
@@ -104,6 +109,95 @@ type BatchVoidHistoryOutput struct {
 		VoidedCount        int `json:"voided_count" doc:"Active watch events newly voided"`
 		AlreadyVoidedCount int `json:"already_voided_count" doc:"Watch events that were already voided (idempotent)"`
 	}
+}
+
+const (
+	maxRetainedUndoBatchesPerProfile = 20
+	maxRetainedUndoBatchesTotal      = 200
+)
+
+type undoBatchRecord struct {
+	profileID string
+	eventIDs  []string
+}
+
+type undoBatchManager struct {
+	mu             sync.Mutex
+	batches        map[string]*undoBatchRecord
+	profileBatches map[string][]string
+	globalOrder    []string
+}
+
+func (m *undoBatchManager) record(profileID string, eventIDs []string) string {
+	if len(eventIDs) == 0 {
+		return ""
+	}
+	id := uuid.NewString()
+	copied := make([]string, len(eventIDs))
+	copy(copied, eventIDs)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.batches == nil {
+		m.batches = make(map[string]*undoBatchRecord)
+	}
+	if m.profileBatches == nil {
+		m.profileBatches = make(map[string][]string)
+	}
+	m.batches[id] = &undoBatchRecord{
+		profileID: profileID,
+		eventIDs:  copied,
+	}
+	m.profileBatches[profileID] = append(m.profileBatches[profileID], id)
+	m.globalOrder = append(m.globalOrder, id)
+
+	if ids := m.profileBatches[profileID]; len(ids) > maxRetainedUndoBatchesPerProfile {
+		drop := ids[:len(ids)-maxRetainedUndoBatchesPerProfile]
+		for _, oldID := range drop {
+			delete(m.batches, oldID)
+		}
+		m.profileBatches[profileID] = ids[len(ids)-maxRetainedUndoBatchesPerProfile:]
+	}
+	if len(m.batches) > maxRetainedUndoBatchesTotal {
+		nextGlobal := make([]string, 0, len(m.globalOrder))
+		for _, gid := range m.globalOrder {
+			rec, ok := m.batches[gid]
+			if !ok {
+				continue
+			}
+			if len(m.batches) > maxRetainedUndoBatchesTotal {
+				delete(m.batches, gid)
+				pIDs := m.profileBatches[rec.profileID]
+				filtered := pIDs[:0]
+				for _, pid := range pIDs {
+					if pid != gid {
+						filtered = append(filtered, pid)
+					}
+				}
+				if len(filtered) == 0 {
+					delete(m.profileBatches, rec.profileID)
+				} else {
+					m.profileBatches[rec.profileID] = filtered
+				}
+				continue
+			}
+			nextGlobal = append(nextGlobal, gid)
+		}
+		m.globalOrder = nextGlobal
+	}
+	return id
+}
+
+func (m *undoBatchManager) get(profileID, batchID string) ([]string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.batches[batchID]
+	if !ok || rec.profileID != profileID {
+		return nil, false
+	}
+	out := make([]string, len(rec.eventIDs))
+	copy(out, rec.eventIDs)
+	return out, true
 }
 
 type PatchHistoryInput struct {
@@ -537,6 +631,9 @@ func (s *Server) handleBatchHistory(ctx context.Context, in *BatchHistoryInput) 
 	if err != nil {
 		return nil, err
 	}
+	if len(out.Body.CreatedEventIDs) > 0 {
+		out.Body.UndoBatchID = s.undoBatches.record(in.ProfileID, out.Body.CreatedEventIDs)
+	}
 	return out, nil
 }
 
@@ -657,28 +754,66 @@ func (s *Server) handleBatchVoidHistory(ctx context.Context, in *BatchVoidHistor
 	if s.db == nil {
 		return nil, huma.Error500InternalServerError("database is not initialized")
 	}
-	if len(in.Body.EventIDs) == 0 {
-		return nil, huma.Error400BadRequest("event_ids must contain at least one event id")
+
+	undoBatchID := strings.TrimSpace(in.Body.UndoBatchID)
+	jobID := strings.TrimSpace(in.Body.JobID)
+	hasEventIDs := len(in.Body.EventIDs) > 0
+	hasUndoBatch := undoBatchID != ""
+	hasJobID := jobID != ""
+
+	sourceCount := 0
+	if hasEventIDs {
+		sourceCount++
+	}
+	if hasUndoBatch {
+		sourceCount++
+	}
+	if hasJobID {
+		sourceCount++
+	}
+	if sourceCount != 1 {
+		return nil, huma.Error400BadRequest("provide exactly one of event_ids, undo_batch_id, or job_id")
 	}
 
-	// Deduplicate requested event IDs preserving order and rejecting empty strings.
-	seen := make(map[string]struct{}, len(in.Body.EventIDs))
-	uniqueIDs := make([]string, 0, len(in.Body.EventIDs))
-	for _, id := range in.Body.EventIDs {
-		if id == "" {
-			return nil, huma.Error400BadRequest("event_ids cannot contain empty strings")
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		uniqueIDs = append(uniqueIDs, id)
+	var rawIDs []string
+	if hasEventIDs {
+		rawIDs = in.Body.EventIDs
 	}
 
 	out := &BatchVoidHistoryOutput{}
 	err := s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
 		if _, err := s.authorizeProfile(ctx, q, in.ProfileID); err != nil {
 			return err
+		}
+
+		// Resolve server-side batch/job references after profile authorization so
+		// PIN-locked profiles cannot probe batch/job existence.
+		if hasUndoBatch {
+			ids, ok := s.undoBatches.get(in.ProfileID, undoBatchID)
+			if !ok {
+				return huma.Error404NotFound("undo batch not found")
+			}
+			rawIDs = ids
+		} else if hasJobID {
+			ids, err := s.batchTitlesEventIDsForUndo(in.ProfileID, jobID)
+			if err != nil {
+				return err
+			}
+			rawIDs = ids
+		}
+
+		// Deduplicate requested event IDs preserving order and rejecting empty strings.
+		seen := make(map[string]struct{}, len(rawIDs))
+		uniqueIDs := make([]string, 0, len(rawIDs))
+		for _, id := range rawIDs {
+			if id == "" {
+				return huma.Error400BadRequest("event_ids cannot contain empty strings")
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			uniqueIDs = append(uniqueIDs, id)
 		}
 
 		// Pass 1: validate every requested event before voiding anything so
@@ -731,6 +866,9 @@ func (s *Server) handleBatchVoidHistory(ctx context.Context, in *BatchVoidHistor
 	})
 	if err != nil {
 		return nil, err
+	}
+	if hasJobID {
+		s.markBatchTitlesUndone(in.ProfileID, jobID)
 	}
 	return out, nil
 }

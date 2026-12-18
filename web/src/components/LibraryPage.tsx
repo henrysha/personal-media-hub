@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { listLibrary, type LibraryTab } from '../api/client';
 import { useActiveProfileId } from '../hooks/useLibrary';
-import { localTodayISO, useBulkTitlesJob } from '../hooks/useBulkTitlesJob';
+import { useBulkTitlesJob } from '../hooks/useBulkTitlesJob';
 import { useOffline } from '../offline/connection';
 import {
   BulkActionBar,
@@ -41,8 +41,15 @@ export function LibraryPage() {
 
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
-  const [watchedDate, setWatchedDate] = useState<string>(() => localTodayISO());
+  const [watchedDate, setWatchedDate] = useState<string>('');
   const bulkJob = useBulkTitlesJob(profileId);
+
+  // Scope multi-select state strictly to the active profile.
+  useEffect(() => {
+    setSelectMode(false);
+    setSelectedIds({});
+    setWatchedDate('');
+  }, [profileId]);
 
   const libraryQuery = useQuery({
     queryKey: ['library', profileId, tab, watchlistOnly, offset],

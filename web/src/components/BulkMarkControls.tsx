@@ -1,5 +1,4 @@
 import type { BulkTitlesJobController } from '../hooks/useBulkTitlesJob';
-import { localTodayISO } from '../hooks/useBulkTitlesJob';
 
 export function BulkUndoBanner({
   message,
@@ -183,6 +182,7 @@ export function BulkJobStatusBanner({
   }
 
   const createdCount = job.created_event_ids?.length ?? 0;
+  const alreadyUndone = undoneCount !== null || Boolean(job.undone);
   const failedResults = (job.results ?? []).filter((r) => r.status === 'failed');
 
   return (
@@ -197,6 +197,8 @@ export function BulkJobStatusBanner({
             <p className="font-medium">
               Undid {undoneCount} watch event{undoneCount === 1 ? '' : 's'}.
             </p>
+          ) : job.undone ? (
+            <p className="font-medium">Bulk mark-as-watched events were undone.</p>
           ) : (
             <p className="font-medium">
               Bulk mark complete: {job.marked_titles} marked ({job.marked_events} event
@@ -204,11 +206,12 @@ export function BulkJobStatusBanner({
               {job.failed_titles > 0 ? `, ${job.failed_titles} failed` : ''}.
             </p>
           )}
+          {job.error && <p className="mt-1 text-xs text-amber-200">{job.error}</p>}
           {error && <p className="mt-1 text-xs text-rose-200">{error}</p>}
         </div>
 
         <div className="flex items-center gap-2">
-          {undoneCount === null && createdCount > 0 && (
+          {!alreadyUndone && createdCount > 0 && (
             <button
               type="button"
               disabled={isUndoing}
@@ -259,7 +262,6 @@ export function BulkActionBar({
   onMarkWatched: () => void;
   onClear: () => void;
 }) {
-  const today = localTodayISO();
   return (
     <div
       data-testid="bulk-action-bar"
@@ -271,12 +273,11 @@ export function BulkActionBar({
             {selectedCount} title{selectedCount === 1 ? '' : 's'} selected
           </span>
           <label className="flex items-center gap-2 text-xs text-slate-300">
-            <span>Watched date</span>
+            <span>Watched date (blank = today)</span>
             <input
               type="date"
               aria-label="Bulk watched date"
               value={watchedDate}
-              max={today}
               disabled={running}
               onChange={(e) => onWatchedDateChange(e.target.value)}
               className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"

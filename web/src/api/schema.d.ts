@@ -1016,6 +1016,8 @@ export interface components {
              * @description Episodes skipped by season/all_released/up_to_episode because they had not aired by the viewing date
              */
             skipped_unreleased_count: number;
+            /** @description Server-side undo batch reference supporting atomic undo for batches of any size */
+            undo_batch_id?: string;
         };
         BatchTitleResultDTO: {
             /** Format: int64 */
@@ -1062,6 +1064,7 @@ export interface components {
             created_event_ids: string[] | null;
             current_phase?: string;
             current_title?: string;
+            error?: string;
             /** Format: int64 */
             failed_titles: number;
             finished_at?: string;
@@ -1077,11 +1080,16 @@ export interface components {
             status: "idle" | "running" | "completed";
             /** Format: int64 */
             total: number;
+            undone?: boolean;
             watched_date?: string;
         };
         BatchVoidHistoryInputBody: {
-            /** @description Watch event IDs belonging to this profile to void */
-            event_ids: string[] | null;
+            /** @description Watch event IDs belonging to this profile to void (mutually exclusive with undo_batch_id and job_id) */
+            event_ids?: string[] | null;
+            /** @description Completed batch-titles job ID owned by this profile (supports >2000 events atomically) */
+            job_id?: string;
+            /** @description Server-side undo batch ID returned by POST /history/batch (supports >2000 events atomically) */
+            undo_batch_id?: string;
         };
         BatchVoidHistoryOutputBody: {
             /**

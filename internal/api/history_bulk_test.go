@@ -446,3 +446,239 @@ func TestBatchTitlesAsyncJob_OverlapConflictAndBoundedRetention(t *testing.T) {
 	}
 	h.must(http.MethodGet, "/api/profiles/"+prof.ID+"/history/batch-titles/"+lastJobID, "", http.StatusOK, nil)
 }
+
+func TestBatchUndoOver2000Events(t *testing.T) {
+	h := newLibHarness(t)
+	p1 := h.profile("LongShowUser", "")
+	p2 := h.profile("OtherUser", "")
+
+	// Seed a hydrated TV show with 2,050 released regular episodes (> 2,000 cap).
+	const totalEps = 2050
+	ctx := context.Background()
+	err := h.srv.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		if _, err := q.UpsertMediaTitle(ctx, sqlc.UpsertMediaTitleParams{
+			ID: "long-tv", Type: "tv", Title: "Long Running Series",
+			SeriesStatus: sql.NullString{String: "returning", Valid: true},
+			MetadataJson: "{}", FetchedAt: "2026-06-01T00:00:00Z",
+			EpisodesFetchedAt: sql.NullString{String: "2026-06-01T00:00:00Z", Valid: true},
+		}); err != nil {
+			return err
+		}
+		for i := 1; i <= totalEps; i++ {
+			season := int64((i-1)/100 + 1)
+			epNum := int64((i-1)%100 + 1)
+			if _, err := q.UpsertEpisode(ctx, sqlc.UpsertEpisodeParams{
+				ID:            fmt.Sprintf("long-tv-s%de%d", season, epNum),
+				TitleID:       "long-tv",
+				SeasonNumber:  season,
+				EpisodeNumber: epNum,
+				Name:          fmt.Sprintf("Ep %d", i),
+				AirDate:       sql.NullString{String: "2020-01-01", Valid: true},
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed long-tv: %v", err)
+	}
+
+	// 1. POST /history/batch creates 2,050 events and returns undo_batch_id.
+	var batchOut struct {
+		MarkedCount     int      `json:"marked_count"`
+		CreatedEventIDs []string `json:"created_event_ids"`
+		UndoBatchID     string   `json:"undo_batch_id"`
+	}
+	h.must(http.MethodPost, "/api/profiles/"+p1.ID+"/history/batch",
+		`{"title_id":"long-tv","scope":"all_released"}`, http.StatusOK, &batchOut)
+	if batchOut.MarkedCount != totalEps || len(batchOut.CreatedEventIDs) != totalEps || batchOut.UndoBatchID == "" {
+		t.Fatalf("unexpected batchOut: marked=%d ids=%d undo_batch_id=%q", batchOut.MarkedCount, len(batchOut.CreatedEventIDs), batchOut.UndoBatchID)
+	}
+
+	// Cross-profile undo_batch_id is rejected with 404.
+	if rec := h.do(http.MethodPost, "/api/profiles/"+p2.ID+"/history/batch-void",
+		fmt.Sprintf(`{"undo_batch_id":%q}`, batchOut.UndoBatchID)); rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-profile undo_batch_id status = %d, want 404", rec.Code)
+	}
+
+	// Atomic undo via undo_batch_id voids all 2,050 events in one transaction.
+	var voidOut struct {
+		VoidedCount        int `json:"voided_count"`
+		AlreadyVoidedCount int `json:"already_voided_count"`
+	}
+	h.must(http.MethodPost, "/api/profiles/"+p1.ID+"/history/batch-void",
+		fmt.Sprintf(`{"undo_batch_id":%q}`, batchOut.UndoBatchID), http.StatusOK, &voidOut)
+	if voidOut.VoidedCount != totalEps || voidOut.AlreadyVoidedCount != 0 {
+		t.Fatalf("undo_batch_id voidOut = %+v, want %d/0", voidOut, totalEps)
+	}
+
+	var libAfterBatchUndo LibraryItemDTO
+	h.must(http.MethodGet, "/api/profiles/"+p1.ID+"/library/long-tv", "", http.StatusOK, &libAfterBatchUndo)
+	if libAfterBatchUndo.Progress.WatchedEpisodes != 0 {
+		t.Fatalf("watched_episodes after undo_batch_id = %d, want 0", libAfterBatchUndo.Progress.WatchedEpisodes)
+	}
+
+	// 2. POST /history/batch-titles marks the same 2,050-episode show asynchronously,
+	//    then POST /history/batch-void with job_id atomically undoes all 2,050 events.
+	var started BatchTitlesJobDTO
+	h.must(http.MethodPost, "/api/profiles/"+p1.ID+"/history/batch-titles",
+		`{"targets":[{"title_id":"long-tv"}]}`, http.StatusAccepted, &started)
+	done := waitForBatchTitlesJob(t, h, p1.ID, started.JobID)
+	if done.MarkedEvents != totalEps || len(done.CreatedEventIDs) != totalEps {
+		t.Fatalf("batch-titles marked_events=%d, want %d", done.MarkedEvents, totalEps)
+	}
+
+	h.must(http.MethodPost, "/api/profiles/"+p1.ID+"/history/batch-void",
+		fmt.Sprintf(`{"job_id":%q}`, done.JobID), http.StatusOK, &voidOut)
+	if voidOut.VoidedCount != totalEps || voidOut.AlreadyVoidedCount != 0 {
+		t.Fatalf("job_id voidOut = %+v, want %d/0", voidOut, totalEps)
+	}
+
+	// Job status now reports undone=true.
+	var jobAfterUndo BatchTitlesJobDTO
+	h.must(http.MethodGet, "/api/profiles/"+p1.ID+"/history/batch-titles/"+done.JobID, "", http.StatusOK, &jobAfterUndo)
+	if !jobAfterUndo.Undone {
+		t.Fatal("expected job.Undone = true after job_id batch-void")
+	}
+
+	var libAfterJobUndo LibraryItemDTO
+	h.must(http.MethodGet, "/api/profiles/"+p1.ID+"/library/long-tv", "", http.StatusOK, &libAfterJobUndo)
+	if libAfterJobUndo.Progress.WatchedEpisodes != 0 {
+		t.Fatalf("watched_episodes after job_id undo = %d, want 0", libAfterJobUndo.Progress.WatchedEpisodes)
+	}
+}
+
+func TestBatchTitlesAsyncJob_RevokedSessionAndPINGrantFailClosed(t *testing.T) {
+	t.Run("revoked session mid-hydration writes zero events", func(t *testing.T) {
+		blockCh := make(chan struct{})
+		startedCh := make(chan struct{}, 1)
+		mockTMDB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/3/tv/4001" {
+				select {
+				case startedCh <- struct{}{}:
+				default:
+				}
+				<-blockCh
+				_, _ = w.Write([]byte(`{"id":4001,"name":"Revoke Session TV","original_name":"Revoke Session TV","original_language":"en","first_air_date":"2024-01-01","status":"Ended","number_of_seasons":1,"seasons":[{"season_number":1,"episode_count":1}]}`))
+				return
+			}
+			if r.URL.Path == "/3/tv/4001/season/1" {
+				_, _ = w.Write([]byte(`{"season_number":1,"episodes":[{"id":400101,"season_number":1,"episode_number":1,"name":"Ep 1","air_date":"2024-01-01"}]}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer mockTMDB.Close()
+
+		fixed := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+		tmdbClient := tmdb.NewClient(tmdb.ClientOptions{
+			ReadToken: "test-token",
+			BaseURL:   mockTMDB.URL,
+			Now:       func() time.Time { return fixed },
+		})
+		srv, password := newTestServer(t, func(o *ServerOptions) {
+			o.Now = func() time.Time { return fixed }
+			o.TMDBClient = tmdbClient
+		})
+		cookie1, csrf1 := loginTestSession(t, srv, password)
+		h1 := &libHarness{t: t, srv: srv, cookie: cookie1, csrf: csrf1}
+		h2 := h1.newSession()
+
+		prof := h1.profile("SessionUser", "")
+		h1.seedTitle("m-after", "movie", "Second Target Movie", "", false)
+
+		var job BatchTitlesJobDTO
+		h1.must(http.MethodPost, "/api/profiles/"+prof.ID+"/history/batch-titles",
+			`{"targets":[{"media_type":"tv","tmdb_id":4001},{"title_id":"m-after"}]}`, http.StatusAccepted, &job)
+
+		select {
+		case <-startedCh:
+		case <-time.After(5 * time.Second):
+			close(blockCh)
+			t.Fatal("timed out waiting for TMDB request")
+		}
+
+		// Revoke session 1 via logout while job is mid-hydration.
+		h1.must(http.MethodPost, "/api/auth/logout", "", http.StatusOK, nil)
+		close(blockCh)
+
+		// Poll using session 2 until job completes.
+		done := waitForBatchTitlesJob(t, h2, prof.ID, job.JobID)
+		if done.MarkedEvents != 0 || len(done.CreatedEventIDs) != 0 || done.Error == "" {
+			t.Fatalf("expected zero writes and auth revocation error, got: %+v", done)
+		}
+		events, err := srv.db.ReadQueries().ListActiveWatchEventsByProfile(context.Background(), sql.NullString{String: prof.ID, Valid: true})
+		if err != nil || len(events) != 0 {
+			t.Fatalf("expected 0 active watch events in DB after session revoke, got err=%v count=%d", err, len(events))
+		}
+	})
+
+	t.Run("revoked PIN grant mid-hydration writes zero events", func(t *testing.T) {
+		blockCh := make(chan struct{})
+		startedCh := make(chan struct{}, 1)
+		mockTMDB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/3/tv/4002" {
+				select {
+				case startedCh <- struct{}{}:
+				default:
+				}
+				<-blockCh
+				_, _ = w.Write([]byte(`{"id":4002,"name":"Revoke PIN TV","original_name":"Revoke PIN TV","original_language":"en","first_air_date":"2024-01-01","status":"Ended","number_of_seasons":1,"seasons":[{"season_number":1,"episode_count":1}]}`))
+				return
+			}
+			if r.URL.Path == "/3/tv/4002/season/1" {
+				_, _ = w.Write([]byte(`{"season_number":1,"episodes":[{"id":400201,"season_number":1,"episode_number":1,"name":"Ep 1","air_date":"2024-01-01"}]}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer mockTMDB.Close()
+
+		fixed := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+		tmdbClient := tmdb.NewClient(tmdb.ClientOptions{
+			ReadToken: "test-token",
+			BaseURL:   mockTMDB.URL,
+			Now:       func() time.Time { return fixed },
+		})
+		srv, password := newTestServer(t, func(o *ServerOptions) {
+			o.Now = func() time.Time { return fixed }
+			o.TMDBClient = tmdbClient
+		})
+		cookie1, csrf1 := loginTestSession(t, srv, password)
+		h1 := &libHarness{t: t, srv: srv, cookie: cookie1, csrf: csrf1}
+		h2 := h1.newSession()
+
+		prof := h1.profile("PINUser", "1234")
+		h1.must(http.MethodPost, "/api/profiles/"+prof.ID+"/select", `{"pin":"1234"}`, http.StatusOK, nil)
+		h2.must(http.MethodPost, "/api/profiles/"+prof.ID+"/select", `{"pin":"1234"}`, http.StatusOK, nil)
+		h1.seedTitle("m-after-pin", "movie", "Second PIN Movie", "", false)
+
+		var job BatchTitlesJobDTO
+		h1.must(http.MethodPost, "/api/profiles/"+prof.ID+"/history/batch-titles",
+			`{"targets":[{"media_type":"tv","tmdb_id":4002},{"title_id":"m-after-pin"}]}`, http.StatusAccepted, &job)
+
+		select {
+		case <-startedCh:
+		case <-time.After(5 * time.Second):
+			close(blockCh)
+			t.Fatal("timed out waiting for TMDB request")
+		}
+
+		// Session 2 changes the profile PIN, revoking session 1's PIN grant!
+		h2.must(http.MethodPatch, "/api/profiles/"+prof.ID, `{"pin":"9999"}`, http.StatusOK, nil)
+		close(blockCh)
+
+		// Poll from session 2 (which holds the new PIN grant) until job completes.
+		done := waitForBatchTitlesJob(t, h2, prof.ID, job.JobID)
+		if done.MarkedEvents != 0 || len(done.CreatedEventIDs) != 0 || done.Error == "" {
+			t.Fatalf("expected zero writes and PIN revocation error, got: %+v", done)
+		}
+		events, err := srv.db.ReadQueries().ListActiveWatchEventsByProfile(context.Background(), sql.NullString{String: prof.ID, Valid: true})
+		if err != nil || len(events) != 0 {
+			t.Fatalf("expected 0 active watch events in DB after PIN revoke, got err=%v count=%d", err, len(events))
+		}
+	})
+}
