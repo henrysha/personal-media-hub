@@ -3,7 +3,10 @@ import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearCSRFToken } from './api/client';
-import { clearDismissedBulkJobsForTest } from './hooks/useBulkTitlesJob';
+import {
+  clearDismissedBulkJobsForTest,
+  setBulkPollConfigForTest,
+} from './hooks/useBulkTitlesJob';
 import { createAppRouter } from './router';
 
 function jsonResponse(body: unknown, status = 200) {
@@ -131,6 +134,7 @@ describe('Bulk mark-as-watched UI (Library, Discover, Search, Title Detail, Undo
   afterEach(() => {
     clearCSRFToken();
     clearDismissedBulkJobsForTest();
+    setBulkPollConfigForTest();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -673,5 +677,232 @@ describe('Bulk mark-as-watched UI (Library, Discover, Search, Title Detail, Undo
     await screen.findByTestId('bulk-job-summary');
     expect(screen.getByTestId('bulk-job-summary')).toHaveTextContent('1 marked (3 events)');
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+  });
+
+  it('Poll exhaustion exposes Check status recovery button that transitions to completed summary + Undo and refreshes queries', async () => {
+    setBulkPollConfigForTest({
+      pollIntervalMs: 10,
+      maxPollBackoffMs: 10,
+      maxTransientPollFailures: 2,
+    });
+
+    let pollAttempt = 0;
+    let libraryFetches = 0;
+
+    installFetch((c) => {
+      if (c.method === 'GET' && c.url.startsWith('/api/profiles/prof-1/library')) {
+        libraryFetches += 1;
+        return jsonResponse({ items: [], total: 0, limit: 12, offset: 0, counts: {} });
+      }
+      if (c.method === 'GET' && c.url === '/api/profiles/prof-1/history/batch-titles/status') {
+        return jsonResponse({
+          job_id: 'job-exhaust',
+          profile_id: 'prof-1',
+          status: 'running',
+          total: 1,
+          completed: 0,
+          marked_titles: 0,
+          already_watched_titles: 0,
+          failed_titles: 0,
+          marked_events: 0,
+          current_title: 'Dune',
+          current_phase: 'hydrating',
+          created_event_ids: [],
+          results: [],
+        });
+      }
+      if (c.method === 'GET' && c.url === '/api/profiles/prof-1/history/batch-titles/job-exhaust') {
+        pollAttempt += 1;
+        if (pollAttempt <= 2) {
+          return jsonResponse({ detail: 'upstream timeout' }, 503);
+        }
+        return jsonResponse({
+          job_id: 'job-exhaust',
+          profile_id: 'prof-1',
+          status: 'completed',
+          total: 1,
+          completed: 1,
+          marked_titles: 1,
+          already_watched_titles: 0,
+          failed_titles: 0,
+          marked_events: 2,
+          created_event_ids: ['ev-x1', 'ev-x2'],
+          results: [
+            { target_key: 'title:m-1', title_id: 'm-1', title: 'Dune', status: 'marked', marked_events: 2 },
+          ],
+        });
+      }
+      return undefined;
+    });
+
+    renderApp('/library');
+    await screen.findByTestId('bulk-job-progress');
+
+    // After 2 failed polls, retries are exhausted and the Check status button appears.
+    const checkBtn = await screen.findByRole('button', { name: 'Check status' }, { timeout: 2000 });
+    expect(pollAttempt).toBe(2);
+    const fetchesBeforeRecovery = libraryFetches;
+
+    // Clicking Check status recovers cleanly to completed summary + Undo and refreshes library.
+    fireEvent.click(checkBtn);
+    await screen.findByTestId('bulk-job-summary');
+    expect(screen.getByTestId('bulk-job-summary')).toHaveTextContent('1 marked (2 events)');
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(libraryFetches).toBeGreaterThan(fetchesBeforeRecovery);
+    });
+  });
+
+  it('Ignores stale bulk Undo and Title Detail batch responses after switching active profile', async () => {
+    const deferredUndo: { resolve: ((res: Response) => void) | null } = { resolve: null };
+
+    installFetch((c) => {
+      if (c.method === 'GET' && c.url.includes('/library')) {
+        return jsonResponse({ items: [], total: 0, limit: 12, offset: 0, counts: {} });
+      }
+      if (c.method === 'GET' && c.url === '/api/profiles/prof-1/history/batch-titles/status') {
+        return jsonResponse({
+          job_id: 'job-p1',
+          profile_id: 'prof-1',
+          status: 'completed',
+          total: 1,
+          completed: 1,
+          marked_titles: 1,
+          already_watched_titles: 0,
+          failed_titles: 0,
+          marked_events: 1,
+          created_event_ids: ['ev-p1'],
+          results: [],
+        });
+      }
+      if (c.method === 'GET' && c.url === '/api/profiles/prof-2/history/batch-titles/status') {
+        return jsonResponse({
+          job_id: 'job-p2',
+          profile_id: 'prof-2',
+          status: 'completed',
+          total: 1,
+          completed: 1,
+          marked_titles: 1,
+          already_watched_titles: 0,
+          failed_titles: 0,
+          marked_events: 4,
+          created_event_ids: ['ev-p2-1', 'ev-p2-2', 'ev-p2-3', 'ev-p2-4'],
+          results: [],
+        });
+      }
+      if (c.method === 'POST' && c.url === '/api/profiles/prof-1/history/batch-void') {
+        return new Promise<Response>((resolve) => {
+          deferredUndo.resolve = resolve;
+        });
+      }
+      return undefined;
+    });
+
+    const libView = renderApp('/library');
+    await screen.findByTestId('bulk-job-summary');
+    expect(screen.getByTestId('bulk-job-summary')).toHaveTextContent('1 marked (1 event)');
+
+    // Start Undo on prof-1 (stays pending), then switch to prof-2.
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    fireEvent.click(screen.getByTestId('active-profile-button'));
+    fireEvent.click(await screen.findByText('Alex'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bulk-job-summary')).toHaveTextContent('1 marked (4 events)');
+    });
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled();
+
+    // Now resolve prof-1's stale Undo response: prof-2's summary and Undo button MUST remain intact!
+    deferredUndo.resolve?.(jsonResponse({ voided_count: 1, already_voided_count: 0 }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByTestId('bulk-job-summary')).toHaveTextContent('1 marked (4 events)');
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled();
+    libView.unmount();
+
+    // Part B: Title Detail batch completion in flight when active profile changes must NOT recreate old Undo banner.
+    const deferredBatch: { resolve: ((res: Response) => void) | null } = { resolve: null };
+    installFetch((c) => {
+      if (c.method === 'GET' && c.url === '/api/titles/show-1') {
+        return jsonResponse({
+          id: 'show-1',
+          type: 'tv',
+          title: 'Andor',
+          region: 'US',
+          hydration_status: 'complete',
+          episodes_fetched_at: '2026-06-01T00:00:00Z',
+          fetched_at: '2026-06-01T00:00:00Z',
+          seasons: [
+            {
+              season_number: 1,
+              episode_count: 1,
+              episodes: [
+                { id: 'ep-1', season_number: 1, episode_number: 1, name: 'Kassa', air_date: '2022-09-21' },
+              ],
+            },
+          ],
+          attribution: { tmdb_notice: 'TMDB', justwatch_notice: 'JW' },
+        });
+      }
+      if (c.method === 'GET' && c.url.includes('/library/show-1')) {
+        return jsonResponse({
+          title_id: 'show-1',
+          type: 'tv',
+          title: 'Andor',
+          episodes_hydrated: true,
+          in_watchlist: false,
+          favorite: false,
+          notes: '',
+          status: 'want_to_watch',
+          derived_status: 'want_to_watch',
+          progress: { total_episodes: 1, released_episodes: 1, watched_episodes: 0, movie_watched: false },
+          watched_episode_ids: [],
+          created_at: '2026-06-01T00:00:00Z',
+          updated_at: '2026-06-01T00:00:00Z',
+        });
+      }
+      if (c.method === 'POST' && c.url === '/api/profiles/prof-1/history/batch') {
+        return new Promise<Response>((resolve) => {
+          deferredBatch.resolve = resolve;
+        });
+      }
+      return undefined;
+    });
+
+    renderApp('/titles/show-1');
+    await screen.findByText('Kassa');
+
+    // Trigger batch mark under prof-1 (stays pending), then switch to prof-2.
+    fireEvent.click(screen.getByRole('button', { name: 'Mark watched up to S1E1' }));
+    fireEvent.click(screen.getByTestId('active-profile-button'));
+    fireEvent.click(await screen.findByText('Alex'));
+    await screen.findByText('Kassa');
+
+    // Resolve prof-1's delayed batch response -> must NOT render Undo banner under prof-2.
+    deferredBatch.resolve?.(
+      jsonResponse({
+        marked_count: 1,
+        already_watched_count: 0,
+        skipped_unreleased_count: 0,
+        created_event_ids: ['ev-stale'],
+        undo_batch_id: 'ub-stale',
+        library: {
+          title_id: 'show-1',
+          type: 'tv',
+          title: 'Andor',
+          episodes_hydrated: true,
+          in_watchlist: false,
+          favorite: false,
+          notes: '',
+          status: 'completed',
+          derived_status: 'completed',
+          progress: { total_episodes: 1, released_episodes: 1, watched_episodes: 1, movie_watched: false },
+          watched_episode_ids: ['ep-1'],
+          created_at: '2026-06-01T00:00:00Z',
+          updated_at: '2026-06-01T00:00:00Z',
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByTestId('bulk-undo-banner')).not.toBeInTheDocument();
   });
 });

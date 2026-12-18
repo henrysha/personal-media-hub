@@ -1,5 +1,5 @@
 import { useOffline } from '../offline/connection';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
@@ -626,9 +626,11 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
     undone: boolean;
   } | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
+  const requestGenRef = useRef(0);
 
-  // Scope batch date, error, and undo state strictly to the active profile and title.
+  // Scope batch date, error, undo state, and in-flight responses strictly to the active profile and title.
   useEffect(() => {
+    requestGenRef.current += 1;
     setActionError(null);
     setWatchedDate('');
     setUndoState(null);
@@ -644,28 +646,40 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
   const entry = libraryQuery.data ?? null;
 
   const trackMutation = useMutation({
-    mutationFn: (action: () => Promise<unknown>) => action(),
-    onSuccess: () => {
-      setActionError(null);
+    mutationFn: (req: { gen: number; action: () => Promise<unknown> }) => req.action(),
+    onSuccess: (_data, req) => {
+      if (requestGenRef.current === req.gen) {
+        setActionError(null);
+      }
       return invalidate();
     },
-    onError: (err) => setActionError(errorMessage(err, 'Update failed.')),
+    onError: (err, req) => {
+      if (requestGenRef.current === req.gen) {
+        setActionError(errorMessage(err, 'Update failed.'));
+      }
+    },
   });
 
   const undoMutation = useMutation({
-    mutationFn: (target: { undoBatchId?: string; eventIds: string[] }) =>
+    mutationFn: (target: { gen: number; profileId: string; undoBatchId?: string; eventIds: string[] }) =>
       batchVoidHistory(
-        profileId as string,
+        target.profileId,
         target.undoBatchId
           ? { undo_batch_id: target.undoBatchId }
           : { event_ids: target.eventIds },
       ),
-    onSuccess: () => {
-      setUndoError(null);
-      setUndoState((prev) => (prev ? { ...prev, undone: true } : null));
+    onSuccess: (_data, target) => {
+      if (requestGenRef.current === target.gen) {
+        setUndoError(null);
+        setUndoState((prev) => (prev ? { ...prev, undone: true } : null));
+      }
       return invalidate();
     },
-    onError: (err) => setUndoError(errorMessage(err, 'Undo failed.')),
+    onError: (err, target) => {
+      if (requestGenRef.current === target.gen) {
+        setUndoError(errorMessage(err, 'Undo failed.'));
+      }
+    },
   });
 
   const trackingPending =
@@ -682,30 +696,38 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
     if (!profileId || trackingPending) {
       return;
     }
+    const gen = requestGenRef.current;
     const body: PutLibraryBody = { ...entryToBody(entry), ...patch };
-    trackMutation.mutate(() => putLibraryEntry(profileId, titleId, body));
+    trackMutation.mutate({ gen, action: () => putLibraryEntry(profileId, titleId, body) });
   }
 
   function markEpisode(episodeId: string) {
     if (!profileId) {
       return;
     }
-    trackMutation.mutate(() =>
-      createHistoryEvent(profileId, { title_id: titleId, episode_id: episodeId }),
-    );
+    const gen = requestGenRef.current;
+    trackMutation.mutate({
+      gen,
+      action: () => createHistoryEvent(profileId, { title_id: titleId, episode_id: episodeId }),
+    });
   }
 
   function markMovie() {
     if (!profileId) {
       return;
     }
-    trackMutation.mutate(() => createHistoryEvent(profileId, { title_id: titleId }));
+    const gen = requestGenRef.current;
+    trackMutation.mutate({
+      gen,
+      action: () => createHistoryEvent(profileId, { title_id: titleId }),
+    });
   }
 
   function markBatch(body: Omit<BatchHistoryBody, 'title_id'>) {
     if (!profileId) {
       return;
     }
+    const gen = requestGenRef.current;
     setUndoError(null);
     const trimmedDate = watchedDate.trim();
     const payload: BatchHistoryBody = {
@@ -713,18 +735,21 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
       title_id: titleId,
       ...(trimmedDate ? { watched_date: trimmedDate } : {}),
     };
-    trackMutation.mutate(async () => {
-      const res: BatchHistoryResponse = await batchHistory(profileId, payload);
-      const createdIds = res.created_event_ids ?? [];
-      if (createdIds.length > 0) {
-        setUndoState({
-          eventIds: createdIds,
-          undoBatchId: res.undo_batch_id || undefined,
-          message: `Marked ${createdIds.length} episode${createdIds.length === 1 ? '' : 's'} watched.`,
-          undone: false,
-        });
-      }
-      return res;
+    trackMutation.mutate({
+      gen,
+      action: async () => {
+        const res: BatchHistoryResponse = await batchHistory(profileId, payload);
+        const createdIds = res.created_event_ids ?? [];
+        if (requestGenRef.current === gen && createdIds.length > 0) {
+          setUndoState({
+            eventIds: createdIds,
+            undoBatchId: res.undo_batch_id || undefined,
+            message: `Marked ${createdIds.length} episode${createdIds.length === 1 ? '' : 's'} watched.`,
+            undone: false,
+          });
+        }
+        return res;
+      },
     });
   }
 
@@ -951,12 +976,17 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
                 undoing={undoMutation.isPending}
                 undone={undoState.undone}
                 error={undoError}
-                onUndo={() =>
+                onUndo={() => {
+                  if (!profileId) {
+                    return;
+                  }
                   undoMutation.mutate({
+                    gen: requestGenRef.current,
+                    profileId,
                     undoBatchId: undoState.undoBatchId,
                     eventIds: undoState.eventIds,
-                  })
-                }
+                  });
+                }}
                 onDismiss={() => {
                   setUndoState(null);
                   setUndoError(null);

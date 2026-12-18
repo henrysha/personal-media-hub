@@ -132,7 +132,8 @@ export function BulkJobStatusBanner({
 }: {
   controller: BulkTitlesJobController;
 }) {
-  const { job, isUndoing, undoneCount, error, undo, dismiss } = controller;
+  const { job, isUndoing, pollStopped, undoneCount, error, refreshStatus, undo, dismiss } =
+    controller;
 
   if (!job && !error) {
     return null;
@@ -171,10 +172,21 @@ export function BulkJobStatusBanner({
           <span className="font-semibold">
             Marking titles watched ({job.completed}/{job.total})
           </span>
-          <span className="text-xs text-sky-200/90">
-            {formatPhaseLabel(job.current_phase)}
-            {job.current_title ? ` · ${job.current_title}` : ''}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-sky-200/90">
+              {formatPhaseLabel(job.current_phase)}
+              {job.current_title ? ` · ${job.current_title}` : ''}
+            </span>
+            {pollStopped && (
+              <button
+                type="button"
+                onClick={refreshStatus}
+                className="rounded-lg border border-sky-400/60 bg-sky-500/20 px-2.5 py-1 text-xs font-semibold text-sky-100 transition hover:bg-sky-500/30"
+              >
+                Check status
+              </button>
+            )}
+          </div>
         </div>
         {error && <p className="text-xs text-rose-200">{error}</p>}
       </div>
