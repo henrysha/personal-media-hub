@@ -905,4 +905,189 @@ describe('Bulk mark-as-watched UI (Library, Discover, Search, Title Detail, Undo
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.queryByTestId('bulk-undo-banner')).not.toBeInTheDocument();
   });
+
+  it('404 on evicted/restarted job ID falls back to /status idle, clears stale job, re-enables controls, and refreshes queries', async () => {
+    setBulkPollConfigForTest({
+      pollIntervalMs: 10,
+      maxPollBackoffMs: 10,
+      maxTransientPollFailures: 2,
+    });
+
+    let statusCallCount = 0;
+    let libraryFetches = 0;
+
+    installFetch((c) => {
+      if (c.method === 'GET' && c.url.startsWith('/api/profiles/prof-1/library')) {
+        libraryFetches += 1;
+        return jsonResponse({
+          items: [
+            {
+              title_id: 'm-1',
+              type: 'movie',
+              title: 'Dune',
+              episodes_hydrated: false,
+              in_watchlist: true,
+              favorite: false,
+              notes: '',
+              status: 'watching',
+              derived_status: 'watching',
+              progress: { total_episodes: 0, released_episodes: 0, watched_episodes: 0, movie_watched: false },
+              created_at: '2026-06-01T00:00:00Z',
+              updated_at: '2026-06-01T00:00:00Z',
+            },
+          ],
+          total: 1,
+          limit: 12,
+          offset: 0,
+          counts: { watching: 1 },
+        });
+      }
+      if (c.method === 'GET' && c.url === '/api/profiles/prof-1/history/batch-titles/status') {
+        statusCallCount += 1;
+        if (statusCallCount === 1) {
+          return jsonResponse({
+            job_id: 'job-gone',
+            profile_id: 'prof-1',
+            status: 'running',
+            total: 1,
+            completed: 0,
+            marked_titles: 0,
+            already_watched_titles: 0,
+            failed_titles: 0,
+            marked_events: 0,
+            current_title: 'Dune',
+            current_phase: 'marking',
+            created_event_ids: [],
+            results: [],
+          });
+        }
+        return jsonResponse(idleStatus('prof-1'));
+      }
+      if (c.method === 'GET' && c.url === '/api/profiles/prof-1/history/batch-titles/job-gone') {
+        return jsonResponse({ detail: 'job not found' }, 404);
+      }
+      return undefined;
+    });
+
+    renderApp('/library');
+    await screen.findByText('Dune');
+
+    // Poll hits 404 on job-gone -> falls back to /status (idle) -> clears stale banner & refreshes library.
+    await waitFor(() => {
+      expect(statusCallCount).toBeGreaterThanOrEqual(2);
+      expect(screen.queryByTestId('bulk-job-progress')).not.toBeInTheDocument();
+    });
+    expect(libraryFetches).toBeGreaterThanOrEqual(2);
+
+    // Controls are re-enabled so user can select and submit a new job.
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select Dune' }));
+    expect(screen.getByRole('button', { name: 'Mark watched (1)' })).toBeEnabled();
+  });
+
+  it('Starting a new job while Undo is pending resets isUndoing so the next job Undo button is enabled', async () => {
+    const deferredUndo1: { resolve: ((res: Response) => void) | null } = { resolve: null };
+    let voidCalls = 0;
+
+    const calls = installFetch((c) => {
+      if (c.method === 'GET' && c.url.startsWith('/api/profiles/prof-1/library')) {
+        return jsonResponse({
+          items: [
+            {
+              title_id: 'm-1',
+              type: 'movie',
+              title: 'Dune',
+              episodes_hydrated: false,
+              in_watchlist: true,
+              favorite: false,
+              notes: '',
+              status: 'watching',
+              derived_status: 'watching',
+              progress: { total_episodes: 0, released_episodes: 0, watched_episodes: 0, movie_watched: false },
+              created_at: '2026-06-01T00:00:00Z',
+              updated_at: '2026-06-01T00:00:00Z',
+            },
+          ],
+          total: 1,
+          limit: 12,
+          offset: 0,
+          counts: { watching: 1 },
+        });
+      }
+      if (c.method === 'GET' && c.url === '/api/profiles/prof-1/history/batch-titles/status') {
+        return jsonResponse({
+          job_id: 'job-old',
+          profile_id: 'prof-1',
+          status: 'completed',
+          total: 1,
+          completed: 1,
+          marked_titles: 1,
+          already_watched_titles: 0,
+          failed_titles: 0,
+          marked_events: 1,
+          created_event_ids: ['ev-old'],
+          results: [],
+        });
+      }
+      if (c.method === 'POST' && c.url === '/api/profiles/prof-1/history/batch-titles') {
+        return jsonResponse(
+          {
+            job_id: 'job-new',
+            profile_id: 'prof-1',
+            status: 'completed',
+            total: 1,
+            completed: 1,
+            marked_titles: 1,
+            already_watched_titles: 0,
+            failed_titles: 0,
+            marked_events: 2,
+            created_event_ids: ['ev-new-1', 'ev-new-2'],
+            results: [],
+          },
+          202,
+        );
+      }
+      if (c.method === 'POST' && c.url === '/api/profiles/prof-1/history/batch-void') {
+        voidCalls += 1;
+        if (voidCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            deferredUndo1.resolve = resolve;
+          });
+        }
+        return jsonResponse({ voided_count: 2, already_voided_count: 0 });
+      }
+      return undefined;
+    });
+
+    renderApp('/library');
+    await screen.findByTestId('bulk-job-summary');
+
+    // Trigger Undo on job-old (stays pending).
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Undoing...' })).toBeDisabled();
+    });
+
+    // Start a new bulk job while job-old's Undo is still pending.
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select Dune' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mark watched (1)' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bulk-job-summary')).toHaveTextContent('1 marked (2 events)');
+    });
+
+    // New job's Undo button MUST be enabled and functional (not stuck disabled from job-old).
+    const newUndoBtn = screen.getByRole('button', { name: 'Undo' });
+    expect(newUndoBtn).toBeEnabled();
+    fireEvent.click(newUndoBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bulk-job-summary')).toHaveTextContent('Undid 2 watch events.');
+    });
+    const lastVoid = calls.filter((c) => c.url === '/api/profiles/prof-1/history/batch-void').pop();
+    expect(lastVoid?.body).toEqual({ job_id: 'job-new' });
+
+    deferredUndo1.resolve?.(jsonResponse({ voided_count: 1, already_voided_count: 0 }));
+  });
 });

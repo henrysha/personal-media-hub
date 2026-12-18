@@ -86,6 +86,39 @@ export function useBulkTitlesJob(profileId: string | null): BulkTitlesJobControl
     }
   }, []);
 
+  const syncFromProfileStatus = useCallback(
+    async (
+      pid: string,
+      gen: number,
+      controller: AbortController,
+      invalidateOnIdle: boolean,
+      onRunning: (runningJobId: string) => void,
+    ) => {
+      const status = await getBatchTitlesStatus(pid, controller.signal);
+      if (generationRef.current !== gen || controller.signal.aborted) {
+        return;
+      }
+      setError(null);
+      setPollStopped(false);
+      if (status.status === 'running' && status.job_id) {
+        setJob(status);
+        onRunning(status.job_id);
+      } else if (status.status === 'completed' && status.job_id) {
+        setJob(status);
+        if (completedNotifiedRef.current !== status.job_id) {
+          completedNotifiedRef.current = status.job_id;
+          void invalidate();
+        }
+      } else {
+        setJob(null);
+        if (invalidateOnIdle) {
+          void invalidate();
+        }
+      }
+    },
+    [invalidate],
+  );
+
   const pollJob = useCallback(
     (pid: string, jobId: string, gen: number, consecutiveFailures = 0) => {
       cancelPolling();
@@ -113,6 +146,25 @@ export function useBulkTitlesJob(profileId: string | null): BulkTitlesJobControl
           if (generationRef.current !== gen || controller.signal.aborted) {
             return;
           }
+          // If the specific job ID disappeared (e.g. server restart or eviction),
+          // fall back to the profile's latest status so the UI never stays stuck.
+          if (err instanceof ApiError && err.status === 404) {
+            try {
+              await syncFromProfileStatus(pid, gen, controller, true, (runningId) => {
+                pollTimerRef.current = setTimeout(() => {
+                  pollJob(pid, runningId, gen, 0);
+                }, pollIntervalMs);
+              });
+            } catch (fallbackErr) {
+              if (generationRef.current === gen && !controller.signal.aborted) {
+                setPollStopped(true);
+                setError(
+                  errorMessage(fallbackErr, 'Failed to check bulk mark-as-watched progress.'),
+                );
+              }
+            }
+            return;
+          }
           const nextFailures = consecutiveFailures + 1;
           if (isNonRecoverablePollError(err) || nextFailures >= maxTransientPollFailures) {
             setPollStopped(true);
@@ -132,7 +184,7 @@ export function useBulkTitlesJob(profileId: string | null): BulkTitlesJobControl
         }
       })();
     },
-    [cancelPolling, invalidate],
+    [cancelPolling, invalidate, syncFromProfileStatus],
   );
 
   // On profile mount/switch, reset in-flight UI state and resume either a running
@@ -195,6 +247,7 @@ export function useBulkTitlesJob(profileId: string | null): BulkTitlesJobControl
       const gen = generationRef.current;
       cancelPolling();
       setIsStarting(true);
+      setIsUndoing(false);
       setPollStopped(false);
       setError(null);
       setUndoneCount(null);
@@ -255,24 +308,11 @@ export function useBulkTitlesJob(profileId: string | null): BulkTitlesJobControl
     pollAbortRef.current = controller;
     void (async () => {
       try {
-        const status = await getBatchTitlesStatus(profileId, controller.signal);
-        if (generationRef.current !== gen || controller.signal.aborted) {
-          return;
-        }
-        if (status.status === 'running' && status.job_id) {
-          setJob(status);
+        await syncFromProfileStatus(profileId, gen, controller, true, (runningId) => {
           pollTimerRef.current = setTimeout(() => {
-            pollJob(profileId, status.job_id, gen, 0);
+            pollJob(profileId, runningId, gen, 0);
           }, pollIntervalMs);
-        } else if (status.status === 'completed' && status.job_id) {
-          setJob(status);
-          if (completedNotifiedRef.current !== status.job_id) {
-            completedNotifiedRef.current = status.job_id;
-            void invalidate();
-          }
-        } else {
-          setJob(null);
-        }
+        });
       } catch (err) {
         if (generationRef.current !== gen || controller.signal.aborted) {
           return;
@@ -281,7 +321,7 @@ export function useBulkTitlesJob(profileId: string | null): BulkTitlesJobControl
         setError(errorMessage(err, 'Failed to check bulk mark-as-watched progress.'));
       }
     })();
-  }, [profileId, job?.job_id, cancelPolling, pollJob, invalidate]);
+  }, [profileId, job?.job_id, cancelPolling, pollJob, syncFromProfileStatus]);
 
   const undo = useCallback(async () => {
     if (!profileId || !job) {
