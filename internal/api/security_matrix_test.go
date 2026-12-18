@@ -39,6 +39,10 @@ func TestSecurityMatrix_UnauthenticatedAPIBlocked(t *testing.T) {
 		{http.MethodGet, "/api/profiles/fake-id/history", ""},
 		{http.MethodPost, "/api/profiles/fake-id/history", `{"title_id":"t"}`},
 		{http.MethodPost, "/api/profiles/fake-id/history/batch", `{"title_id":"t","scope":"all_released"}`},
+		{http.MethodPost, "/api/profiles/fake-id/history/batch-void", `{"event_ids":["e1"]}`},
+		{http.MethodPost, "/api/profiles/fake-id/history/batch-titles", `{"targets":[{"title_id":"t"}]}`},
+		{http.MethodGet, "/api/profiles/fake-id/history/batch-titles/status", ""},
+		{http.MethodGet, "/api/profiles/fake-id/history/batch-titles/fake-job", ""},
 		{http.MethodPatch, "/api/history/fake-id", `{"watched_date":"2026-01-01"}`},
 		{http.MethodDelete, "/api/history/fake-id", ""},
 		{http.MethodGet, "/api/connections", ""},
@@ -900,5 +904,70 @@ func TestSecurityMatrix_GetSessionClearsStaleActiveProfile(t *testing.T) {
 	}
 	if len(sessResp.UnlockedProfileIDs) != 0 {
 		t.Errorf("GET /api/auth/session unlocked_profile_ids = %v, want empty", sessResp.UnlockedProfileIDs)
+	}
+}
+
+func TestSecurityMatrix_BulkHistoryCSRFAndPINLock(t *testing.T) {
+	srv, password := newTestServer(t, nil)
+	cookie, csrf := loginTestSession(t, srv, password)
+
+	doAuth := func(method, path, body string, withCSRF bool) *httptest.ResponseRecorder {
+		req := newLocalRequest(method, path, body)
+		req.AddCookie(cookie)
+		if method != http.MethodGet && withCSRF {
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Create a PIN-locked profile without unlocking it.
+	rec := doAuth(http.MethodPost, "/api/profiles", `{"name":"LockedBulk","kind":"individual","pin":"4242"}`, true)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create profile status = %d, want 201", rec.Code)
+	}
+	var prof ProfileDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &prof)
+
+	// 1. POST endpoints reject missing CSRF/Origin with 403.
+	postPaths := []struct {
+		path string
+		body string
+	}{
+		{"/api/profiles/" + prof.ID + "/history/batch-void", `{"event_ids":["e1"]}`},
+		{"/api/profiles/" + prof.ID + "/history/batch-titles", `{"targets":[{"title_id":"t1"}]}`},
+	}
+	for _, tc := range postPaths {
+		if r := doAuth(http.MethodPost, tc.path, tc.body, false); r.Code != http.StatusForbidden {
+			t.Fatalf("POST %s without CSRF status = %d, want 403", tc.path, r.Code)
+		}
+	}
+
+	// 2. All bulk history endpoints reject locked profile with 403 before unlock.
+	lockedChecks := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/profiles/" + prof.ID + "/history/batch-void", `{"event_ids":["e1"]}`},
+		{http.MethodPost, "/api/profiles/" + prof.ID + "/history/batch-titles", `{"targets":[{"title_id":"t1"}]}`},
+		{http.MethodGet, "/api/profiles/" + prof.ID + "/history/batch-titles/status", ""},
+		{http.MethodGet, "/api/profiles/" + prof.ID + "/history/batch-titles/fake-job", ""},
+	}
+	for _, tc := range lockedChecks {
+		if r := doAuth(tc.method, tc.path, tc.body, true); r.Code != http.StatusForbidden {
+			t.Fatalf("%s %s while PIN-locked status = %d, want 403 (body=%s)", tc.method, tc.path, r.Code, r.Body.String())
+		}
+	}
+
+	// 3. After unlocking with PIN, status endpoint returns 200 idle.
+	if r := doAuth(http.MethodPost, "/api/profiles/"+prof.ID+"/select", `{"pin":"4242"}`, true); r.Code != http.StatusOK {
+		t.Fatalf("unlock profile status = %d, want 200", r.Code)
+	}
+	if r := doAuth(http.MethodGet, "/api/profiles/"+prof.ID+"/history/batch-titles/status", "", true); r.Code != http.StatusOK {
+		t.Fatalf("status after unlock = %d, want 200 (body=%s)", r.Code, r.Body.String())
 	}
 }

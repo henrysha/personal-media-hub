@@ -507,6 +507,37 @@ func (s *CatalogService) GetTitleByTMDB(ctx context.Context, mediaType string, t
 	return s.assembleTitleDetail(ctx, created, region, language, false, false, nil)
 }
 
+// EnsureTitleByTMDB resolves a canonical media_titles row by (mediaType, tmdbID).
+// If already persisted locally, it is returned directly without making network calls.
+// Otherwise it fetches full metadata from TMDB and persists it without enqueuing
+// background season hydration (callers that need hydration can invoke SeasonHydrator.HydrateNow).
+func (s *CatalogService) EnsureTitleByTMDB(ctx context.Context, mediaType string, tmdbID int64) (sqlc.MediaTitle, error) {
+	if s.db == nil {
+		return sqlc.MediaTitle{}, errors.New("database is not initialized")
+	}
+	if mediaType != "movie" && mediaType != "tv" {
+		return sqlc.MediaTitle{}, fmt.Errorf("invalid media type %q", mediaType)
+	}
+	if tmdbID <= 0 {
+		return sqlc.MediaTitle{}, errors.New("tmdb_id must be positive")
+	}
+
+	existing, err := s.db.ReadQueries().GetMediaTitleByTMDB(ctx, sqlc.GetMediaTitleByTMDBParams{
+		Type:   mediaType,
+		TmdbID: sql.NullInt64{Int64: tmdbID, Valid: true},
+	})
+	if err == nil {
+		return existing, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return sqlc.MediaTitle{}, err
+	}
+	if !s.client.Configured() {
+		return sqlc.MediaTitle{}, ErrNotConfigured
+	}
+	return s.fetchAndPersistFullTitle(ctx, "", mediaType, tmdbID, s.defaultRegion, s.defaultLanguage)
+}
+
 func (s *CatalogService) buildAndRefreshTitleDetail(ctx context.Context, title sqlc.MediaTitle, region, language string) (*TitleDetail, error) {
 	now := s.now().UTC()
 	meta := parseTitleMetadata(title.MetadataJson)

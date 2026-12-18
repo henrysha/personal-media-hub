@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -74,10 +76,11 @@ type BatchHistoryInput struct {
 	ProfileID string `path:"id" doc:"Profile ID"`
 	Body      struct {
 		TitleID      string   `json:"title_id" minLength:"1"`
-		Scope        string   `json:"scope" enum:"selected,season,all_released" doc:"selected: episode_ids; season: released episodes of season_number; all_released: every released regular episode"`
+		Scope        string   `json:"scope" enum:"selected,season,all_released,up_to_episode" doc:"selected: episode_ids; season: released episodes of season_number; all_released: every released regular episode; up_to_episode: released regular episodes from S1E1 through episode_id inclusive"`
 		EpisodeIDs   []string `json:"episode_ids,omitempty" maxItems:"2000"`
+		EpisodeID    string   `json:"episode_id,omitempty" doc:"Target regular-season episode ID for scope=up_to_episode"`
 		SeasonNumber *int     `json:"season_number,omitempty" minimum:"0"`
-		WatchedDate  string   `json:"watched_date,omitempty" pattern:"^\\d{4}-\\d{2}-\\d{2}$" doc:"Date-only viewing for all new events; defaults to today. Season and all_released include only episodes aired by this date."`
+		WatchedDate  string   `json:"watched_date,omitempty" pattern:"^\\d{4}-\\d{2}-\\d{2}$" doc:"Date-only viewing for all new events; defaults to today. Season, all_released, and up_to_episode include only episodes aired by this date."`
 	}
 }
 
@@ -85,9 +88,116 @@ type BatchHistoryOutput struct {
 	Body struct {
 		MarkedCount       int            `json:"marked_count" doc:"New watch events created"`
 		AlreadyWatched    int            `json:"already_watched_count" doc:"Episodes skipped because an active completed event already exists"`
-		SkippedUnreleased int            `json:"skipped_unreleased_count" doc:"Episodes skipped by season/all_released because they had not aired by the viewing date"`
+		SkippedUnreleased int            `json:"skipped_unreleased_count" doc:"Episodes skipped by season/all_released/up_to_episode because they had not aired by the viewing date"`
+		CreatedEventIDs   []string       `json:"created_event_ids" doc:"IDs of newly created watch events (for one-click undo)"`
+		UndoBatchID       string         `json:"undo_batch_id,omitempty" doc:"Server-side undo batch reference supporting atomic undo for batches of any size"`
 		Library           LibraryItemDTO `json:"library"`
 	}
+}
+
+type BatchVoidHistoryInput struct {
+	ProfileID string `path:"id" doc:"Profile ID"`
+	Body      struct {
+		EventIDs    []string `json:"event_ids,omitempty" maxItems:"2000" doc:"Watch event IDs belonging to this profile to void (mutually exclusive with undo_batch_id and job_id)"`
+		UndoBatchID string   `json:"undo_batch_id,omitempty" doc:"Server-side undo batch ID returned by POST /history/batch (supports >2000 events atomically)"`
+		JobID       string   `json:"job_id,omitempty" doc:"Completed batch-titles job ID owned by this profile (supports >2000 events atomically)"`
+	}
+}
+
+type BatchVoidHistoryOutput struct {
+	Body struct {
+		VoidedCount        int `json:"voided_count" doc:"Active watch events newly voided"`
+		AlreadyVoidedCount int `json:"already_voided_count" doc:"Watch events that were already voided (idempotent)"`
+	}
+}
+
+const (
+	maxRetainedUndoBatchesPerProfile = 20
+	maxRetainedUndoBatchesTotal      = 200
+)
+
+type undoBatchRecord struct {
+	profileID string
+	eventIDs  []string
+}
+
+type undoBatchManager struct {
+	mu             sync.Mutex
+	batches        map[string]*undoBatchRecord
+	profileBatches map[string][]string
+	globalOrder    []string
+}
+
+func (m *undoBatchManager) record(profileID string, eventIDs []string) string {
+	if len(eventIDs) == 0 {
+		return ""
+	}
+	id := uuid.NewString()
+	copied := make([]string, len(eventIDs))
+	copy(copied, eventIDs)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.batches == nil {
+		m.batches = make(map[string]*undoBatchRecord)
+	}
+	if m.profileBatches == nil {
+		m.profileBatches = make(map[string][]string)
+	}
+	m.batches[id] = &undoBatchRecord{
+		profileID: profileID,
+		eventIDs:  copied,
+	}
+	m.profileBatches[profileID] = append(m.profileBatches[profileID], id)
+	m.globalOrder = append(m.globalOrder, id)
+
+	if ids := m.profileBatches[profileID]; len(ids) > maxRetainedUndoBatchesPerProfile {
+		drop := ids[:len(ids)-maxRetainedUndoBatchesPerProfile]
+		for _, oldID := range drop {
+			delete(m.batches, oldID)
+		}
+		m.profileBatches[profileID] = ids[len(ids)-maxRetainedUndoBatchesPerProfile:]
+	}
+	if len(m.batches) > maxRetainedUndoBatchesTotal {
+		nextGlobal := make([]string, 0, len(m.globalOrder))
+		for _, gid := range m.globalOrder {
+			rec, ok := m.batches[gid]
+			if !ok {
+				continue
+			}
+			if len(m.batches) > maxRetainedUndoBatchesTotal {
+				delete(m.batches, gid)
+				pIDs := m.profileBatches[rec.profileID]
+				filtered := pIDs[:0]
+				for _, pid := range pIDs {
+					if pid != gid {
+						filtered = append(filtered, pid)
+					}
+				}
+				if len(filtered) == 0 {
+					delete(m.profileBatches, rec.profileID)
+				} else {
+					m.profileBatches[rec.profileID] = filtered
+				}
+				continue
+			}
+			nextGlobal = append(nextGlobal, gid)
+		}
+		m.globalOrder = nextGlobal
+	}
+	return id
+}
+
+func (m *undoBatchManager) get(profileID, batchID string) ([]string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.batches[batchID]
+	if !ok || rec.profileID != profileID {
+		return nil, false
+	}
+	out := make([]string, len(rec.eventIDs))
+	copy(out, rec.eventIDs)
+	return out, true
 }
 
 type PatchHistoryInput struct {
@@ -134,10 +244,21 @@ func (s *Server) registerHistoryRoutes() {
 		OperationID: "batch-history-events",
 		Method:      http.MethodPost,
 		Path:        "/api/profiles/{id}/history/batch",
-		Summary:     "Mark selected episodes, a season, or all released episodes watched",
+		Summary:     "Mark selected episodes, a season, all released episodes, or up to an episode watched",
 		Description: "Single BEGIN IMMEDIATE transaction; idempotent: episodes that already have an active completed event are skipped. Season 0 specials are only marked when explicitly selected or requested as the season.",
 		Tags:        []string{"History"},
 	}, s.handleBatchHistory)
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "batch-void-history-events",
+		Method:      http.MethodPost,
+		Path:        "/api/profiles/{id}/history/batch-void",
+		Summary:     "Void multiple watch events (append-only undo)",
+		Description: "Atomically verifies profile ownership of every requested event ID inside a single BEGIN IMMEDIATE transaction before setting voided_at tombstones. Rejects missing or other-profile events with 404 and superseded events with 409; already-voided events are idempotent.",
+		Tags:        []string{"History"},
+	}, s.handleBatchVoidHistory)
+
+	s.registerBatchTitlesRoutes()
 
 	huma.Register(s.api, huma.Operation{
 		OperationID: "correct-history-event",
@@ -199,7 +320,8 @@ func historyError(err error) error {
 	switch {
 	case errors.Is(err, history.ErrInvalidDate), errors.Is(err, history.ErrFutureDate),
 		errors.Is(err, history.ErrInvalidTime), errors.Is(err, history.ErrNoCorrection),
-		errors.Is(err, history.ErrInvalidScope):
+		errors.Is(err, history.ErrInvalidScope), errors.Is(err, history.ErrInvalidEpisode),
+		errors.Is(err, history.ErrSpecialEpisode):
 		return huma.Error400BadRequest(err.Error())
 	default:
 		return huma.Error500InternalServerError("history operation failed")
@@ -393,6 +515,10 @@ func (s *Server) handleBatchHistory(ctx context.Context, in *BatchHistoryInput) 
 				return huma.Error400BadRequest("season_number is required for scope=season")
 			}
 		case history.ScopeAllReleased:
+		case history.ScopeUpToEpisode:
+			if in.Body.EpisodeID == "" {
+				return huma.Error400BadRequest("episode_id is required for scope=up_to_episode")
+			}
 		default:
 			return huma.Error400BadRequest("invalid batch scope")
 		}
@@ -444,7 +570,17 @@ func (s *Server) handleBatchHistory(ctx context.Context, in *BatchHistoryInput) 
 				}
 			}
 		}
-		req := history.BatchRequest{Scope: scope, EpisodeIDs: in.Body.EpisodeIDs, WatchedDate: m.Date}
+		if scope == history.ScopeUpToEpisode {
+			if _, ok := known[in.Body.EpisodeID]; !ok {
+				return huma.Error400BadRequest("episode " + in.Body.EpisodeID + " does not belong to title")
+			}
+		}
+		req := history.BatchRequest{
+			Scope:           scope,
+			EpisodeIDs:      in.Body.EpisodeIDs,
+			TargetEpisodeID: in.Body.EpisodeID,
+			WatchedDate:     m.Date,
+		}
 		if in.Body.SeasonNumber != nil {
 			req.SeasonNumber = int64(*in.Body.SeasonNumber)
 			if !seasonSeen {
@@ -462,16 +598,19 @@ func (s *Server) handleBatchHistory(ctx context.Context, in *BatchHistoryInput) 
 		}); err != nil {
 			return huma.Error500InternalServerError("failed to ensure library entry")
 		}
+		createdIDs := make([]string, 0, len(plan.ToMark))
 		for _, e := range plan.ToMark {
-			if _, err := s.insertEvent(ctx, q, sqlc.CreateWatchEventParams{
+			ev, err := s.insertEvent(ctx, q, sqlc.CreateWatchEventParams{
 				ProfileID:       pid,
 				TitleID:         title.ID,
 				EpisodeID:       sql.NullString{String: e.ID, Valid: true},
 				Source:          history.SourceManual,
 				CompletionState: "completed",
-			}, m, nowStr); err != nil {
+			}, m, nowStr)
+			if err != nil {
 				return err
 			}
+			createdIDs = append(createdIDs, ev.ID)
 		}
 		if len(plan.ToMark) > 0 {
 			if err := s.touchLibrary(ctx, q, in.ProfileID, title.ID, nowStr); err != nil {
@@ -485,11 +624,15 @@ func (s *Server) handleBatchHistory(ctx context.Context, in *BatchHistoryInput) 
 		out.Body.MarkedCount = len(plan.ToMark)
 		out.Body.AlreadyWatched = plan.AlreadyWatched
 		out.Body.SkippedUnreleased = plan.SkippedUnreleased
+		out.Body.CreatedEventIDs = createdIDs
 		out.Body.Library = lib
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(out.Body.CreatedEventIDs) > 0 {
+		out.Body.UndoBatchID = s.undoBatches.record(in.ProfileID, out.Body.CreatedEventIDs)
 	}
 	return out, nil
 }
@@ -605,4 +748,127 @@ func (s *Server) handleVoidHistory(ctx context.Context, in *DeleteHistoryInput) 
 		return nil, err
 	}
 	return nil, nil
+}
+
+func (s *Server) handleBatchVoidHistory(ctx context.Context, in *BatchVoidHistoryInput) (*BatchVoidHistoryOutput, error) {
+	if s.db == nil {
+		return nil, huma.Error500InternalServerError("database is not initialized")
+	}
+
+	undoBatchID := strings.TrimSpace(in.Body.UndoBatchID)
+	jobID := strings.TrimSpace(in.Body.JobID)
+	hasEventIDs := len(in.Body.EventIDs) > 0
+	hasUndoBatch := undoBatchID != ""
+	hasJobID := jobID != ""
+
+	sourceCount := 0
+	if hasEventIDs {
+		sourceCount++
+	}
+	if hasUndoBatch {
+		sourceCount++
+	}
+	if hasJobID {
+		sourceCount++
+	}
+	if sourceCount != 1 {
+		return nil, huma.Error400BadRequest("provide exactly one of event_ids, undo_batch_id, or job_id")
+	}
+
+	var rawIDs []string
+	if hasEventIDs {
+		rawIDs = in.Body.EventIDs
+	}
+
+	out := &BatchVoidHistoryOutput{}
+	err := s.db.WithWriteQueries(ctx, func(ctx context.Context, q *sqlc.Queries) error {
+		if _, err := s.authorizeProfile(ctx, q, in.ProfileID); err != nil {
+			return err
+		}
+
+		// Resolve server-side batch/job references after profile authorization so
+		// PIN-locked profiles cannot probe batch/job existence.
+		if hasUndoBatch {
+			ids, ok := s.undoBatches.get(in.ProfileID, undoBatchID)
+			if !ok {
+				return huma.Error404NotFound("undo batch not found")
+			}
+			rawIDs = ids
+		} else if hasJobID {
+			ids, err := s.batchTitlesEventIDsForUndo(in.ProfileID, jobID)
+			if err != nil {
+				return err
+			}
+			rawIDs = ids
+		}
+
+		// Deduplicate requested event IDs preserving order and rejecting empty strings.
+		seen := make(map[string]struct{}, len(rawIDs))
+		uniqueIDs := make([]string, 0, len(rawIDs))
+		for _, id := range rawIDs {
+			if id == "" {
+				return huma.Error400BadRequest("event_ids cannot contain empty strings")
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			uniqueIDs = append(uniqueIDs, id)
+		}
+
+		// Pass 1: validate every requested event before voiding anything so
+		// cross-profile probing or partial voids can never happen.
+		toVoid := make([]sqlc.WatchEvent, 0, len(uniqueIDs))
+		affectedTitles := make(map[string]struct{})
+		alreadyVoided := 0
+
+		for _, id := range uniqueIDs {
+			row, err := q.GetWatchEvent(ctx, id)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return huma.Error404NotFound("watch event not found")
+				}
+				return huma.Error500InternalServerError("failed to load watch event")
+			}
+			if !row.ProfileID.Valid || row.ProfileID.String != in.ProfileID {
+				return huma.Error404NotFound("watch event not found")
+			}
+			switch history.StateOf(nullStr(row.SupersededByID), nullStr(row.VoidedAt)) {
+			case history.StateVoided:
+				alreadyVoided++
+			case history.StateSuperseded:
+				return huma.Error409Conflict("watch event was superseded by a correction; void the replacement row instead")
+			default:
+				toVoid = append(toVoid, row)
+				affectedTitles[row.TitleID] = struct{}{}
+			}
+		}
+
+		// Pass 2: apply append-only voided_at tombstones and touch affected library entries.
+		nowStr := s.clock().UTC().Format(time.RFC3339)
+		for _, row := range toVoid {
+			if err := q.VoidWatchEvent(ctx, sqlc.VoidWatchEventParams{
+				VoidedAt: sql.NullString{String: nowStr, Valid: true},
+				ID:       row.ID,
+			}); err != nil {
+				return huma.Error500InternalServerError("failed to void watch event")
+			}
+		}
+		for titleID := range affectedTitles {
+			if err := s.touchLibrary(ctx, q, in.ProfileID, titleID, nowStr); err != nil {
+				return err
+			}
+		}
+
+		out.Body.VoidedCount = len(toVoid)
+		out.Body.AlreadyVoidedCount = alreadyVoided
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if hasJobID {
+		s.markBatchTitlesUndone(in.ProfileID, jobID)
+	}
+	return out, nil
 }

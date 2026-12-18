@@ -121,6 +121,10 @@
       "BatchHistoryInputBody": {
         "additionalProperties": false,
         "properties": {
+          "episode_id": {
+            "description": "Target regular-season episode ID for scope=up_to_episode",
+            "type": "string"
+          },
           "episode_ids": {
             "items": {
               "type": "string"
@@ -132,11 +136,12 @@
             ]
           },
           "scope": {
-            "description": "selected: episode_ids; season: released episodes of season_number; all_released: every released regular episode",
+            "description": "selected: episode_ids; season: released episodes of season_number; all_released: every released regular episode; up_to_episode: released regular episodes from S1E1 through episode_id inclusive",
             "enum": [
               "selected",
               "season",
-              "all_released"
+              "all_released",
+              "up_to_episode"
             ],
             "type": "string"
           },
@@ -150,7 +155,7 @@
             "type": "string"
           },
           "watched_date": {
-            "description": "Date-only viewing for all new events; defaults to today. Season and all_released include only episodes aired by this date.",
+            "description": "Date-only viewing for all new events; defaults to today. Season, all_released, and up_to_episode include only episodes aired by this date.",
             "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
             "type": "string"
           }
@@ -169,6 +174,16 @@
             "format": "int64",
             "type": "integer"
           },
+          "created_event_ids": {
+            "description": "IDs of newly created watch events (for one-click undo)",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "library": {
             "$ref": "#/components/schemas/LibraryItemDTO"
           },
@@ -178,16 +193,262 @@
             "type": "integer"
           },
           "skipped_unreleased_count": {
-            "description": "Episodes skipped by season/all_released because they had not aired by the viewing date",
+            "description": "Episodes skipped by season/all_released/up_to_episode because they had not aired by the viewing date",
             "format": "int64",
             "type": "integer"
+          },
+          "undo_batch_id": {
+            "description": "Server-side undo batch reference supporting atomic undo for batches of any size",
+            "type": "string"
           }
         },
         "required": [
           "marked_count",
           "already_watched_count",
           "skipped_unreleased_count",
+          "created_event_ids",
           "library"
+        ],
+        "type": "object"
+      },
+      "BatchTitleResultDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "already_watched_events": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "marked_events": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "skipped_unreleased": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "marked",
+              "already_watched",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "target_key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "title_id": {
+            "type": "string"
+          },
+          "tmdb_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target_key",
+          "status",
+          "marked_events"
+        ],
+        "type": "object"
+      },
+      "BatchTitleTargetInput": {
+        "additionalProperties": false,
+        "properties": {
+          "media_type": {
+            "description": "TMDB media type (movie or tv) when targeting by tmdb_id",
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "type": "string"
+          },
+          "title_id": {
+            "description": "Local media_titles UUID (mutually exclusive with media_type + tmdb_id)",
+            "type": "string"
+          },
+          "tmdb_id": {
+            "description": "TMDB numeric ID when title is not yet persisted locally",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "BatchTitlesInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "targets": {
+            "description": "Mixed list of local title IDs or TMDB references to mark watched",
+            "items": {
+              "$ref": "#/components/schemas/BatchTitleTargetInput"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "watched_date": {
+            "description": "Date-only viewing (YYYY-MM-DD); defaults to today in the configured timezone",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "targets"
+        ],
+        "type": "object"
+      },
+      "BatchTitlesJobDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "already_watched_titles": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "completed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_event_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "current_phase": {
+            "type": "string"
+          },
+          "current_title": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "failed_titles": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "marked_events": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "marked_titles": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BatchTitleResultDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "idle",
+              "running",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "undone": {
+            "type": "boolean"
+          },
+          "watched_date": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "profile_id",
+          "status",
+          "total",
+          "completed",
+          "marked_titles",
+          "already_watched_titles",
+          "failed_titles",
+          "marked_events",
+          "created_event_ids",
+          "results"
+        ],
+        "type": "object"
+      },
+      "BatchVoidHistoryInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "event_ids": {
+            "description": "Watch event IDs belonging to this profile to void (mutually exclusive with undo_batch_id and job_id)",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2000,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "job_id": {
+            "description": "Completed batch-titles job ID owned by this profile (supports \u003e2000 events atomically)",
+            "type": "string"
+          },
+          "undo_batch_id": {
+            "description": "Server-side undo batch ID returned by POST /history/batch (supports \u003e2000 events atomically)",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BatchVoidHistoryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "already_voided_count": {
+            "description": "Watch events that were already voided (idempotent)",
+            "format": "int64",
+            "type": "integer"
+          },
+          "voided_count": {
+            "description": "Active watch events newly voided",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "voided_count",
+          "already_voided_count"
         ],
         "type": "object"
       },
@@ -6062,7 +6323,213 @@
             "description": "Error"
           }
         },
-        "summary": "Mark selected episodes, a season, or all released episodes watched",
+        "summary": "Mark selected episodes, a season, all released episodes, or up to an episode watched",
+        "tags": [
+          "History"
+        ]
+      }
+    },
+    "/api/profiles/{id}/history/batch-titles": {
+      "post": {
+        "description": "Accepts a mixed list of local title IDs and TMDB references, sequentially resolves metadata and hydrates unhydrated TV seasons, and idempotently marks movies and released regular TV episodes watched.",
+        "operationId": "start-batch-titles-history",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchTitlesInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchTitlesJobDTO"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start async bulk mark-as-watched job for multiple titles",
+        "tags": [
+          "History"
+        ]
+      }
+    },
+    "/api/profiles/{id}/history/batch-titles/status": {
+      "get": {
+        "description": "Returns the latest running or completed bulk mark-as-watched job for the profile, or an idle status if none exists.",
+        "operationId": "get-batch-titles-status",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchTitlesJobDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get latest bulk mark-as-watched job status for a profile",
+        "tags": [
+          "History"
+        ]
+      }
+    },
+    "/api/profiles/{id}/history/batch-titles/{jobId}": {
+      "get": {
+        "description": "Returns progress and results for a specific bulk mark-as-watched job owned by the profile. Returns 404 if unknown or owned by another profile.",
+        "operationId": "get-batch-titles-job",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Batch titles job ID",
+            "in": "path",
+            "name": "jobId",
+            "required": true,
+            "schema": {
+              "description": "Batch titles job ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchTitlesJobDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a specific bulk mark-as-watched job by ID",
+        "tags": [
+          "History"
+        ]
+      }
+    },
+    "/api/profiles/{id}/history/batch-void": {
+      "post": {
+        "description": "Atomically verifies profile ownership of every requested event ID inside a single BEGIN IMMEDIATE transaction before setting voided_at tombstones. Rejects missing or other-profile events with 404 and superseded events with 409; already-voided events are idempotent.",
+        "operationId": "batch-void-history-events",
+        "parameters": [
+          {
+            "description": "Profile ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Profile ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchVoidHistoryInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchVoidHistoryOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Void multiple watch events (append-only undo)",
         "tags": [
           "History"
         ]

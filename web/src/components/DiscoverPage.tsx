@@ -7,12 +7,22 @@ import {
   fetchPosterStatuses,
   searchCatalog,
   type AvailabilityOffer,
+  type BatchTitleTarget,
   type DiscoverItem,
   type DiscoverParams,
   type DiscoverResponse,
   type PosterStatusItem,
   type SearchResponse,
 } from '../api/client';
+import { useActiveProfileId } from '../hooks/useLibrary';
+import { useBulkTitlesJob } from '../hooks/useBulkTitlesJob';
+import { useOffline } from '../offline/connection';
+import {
+  BulkActionBar,
+  BulkJobStatusBanner,
+  BulkSelectionToolbar,
+  SelectionCheckBadge,
+} from './BulkMarkControls';
 
 // 18 polls x 1s = 18s bounded window to accommodate queued downloads + 10s image timeout.
 const MAX_POSTER_REFRESH_POLLS = 18;
@@ -117,10 +127,42 @@ function AvailabilityBadges({ item }: { item: DiscoverItem }) {
   );
 }
 
+function catalogTargetFor(item: {
+  id?: string;
+  type: string;
+  tmdb_id?: number;
+}): { key: string; target: BatchTitleTarget } | null {
+  if (item.id && !item.id.startsWith('tmdb:')) {
+    return { key: `title:${item.id}`, target: { title_id: item.id } };
+  }
+  if (item.tmdb_id && (item.type === 'movie' || item.type === 'tv')) {
+    return {
+      key: `tmdb:${item.type}:${item.tmdb_id}`,
+      target: { media_type: item.type, tmdb_id: item.tmdb_id },
+    };
+  }
+  return null;
+}
+
 export function DiscoverPage() {
   const queryClient = useQueryClient();
+  const offline = useOffline();
+  const profileId = useActiveProfileId();
   const [inputValue, setInputValue] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
+
+  // Multi-select bulk mark-as-watched state (shared across Discover and Search modes).
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedTargets, setSelectedTargets] = useState<Record<string, BatchTitleTarget>>({});
+  const [watchedDate, setWatchedDate] = useState<string>('');
+  const bulkJob = useBulkTitlesJob(profileId);
+
+  // Scope multi-select state strictly to the active profile.
+  useEffect(() => {
+    setSelectMode(false);
+    setSelectedTargets({});
+    setWatchedDate('');
+  }, [profileId]);
 
   // Discover filter state
   const [entitledOnly, setEntitledOnly] = useState<boolean>(true);
@@ -437,6 +479,62 @@ export function DiscoverPage() {
   }
 
   const activeRegion = searchData?.region ?? discoverData?.region;
+  const visibleCatalogItems = isSearchMode
+    ? searchResults
+    : [...discoverResults, ...discoverUnverifiedOrStale];
+  const selectedTargetList = Object.values(selectedTargets);
+
+  function toggleSelectMode() {
+    setSelectMode((prev) => {
+      if (prev) {
+        setSelectedTargets({});
+      }
+      return !prev;
+    });
+  }
+
+  function toggleCatalogItem(item: { id?: string; type: string; tmdb_id?: number }) {
+    const entry = catalogTargetFor(item);
+    if (!entry) {
+      return;
+    }
+    setSelectedTargets((prev) => {
+      const next = { ...prev };
+      if (next[entry.key]) {
+        delete next[entry.key];
+      } else if (Object.keys(next).length < 100) {
+        next[entry.key] = entry.target;
+      }
+      return next;
+    });
+  }
+
+  function selectVisibleCatalogItems() {
+    setSelectedTargets((prev) => {
+      const next = { ...prev };
+      for (const item of visibleCatalogItems) {
+        if (Object.keys(next).length >= 100) {
+          break;
+        }
+        const entry = catalogTargetFor(item);
+        if (entry) {
+          next[entry.key] = entry.target;
+        }
+      }
+      return next;
+    });
+  }
+
+  async function handleBulkMarkWatched() {
+    if (selectedTargetList.length === 0) {
+      return;
+    }
+    const started = await bulkJob.start(selectedTargetList, watchedDate);
+    if (started) {
+      setSelectedTargets({});
+      setSelectMode(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -448,11 +546,24 @@ export function DiscoverPage() {
               Search in English, Korean (e.g. 오징어 게임, 킹덤), or browse titles included with your active subscriptions.
             </p>
           </div>
-          {activeRegion && (
-            <span className="rounded-full border border-slate-700 bg-slate-800/70 px-2.5 py-0.5 text-xs text-slate-300">
-              Region: {activeRegion}
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {profileId && (
+              <BulkSelectionToolbar
+                selectMode={selectMode}
+                selectedCount={selectedTargetList.length}
+                visibleCount={visibleCatalogItems.length}
+                disabled={offline}
+                onToggleSelectMode={toggleSelectMode}
+                onSelectVisible={selectVisibleCatalogItems}
+                onClear={() => setSelectedTargets({})}
+              />
+            )}
+            {activeRegion && (
+              <span className="rounded-full border border-slate-700 bg-slate-800/70 px-2.5 py-0.5 text-xs text-slate-300">
+                Region: {activeRegion}
+              </span>
+            )}
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="mt-4 flex flex-col gap-3 sm:flex-row">
@@ -617,6 +728,8 @@ export function DiscoverPage() {
         </div>
       </section>
 
+      <BulkJobStatusBanner controller={bulkJob} />
+
       {/* Search mode results */}
       {isSearchMode && (
         <>
@@ -665,33 +778,34 @@ export function DiscoverPage() {
 
               {searchResults.length > 0 && (
                 <ul className="grid gap-4 md:grid-cols-2">
-                  {searchResults.map((hit) => (
-                    <li key={hit.id}>
-                      <Link
-                        to="/titles/$titleId"
-                        params={{ titleId: hit.id }}
-                        className="flex gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 transition hover:border-sky-500/50 hover:bg-slate-900"
-                      >
+                  {searchResults.map((hit) => {
+                    const targetEntry = catalogTargetFor(hit);
+                    const isSelected = Boolean(targetEntry && selectedTargets[targetEntry.key]);
+                    const cardContent = (
+                      <>
                         <PosterThumb
                           title={hit.title}
                           posterUrl={hit.poster_url}
                           posterPending={hit.poster_pending}
                         />
                         <div className="min-w-0 flex-1 space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium uppercase text-sky-300">
-                              {hit.type === 'tv' ? 'TV Series' : 'Movie'}
-                            </span>
-                            {hit.release_year && (
-                              <span className="text-xs text-slate-400">
-                                {hit.release_year}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium uppercase text-sky-300">
+                                {hit.type === 'tv' ? 'TV Series' : 'Movie'}
                               </span>
-                            )}
-                            {hit.vote_average != null && hit.vote_average > 0 && (
-                              <span className="text-xs text-amber-300">
-                                ★ {hit.vote_average.toFixed(1)}
-                              </span>
-                            )}
+                              {hit.release_year && (
+                                <span className="text-xs text-slate-400">
+                                  {hit.release_year}
+                                </span>
+                              )}
+                              {hit.vote_average != null && hit.vote_average > 0 && (
+                                <span className="text-xs text-amber-300">
+                                  ★ {hit.vote_average.toFixed(1)}
+                                </span>
+                              )}
+                            </div>
+                            {selectMode && <SelectionCheckBadge selected={isSelected} />}
                           </div>
 
                           <h3 className="truncate text-base font-semibold text-white">
@@ -718,9 +832,37 @@ export function DiscoverPage() {
                             </p>
                           )}
                         </div>
-                      </Link>
-                    </li>
-                  ))}
+                      </>
+                    );
+
+                    return (
+                      <li key={hit.id} data-testid="search-card">
+                        {selectMode ? (
+                          <button
+                            type="button"
+                            aria-pressed={isSelected}
+                            aria-label={`Select ${hit.title}`}
+                            onClick={() => toggleCatalogItem(hit)}
+                            className={`flex w-full gap-4 rounded-2xl border p-4 text-left transition ${
+                              isSelected
+                                ? 'border-sky-400/80 bg-sky-500/10 ring-2 ring-sky-400/60'
+                                : 'border-slate-800 bg-slate-900/60 hover:border-slate-600'
+                            }`}
+                          >
+                            {cardContent}
+                          </button>
+                        ) : (
+                          <Link
+                            to="/titles/$titleId"
+                            params={{ titleId: hit.id }}
+                            className="flex gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 transition hover:border-sky-500/50 hover:bg-slate-900"
+                          >
+                            {cardContent}
+                          </Link>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
 
@@ -798,43 +940,44 @@ export function DiscoverPage() {
                 <>
                   {discoverResults.length > 0 && (
                     <ul className="grid gap-4 md:grid-cols-2">
-                      {discoverResults.map((item) => (
-                        <li key={item.id} data-testid="discover-card">
-                          <Link
-                            to="/titles/$titleId"
-                            params={{ titleId: item.id }}
-                            className="flex gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 transition hover:border-sky-500/50 hover:bg-slate-900"
-                          >
+                      {discoverResults.map((item) => {
+                        const targetEntry = catalogTargetFor(item);
+                        const isSelected = Boolean(targetEntry && selectedTargets[targetEntry.key]);
+                        const cardContent = (
+                          <>
                             <PosterThumb
                               title={item.title}
                               posterUrl={item.poster_url}
                               posterPending={item.poster_pending}
                             />
                             <div className="min-w-0 flex-1 space-y-1.5">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium uppercase text-sky-300">
-                                  {item.type === 'tv' ? 'TV Series' : 'Movie'}
-                                </span>
-                                {item.release_year && (
-                                  <span className="text-xs text-slate-400">
-                                    {item.release_year}
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium uppercase text-sky-300">
+                                    {item.type === 'tv' ? 'TV Series' : 'Movie'}
                                   </span>
-                                )}
-                                {item.runtime_minutes && (
-                                  <span className="text-xs text-slate-400">
-                                    {item.runtime_minutes}m
-                                  </span>
-                                )}
-                                {item.episode_count && item.type === 'tv' && (
-                                  <span className="text-xs text-slate-400">
-                                    {item.episode_count} eps
-                                  </span>
-                                )}
-                                {item.vote_average != null && item.vote_average > 0 && (
-                                  <span className="text-xs text-amber-300">
-                                    ★ {item.vote_average.toFixed(1)}
-                                  </span>
-                                )}
+                                  {item.release_year && (
+                                    <span className="text-xs text-slate-400">
+                                      {item.release_year}
+                                    </span>
+                                  )}
+                                  {item.runtime_minutes && (
+                                    <span className="text-xs text-slate-400">
+                                      {item.runtime_minutes}m
+                                    </span>
+                                  )}
+                                  {item.episode_count && item.type === 'tv' && (
+                                    <span className="text-xs text-slate-400">
+                                      {item.episode_count} eps
+                                    </span>
+                                  )}
+                                  {item.vote_average != null && item.vote_average > 0 && (
+                                    <span className="text-xs text-amber-300">
+                                      ★ {item.vote_average.toFixed(1)}
+                                    </span>
+                                  )}
+                                </div>
+                                {selectMode && <SelectionCheckBadge selected={isSelected} />}
                               </div>
 
                               <h3 className="truncate text-base font-semibold text-white">
@@ -855,9 +998,36 @@ export function DiscoverPage() {
 
                               <AvailabilityBadges item={item} />
                             </div>
-                          </Link>
-                        </li>
-                      ))}
+                          </>
+                        );
+                        return (
+                          <li key={item.id} data-testid="discover-card">
+                            {selectMode ? (
+                              <button
+                                type="button"
+                                aria-pressed={isSelected}
+                                aria-label={`Select ${item.title}`}
+                                onClick={() => toggleCatalogItem(item)}
+                                className={`flex w-full gap-4 rounded-2xl border p-4 text-left transition ${
+                                  isSelected
+                                    ? 'border-sky-400/80 bg-sky-500/10 ring-2 ring-sky-400/60'
+                                    : 'border-slate-800 bg-slate-900/60 hover:border-slate-600'
+                                }`}
+                              >
+                                {cardContent}
+                              </button>
+                            ) : (
+                              <Link
+                                to="/titles/$titleId"
+                                params={{ titleId: item.id }}
+                                className="flex gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 transition hover:border-sky-500/50 hover:bg-slate-900"
+                              >
+                                {cardContent}
+                              </Link>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
 
@@ -870,42 +1040,72 @@ export function DiscoverPage() {
                         Stale or unverified availability (open title to refresh)
                       </h3>
                       <ul className="grid gap-4 md:grid-cols-2">
-                        {discoverUnverifiedOrStale.map((item) => (
-                          <li key={item.id} data-testid="discover-stale-card">
-                            <Link
-                              to="/titles/$titleId"
-                              params={{ titleId: item.id }}
-                              className="flex gap-4 rounded-2xl border border-amber-500/30 bg-slate-900/50 p-4 transition hover:border-amber-400/60 hover:bg-slate-900"
-                            >
+                        {discoverUnverifiedOrStale.map((item) => {
+                          const targetEntry = catalogTargetFor(item);
+                          const isSelected = Boolean(
+                            targetEntry && selectedTargets[targetEntry.key],
+                          );
+                          const cardContent = (
+                            <>
                               <PosterThumb
                                 title={item.title}
                                 posterUrl={item.poster_url}
                                 posterPending={item.poster_pending}
                               />
                               <div className="min-w-0 flex-1 space-y-1.5">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium uppercase text-sky-300">
-                                    {item.type === 'tv' ? 'TV Series' : 'Movie'}
-                                  </span>
-                                  {item.release_year && (
-                                    <span className="text-xs text-slate-400">
-                                      {item.release_year}
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium uppercase text-sky-300">
+                                      {item.type === 'tv' ? 'TV Series' : 'Movie'}
                                     </span>
-                                  )}
-                                  {item.vote_average != null && item.vote_average > 0 && (
-                                    <span className="text-xs text-amber-300">
-                                      ★ {item.vote_average.toFixed(1)}
-                                    </span>
-                                  )}
+                                    {item.release_year && (
+                                      <span className="text-xs text-slate-400">
+                                        {item.release_year}
+                                      </span>
+                                    )}
+                                    {item.vote_average != null && item.vote_average > 0 && (
+                                      <span className="text-xs text-amber-300">
+                                        ★ {item.vote_average.toFixed(1)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {selectMode && <SelectionCheckBadge selected={isSelected} />}
                                 </div>
                                 <h4 className="truncate text-base font-semibold text-white">
                                   {item.title}
                                 </h4>
                                 <AvailabilityBadges item={item} />
                               </div>
-                            </Link>
-                          </li>
-                        ))}
+                            </>
+                          );
+                          return (
+                            <li key={item.id} data-testid="discover-stale-card">
+                              {selectMode ? (
+                                <button
+                                  type="button"
+                                  aria-pressed={isSelected}
+                                  aria-label={`Select ${item.title}`}
+                                  onClick={() => toggleCatalogItem(item)}
+                                  className={`flex w-full gap-4 rounded-2xl border p-4 text-left transition ${
+                                    isSelected
+                                      ? 'border-sky-400/80 bg-sky-500/10 ring-2 ring-sky-400/60'
+                                      : 'border-amber-500/30 bg-slate-900/50 hover:border-amber-400/60'
+                                  }`}
+                                >
+                                  {cardContent}
+                                </button>
+                              ) : (
+                                <Link
+                                  to="/titles/$titleId"
+                                  params={{ titleId: item.id }}
+                                  className="flex gap-4 rounded-2xl border border-amber-500/30 bg-slate-900/50 p-4 transition hover:border-amber-400/60 hover:bg-slate-900"
+                                >
+                                  {cardContent}
+                                </Link>
+                              )}
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   )}
@@ -919,6 +1119,18 @@ export function DiscoverPage() {
             </section>
           )}
         </>
+      )}
+
+      {selectMode && profileId && (
+        <BulkActionBar
+          selectedCount={selectedTargetList.length}
+          watchedDate={watchedDate}
+          onWatchedDateChange={setWatchedDate}
+          disabled={offline}
+          running={bulkJob.isRunning || bulkJob.isStarting}
+          onMarkWatched={() => void handleBulkMarkWatched()}
+          onClear={() => setSelectedTargets({})}
+        />
       )}
     </div>
   );
