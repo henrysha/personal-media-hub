@@ -117,6 +117,7 @@ type Server struct {
 	operationsClosed bool
 	operationWG      sync.WaitGroup
 	syncAll          syncAllManager
+	batchTitles      batchTitlesManager
 }
 
 // HealthOutput is the response envelope for GET /api/health.

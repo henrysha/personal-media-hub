@@ -89,6 +89,8 @@ func TestPlanBatch(t *testing.T) {
 		{"season marks released only", BatchRequest{Scope: ScopeSeason, SeasonNumber: 2, WatchedDate: today}, []string{"s2e1"}, 0, 2},
 		{"season 0 only when asked", BatchRequest{Scope: ScopeSeason, SeasonNumber: 0, WatchedDate: today}, []string{"sp"}, 0, 0},
 		{"selected honors ids, even unreleased, and skips watched", BatchRequest{Scope: ScopeSelected, EpisodeIDs: []string{"s1e1", "s2e2"}, WatchedDate: today}, []string{"s2e2"}, 1, 0},
+		{"up_to_episode marks S1E1 through target inclusive across seasons, skipping specials/watched/unreleased", BatchRequest{Scope: ScopeUpToEpisode, TargetEpisodeID: "s2e2", WatchedDate: today}, []string{"s1e2", "s2e1"}, 1, 1},
+		{"up_to_episode stops at target boundary", BatchRequest{Scope: ScopeUpToEpisode, TargetEpisodeID: "s1e2", WatchedDate: today}, []string{"s1e2"}, 1, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,5 +114,11 @@ func TestPlanBatch(t *testing.T) {
 	}
 	if _, err := PlanBatch(eps, BatchRequest{Scope: "bogus"}); !errors.Is(err, ErrInvalidScope) {
 		t.Errorf("err = %v, want ErrInvalidScope", err)
+	}
+	if _, err := PlanBatch(eps, BatchRequest{Scope: ScopeUpToEpisode, TargetEpisodeID: "sp", WatchedDate: today}); !errors.Is(err, ErrSpecialEpisode) {
+		t.Errorf("err = %v, want ErrSpecialEpisode", err)
+	}
+	if _, err := PlanBatch(eps, BatchRequest{Scope: ScopeUpToEpisode, TargetEpisodeID: "missing", WatchedDate: today}); !errors.Is(err, ErrInvalidEpisode) {
+		t.Errorf("err = %v, want ErrInvalidEpisode", err)
 	}
 }

@@ -37,11 +37,13 @@ const (
 const DateLayout = "2006-01-02"
 
 var (
-	ErrInvalidDate  = errors.New("watched_date must be YYYY-MM-DD")
-	ErrFutureDate   = errors.New("watched date cannot be in the future")
-	ErrInvalidTime  = errors.New("watched_at must be an RFC3339 timestamp")
-	ErrNoCorrection = errors.New("a correction needs watched_date or watched_at")
-	ErrInvalidScope = errors.New("invalid batch scope")
+	ErrInvalidDate    = errors.New("watched_date must be YYYY-MM-DD")
+	ErrFutureDate     = errors.New("watched date cannot be in the future")
+	ErrInvalidTime    = errors.New("watched_at must be an RFC3339 timestamp")
+	ErrNoCorrection   = errors.New("a correction needs watched_date or watched_at")
+	ErrInvalidScope   = errors.New("invalid batch scope")
+	ErrInvalidEpisode = errors.New("target episode not found")
+	ErrSpecialEpisode = errors.New("up_to_episode cannot target season 0 specials")
 )
 
 // PrecisionOf returns the precision for a row.
@@ -121,6 +123,7 @@ const (
 	ScopeSelected    = "selected"
 	ScopeSeason      = "season"
 	ScopeAllReleased = "all_released"
+	ScopeUpToEpisode = "up_to_episode"
 )
 
 // Episode is a catalog episode for batch planning.
@@ -138,10 +141,11 @@ func (e Episode) releasedBy(date string) bool {
 
 // BatchRequest describes a batch marking request.
 type BatchRequest struct {
-	Scope        string
-	EpisodeIDs   []string
-	SeasonNumber int64
-	WatchedDate  string
+	Scope           string
+	EpisodeIDs      []string
+	TargetEpisodeID string
+	SeasonNumber    int64
+	WatchedDate     string
 }
 
 // BatchPlan is the outcome of planning: episodes to insert events for, and
@@ -158,6 +162,8 @@ type BatchPlan struct {
 //   - selected: exactly the requested ids (any air date; the user asserts it).
 //   - season: episodes of the season released by WatchedDate (including season 0).
 //   - all_released: regular (season > 0) episodes released by WatchedDate.
+//   - up_to_episode: regular (season > 0) episodes ordered by (season, episode)
+//     from S1E1 through TargetEpisodeID inclusive, released by WatchedDate.
 func PlanBatch(eps []Episode, req BatchRequest) (BatchPlan, error) {
 	var plan BatchPlan
 	sorted := append([]Episode(nil), eps...)
@@ -169,6 +175,7 @@ func PlanBatch(eps []Episode, req BatchRequest) (BatchPlan, error) {
 	})
 
 	var want map[string]struct{}
+	var targetEp *Episode
 	switch req.Scope {
 	case ScopeSelected:
 		want = make(map[string]struct{}, len(req.EpisodeIDs))
@@ -176,6 +183,20 @@ func PlanBatch(eps []Episode, req BatchRequest) (BatchPlan, error) {
 			want[id] = struct{}{}
 		}
 	case ScopeSeason, ScopeAllReleased:
+	case ScopeUpToEpisode:
+		for i := range sorted {
+			if sorted[i].ID == req.TargetEpisodeID {
+				ep := sorted[i]
+				targetEp = &ep
+				break
+			}
+		}
+		if targetEp == nil {
+			return plan, ErrInvalidEpisode
+		}
+		if targetEp.SeasonNumber <= 0 {
+			return plan, ErrSpecialEpisode
+		}
 	default:
 		return plan, fmt.Errorf("%w: %q", ErrInvalidScope, req.Scope)
 	}
@@ -196,6 +217,18 @@ func PlanBatch(eps []Episode, req BatchRequest) (BatchPlan, error) {
 			}
 		case ScopeAllReleased:
 			if e.SeasonNumber <= 0 {
+				continue
+			}
+			if !e.releasedBy(req.WatchedDate) {
+				plan.SkippedUnreleased++
+				continue
+			}
+		case ScopeUpToEpisode:
+			if e.SeasonNumber <= 0 {
+				continue
+			}
+			if e.SeasonNumber > targetEp.SeasonNumber ||
+				(e.SeasonNumber == targetEp.SeasonNumber && e.EpisodeNumber > targetEp.EpisodeNumber) {
 				continue
 			}
 			if !e.releasedBy(req.WatchedDate) {

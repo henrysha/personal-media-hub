@@ -498,10 +498,90 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Mark selected episodes, a season, or all released episodes watched
+         * Mark selected episodes, a season, all released episodes, or up to an episode watched
          * @description Single BEGIN IMMEDIATE transaction; idempotent: episodes that already have an active completed event are skipped. Season 0 specials are only marked when explicitly selected or requested as the season.
          */
         post: operations["batch-history-events"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}/history/batch-titles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start async bulk mark-as-watched job for multiple titles
+         * @description Accepts a mixed list of local title IDs and TMDB references, sequentially resolves metadata and hydrates unhydrated TV seasons, and idempotently marks movies and released regular TV episodes watched.
+         */
+        post: operations["start-batch-titles-history"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}/history/batch-titles/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get latest bulk mark-as-watched job status for a profile
+         * @description Returns the latest running or completed bulk mark-as-watched job for the profile, or an idle status if none exists.
+         */
+        get: operations["get-batch-titles-status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}/history/batch-titles/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a specific bulk mark-as-watched job by ID
+         * @description Returns progress and results for a specific bulk mark-as-watched job owned by the profile. Returns 404 if unknown or owned by another profile.
+         */
+        get: operations["get-batch-titles-job"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profiles/{id}/history/batch-void": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Void multiple watch events (append-only undo)
+         * @description Atomically verifies profile ownership of every requested event ID inside a single BEGIN IMMEDIATE transaction before setting voided_at tombstones. Rejects missing or other-profile events with 404 and superseded events with 409; already-voided events are idempotent.
+         */
+        post: operations["batch-void-history-events"];
         delete?: never;
         options?: never;
         head?: never;
@@ -903,16 +983,18 @@ export interface components {
             tmdb_provider_id: number;
         };
         BatchHistoryInputBody: {
+            /** @description Target regular-season episode ID for scope=up_to_episode */
+            episode_id?: string;
             episode_ids?: string[] | null;
             /**
-             * @description selected: episode_ids; season: released episodes of season_number; all_released: every released regular episode
+             * @description selected: episode_ids; season: released episodes of season_number; all_released: every released regular episode; up_to_episode: released regular episodes from S1E1 through episode_id inclusive
              * @enum {string}
              */
-            scope: "selected" | "season" | "all_released";
+            scope: "selected" | "season" | "all_released" | "up_to_episode";
             /** Format: int64 */
             season_number?: number;
             title_id: string;
-            /** @description Date-only viewing for all new events; defaults to today. Season and all_released include only episodes aired by this date. */
+            /** @description Date-only viewing for all new events; defaults to today. Season, all_released, and up_to_episode include only episodes aired by this date. */
             watched_date?: string;
         };
         BatchHistoryOutputBody: {
@@ -921,6 +1003,8 @@ export interface components {
              * @description Episodes skipped because an active completed event already exists
              */
             already_watched_count: number;
+            /** @description IDs of newly created watch events (for one-click undo) */
+            created_event_ids: string[] | null;
             library: components["schemas"]["LibraryItemDTO"];
             /**
              * Format: int64
@@ -929,9 +1013,87 @@ export interface components {
             marked_count: number;
             /**
              * Format: int64
-             * @description Episodes skipped by season/all_released because they had not aired by the viewing date
+             * @description Episodes skipped by season/all_released/up_to_episode because they had not aired by the viewing date
              */
             skipped_unreleased_count: number;
+        };
+        BatchTitleResultDTO: {
+            /** Format: int64 */
+            already_watched_events?: number;
+            error?: string;
+            /** Format: int64 */
+            marked_events: number;
+            media_type?: string;
+            /** Format: int64 */
+            skipped_unreleased?: number;
+            /** @enum {string} */
+            status: "marked" | "already_watched" | "failed";
+            target_key: string;
+            title?: string;
+            title_id?: string;
+            /** Format: int64 */
+            tmdb_id?: number;
+        };
+        BatchTitleTargetInput: {
+            /**
+             * @description TMDB media type (movie or tv) when targeting by tmdb_id
+             * @enum {string}
+             */
+            media_type?: "movie" | "tv";
+            /** @description Local media_titles UUID (mutually exclusive with media_type + tmdb_id) */
+            title_id?: string;
+            /**
+             * Format: int64
+             * @description TMDB numeric ID when title is not yet persisted locally
+             */
+            tmdb_id?: number;
+        };
+        BatchTitlesInputBody: {
+            /** @description Mixed list of local title IDs or TMDB references to mark watched */
+            targets: components["schemas"]["BatchTitleTargetInput"][] | null;
+            /** @description Date-only viewing (YYYY-MM-DD); defaults to today in the configured timezone */
+            watched_date?: string;
+        };
+        BatchTitlesJobDTO: {
+            /** Format: int64 */
+            already_watched_titles: number;
+            /** Format: int64 */
+            completed: number;
+            created_event_ids: string[] | null;
+            current_phase?: string;
+            current_title?: string;
+            /** Format: int64 */
+            failed_titles: number;
+            finished_at?: string;
+            job_id: string;
+            /** Format: int64 */
+            marked_events: number;
+            /** Format: int64 */
+            marked_titles: number;
+            profile_id: string;
+            results: components["schemas"]["BatchTitleResultDTO"][] | null;
+            started_at?: string;
+            /** @enum {string} */
+            status: "idle" | "running" | "completed";
+            /** Format: int64 */
+            total: number;
+            watched_date?: string;
+        };
+        BatchVoidHistoryInputBody: {
+            /** @description Watch event IDs belonging to this profile to void */
+            event_ids: string[] | null;
+        };
+        BatchVoidHistoryOutputBody: {
+            /**
+             * Format: int64
+             * @description Watch events that were already voided (idempotent)
+             */
+            already_voided_count: number;
+            /**
+             * Format: int64
+             * @description Active watch events newly voided
+             */
+            voided_count: number;
         };
         ChangePasswordInputBody: {
             /** @description Current household password */
@@ -3348,6 +3510,144 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BatchHistoryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "start-batch-titles-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchTitlesInputBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchTitlesJobDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-batch-titles-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchTitlesJobDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-batch-titles-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+                /** @description Batch titles job ID */
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchTitlesJobDTO"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "batch-void-history-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchVoidHistoryInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchVoidHistoryOutputBody"];
                 };
             };
             /** @description Error */

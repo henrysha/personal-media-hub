@@ -5,18 +5,22 @@ import { Link } from '@tanstack/react-router';
 import {
   ApiError,
   batchHistory,
+  batchVoidHistory,
   createHistoryEvent,
   getLibraryEntry,
   getTitleDetails,
   putLibraryEntry,
   type AvailabilityOffer,
   type BatchHistoryBody,
+  type BatchHistoryResponse,
   type LibraryItem,
   type PutLibraryBody,
   type SeasonGroup,
   type TitleDetail,
 } from '../api/client';
 import { useActiveProfileId, useInvalidateTracking } from '../hooks/useLibrary';
+import { localTodayISO } from '../hooks/useBulkTitlesJob';
+import { BulkUndoBanner } from './BulkMarkControls';
 import { ErrorAlert, STATUS_LABELS, StatusBadge, errorMessage, progressSummary } from './libraryUi';
 
 function isSafeHTTPSLink(url?: string): url is string {
@@ -140,6 +144,7 @@ function SeasonAccordion({
   onMarkEpisode,
   onMarkSelected,
   onMarkSeason,
+  onMarkUpToEpisode,
 }: {
   seasons: SeasonGroup[];
   watchedIds: Set<string>;
@@ -149,6 +154,7 @@ function SeasonAccordion({
   onMarkEpisode: (episodeId: string) => void;
   onMarkSelected: (episodeIds: string[]) => void;
   onMarkSeason: (seasonNumber: number) => void;
+  onMarkUpToEpisode: (episodeId: string) => void;
 }) {
   const [openSeasons, setOpenSeasons] = useState<Record<number, boolean>>(() =>
     seasons.length > 0 ? { [seasons[0].season_number]: true } : {},
@@ -162,28 +168,67 @@ function SeasonAccordion({
     setOpenSeasons((prev) => ({ ...prev, [seasonNum]: !prev[seasonNum] }));
   }
 
+  function toggleSeasonSelection(episodes: SeasonGroup['episodes'], selectAll: boolean) {
+    setSelection((previous) => {
+      const next = { ...previous };
+      const unwatched = (episodes ?? []).filter((ep) => !watchedIds.has(ep.id));
+      if (!selectAll) {
+        for (const ep of unwatched) {
+          delete next[ep.id];
+        }
+        return next;
+      }
+      let count = Object.values(next).filter(Boolean).length;
+      for (const ep of unwatched) {
+        if (!next[ep.id]) {
+          if (count >= 2000) {
+            break;
+          }
+          next[ep.id] = true;
+          count += 1;
+        }
+      }
+      return next;
+    });
+  }
+
   return (
     <div className="space-y-3">
       {canMark && selected.length > 0 && (
-        <button
-          type="button"
-          disabled={pending || selected.length > 2000}
-          onClick={() => onMarkSelected(selected.map((episode) => episode.id))}
-          className="rounded-lg border border-sky-400/40 px-3 py-1.5 text-sm text-sky-200 disabled:opacity-50"
-        >
-          Mark selected watched ({selected.length})
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={pending || selected.length > 2000}
+            onClick={() => onMarkSelected(selected.map((episode) => episode.id))}
+            className="rounded-lg border border-sky-400/40 px-3 py-1.5 text-sm text-sky-200 disabled:opacity-50"
+          >
+            Mark selected watched ({selected.length})
+          </button>
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => setSelection({})}
+            className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
+          >
+            Clear selection
+          </button>
+        </div>
       )}
       {seasons.map((season) => {
         const isOpen = Boolean(openSeasons[season.season_number]);
         const episodes = season.episodes ?? [];
-        const watchedCount = episodes.filter((ep) => watchedIds.has(ep.id)).length;
+        const unwatchedEpisodes = episodes.filter((ep) => !watchedIds.has(ep.id));
+        const watchedCount = episodes.length - unwatchedEpisodes.length;
+        const allSeasonSelected =
+          unwatchedEpisodes.length > 0 &&
+          unwatchedEpisodes.every((ep) => Boolean(selection[ep.id]));
+        const isRegularSeason = season.season_number > 0;
         return (
           <div
             key={season.season_number}
             className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950/60"
           >
-            <div className="flex items-center justify-between gap-2 pr-3 hover:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-3 hover:bg-slate-900">
               <button
                 type="button"
                 aria-expanded={isOpen}
@@ -200,15 +245,32 @@ function SeasonAccordion({
                 </span>
               </button>
               {canMark && (
-                <button
-                  type="button"
-                  disabled={pending || !hydrated}
-                  onClick={() => onMarkSeason(season.season_number)}
-                  aria-label={`Mark season ${season.season_number} watched`}
-                  className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-200 transition hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-50"
-                >
-                  Mark season watched
-                </button>
+                <div className="flex flex-wrap items-center gap-2 py-2 pl-4 sm:py-0 sm:pl-0">
+                  {unwatchedEpisodes.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => toggleSeasonSelection(episodes, !allSeasonSelected)}
+                      aria-label={
+                        allSeasonSelected
+                          ? `Clear season ${season.season_number} selection`
+                          : `Select all unwatched in season ${season.season_number}`
+                      }
+                      className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 transition hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-50"
+                    >
+                      {allSeasonSelected ? 'Clear' : 'Select all'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={pending || !hydrated}
+                    onClick={() => onMarkSeason(season.season_number)}
+                    aria-label={`Mark season ${season.season_number} watched`}
+                    className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-200 transition hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-50"
+                  >
+                    Mark season watched
+                  </button>
+                </div>
               )}
             </div>
             {isOpen && (
@@ -239,10 +301,21 @@ function SeasonAccordion({
                         </span>
                         <span className="text-slate-100">{ep.name || 'Untitled'}</span>
                       </div>
-                      <div className="flex items-center gap-3 text-xs text-slate-400">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
                         {ep.air_date && <span>{ep.air_date}</span>}
                         {ep.runtime_minutes != null && ep.runtime_minutes > 0 && (
                           <span>{ep.runtime_minutes}m</span>
+                        )}
+                        {canMark && isRegularSeason && (
+                          <button
+                            type="button"
+                            disabled={pending || !hydrated}
+                            onClick={() => onMarkUpToEpisode(ep.id)}
+                            aria-label={`Mark watched up to S${season.season_number}E${ep.episode_number}`}
+                            className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 transition hover:border-emerald-400/50 hover:text-emerald-200 disabled:opacity-50"
+                          >
+                            Mark watched up to here
+                          </button>
                         )}
                         {canMark &&
                           (watched ? (
@@ -546,6 +619,14 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
   const profileId = useActiveProfileId();
   const invalidate = useInvalidateTracking();
   const [actionError, setActionError] = useState<string | null>(null);
+  const today = localTodayISO();
+  const [watchedDate, setWatchedDate] = useState<string>(today);
+  const [undoState, setUndoState] = useState<{
+    eventIds: string[];
+    message: string;
+    undone: boolean;
+  } | null>(null);
+  const [undoError, setUndoError] = useState<string | null>(null);
 
   const libraryQuery = useQuery({
     queryKey: ['library-entry', profileId, titleId],
@@ -564,7 +645,22 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
     onError: (err) => setActionError(errorMessage(err, 'Update failed.')),
   });
 
-  const trackingPending = offline || !libraryQuery.isSuccess || libraryQuery.isFetching || trackMutation.isPending;
+  const undoMutation = useMutation({
+    mutationFn: (eventIds: string[]) => batchVoidHistory(profileId as string, eventIds),
+    onSuccess: () => {
+      setUndoError(null);
+      setUndoState((prev) => (prev ? { ...prev, undone: true } : null));
+      return invalidate();
+    },
+    onError: (err) => setUndoError(errorMessage(err, 'Undo failed.')),
+  });
+
+  const trackingPending =
+    offline ||
+    !libraryQuery.isSuccess ||
+    libraryQuery.isFetching ||
+    trackMutation.isPending ||
+    undoMutation.isPending;
   const libraryError = libraryQuery.isError && !libraryQuery.data
     ? errorMessage(libraryQuery.error, 'Failed to load library tracking.')
     : null;
@@ -597,7 +693,24 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
     if (!profileId) {
       return;
     }
-    trackMutation.mutate(() => batchHistory(profileId, { ...body, title_id: titleId }));
+    setUndoError(null);
+    const payload: BatchHistoryBody = {
+      ...body,
+      title_id: titleId,
+      ...(watchedDate && watchedDate !== today ? { watched_date: watchedDate } : {}),
+    };
+    trackMutation.mutate(async () => {
+      const res: BatchHistoryResponse = await batchHistory(profileId, payload);
+      const createdIds = res.created_event_ids ?? [];
+      if (createdIds.length > 0) {
+        setUndoState({
+          eventIds: createdIds,
+          message: `Marked ${createdIds.length} episode${createdIds.length === 1 ? '' : 's'} watched.`,
+          undone: false,
+        });
+      }
+      return res;
+    });
   }
 
   if (detailQuery.isPending && !offline) {
@@ -786,14 +899,28 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
             </h3>
             <div className="flex flex-wrap items-center gap-2">
               {profileId && (
-                <button
-                  type="button"
-                  disabled={trackingPending || !episodesHydrated}
-                  onClick={() => markBatch({ scope: 'all_released' })}
-                  className="rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-medium text-emerald-200 ring-1 ring-inset ring-emerald-400/40 transition hover:bg-emerald-500/30 disabled:opacity-50"
-                >
-                  Mark all released watched
-                </button>
+                <>
+                  <label className="flex items-center gap-1.5 text-xs text-slate-300">
+                    <span>Watched date</span>
+                    <input
+                      type="date"
+                      aria-label="Watched date"
+                      value={watchedDate}
+                      max={today}
+                      disabled={trackingPending}
+                      onChange={(e) => setWatchedDate(e.target.value)}
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={trackingPending || !episodesHydrated}
+                    onClick={() => markBatch({ scope: 'all_released' })}
+                    className="rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-medium text-emerald-200 ring-1 ring-inset ring-emerald-400/40 transition hover:bg-emerald-500/30 disabled:opacity-50"
+                  >
+                    Mark all released watched
+                  </button>
+                </>
               )}
               <HydrationBadge
                 status={title.hydration_status}
@@ -801,6 +928,23 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
               />
             </div>
           </div>
+
+          {undoState && (
+            <div className="mb-4">
+              <BulkUndoBanner
+                message={undoState.message}
+                eventCount={undoState.eventIds.length}
+                undoing={undoMutation.isPending}
+                undone={undoState.undone}
+                error={undoError}
+                onUndo={() => undoMutation.mutate(undoState.eventIds)}
+                onDismiss={() => {
+                  setUndoState(null);
+                  setUndoError(null);
+                }}
+              />
+            </div>
+          )}
 
           {seasons.length === 0 ? (
             <p className="text-sm text-slate-400">
@@ -819,6 +963,7 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
               onMarkEpisode={markEpisode}
               onMarkSelected={(ids) => markBatch({ scope: 'selected', episode_ids: ids })}
               onMarkSeason={(n) => markBatch({ scope: 'season', season_number: n })}
+              onMarkUpToEpisode={(epId) => markBatch({ scope: 'up_to_episode', episode_id: epId })}
             />
           )}
         </section>

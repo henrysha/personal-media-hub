@@ -36,6 +36,12 @@ export type CreateHistoryBody = components['schemas']['CreateHistoryInputBody'];
 export type CreateHistoryResponse = components['schemas']['CreateHistoryOutputBody'];
 export type BatchHistoryBody = components['schemas']['BatchHistoryInputBody'];
 export type BatchHistoryResponse = components['schemas']['BatchHistoryOutputBody'];
+export type BatchVoidHistoryBody = components['schemas']['BatchVoidHistoryInputBody'];
+export type BatchVoidHistoryResponse = components['schemas']['BatchVoidHistoryOutputBody'];
+export type BatchTitleTarget = components['schemas']['BatchTitleTargetInput'];
+export type BatchTitlesBody = components['schemas']['BatchTitlesInputBody'];
+export type BatchTitlesJob = components['schemas']['BatchTitlesJobDTO'];
+export type BatchTitleResult = components['schemas']['BatchTitleResultDTO'];
 export type CorrectHistoryBody = components['schemas']['PatchHistoryInputBody'];
 export type CorrectHistoryResponse = components['schemas']['PatchHistoryOutputBody'];
 export type Provider = components['schemas']['ProviderDTO'];
@@ -642,6 +648,47 @@ export async function batchHistory(
   return apiRequest<BatchHistoryResponse>(
     `/api/profiles/${encodeURIComponent(profileId)}/history/batch`,
     { method: 'POST', body },
+  );
+}
+
+export async function batchVoidHistory(
+  profileId: string,
+  eventIds: string[],
+): Promise<BatchVoidHistoryResponse> {
+  return apiRequest<BatchVoidHistoryResponse>(
+    `/api/profiles/${encodeURIComponent(profileId)}/history/batch-void`,
+    { method: 'POST', body: { event_ids: eventIds } },
+  );
+}
+
+export async function startBatchTitles(
+  profileId: string,
+  body: BatchTitlesBody,
+): Promise<BatchTitlesJob> {
+  return apiRequest<BatchTitlesJob>(
+    `/api/profiles/${encodeURIComponent(profileId)}/history/batch-titles`,
+    { method: 'POST', body },
+  );
+}
+
+export async function getBatchTitlesJob(
+  profileId: string,
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<BatchTitlesJob> {
+  return apiRequest<BatchTitlesJob>(
+    `/api/profiles/${encodeURIComponent(profileId)}/history/batch-titles/${encodeURIComponent(jobId)}`,
+    { method: 'GET', signal },
+  );
+}
+
+export async function getBatchTitlesStatus(
+  profileId: string,
+  signal?: AbortSignal,
+): Promise<BatchTitlesJob> {
+  return apiRequest<BatchTitlesJob>(
+    `/api/profiles/${encodeURIComponent(profileId)}/history/batch-titles/status`,
+    { method: 'GET', signal },
   );
 }
 
