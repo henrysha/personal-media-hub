@@ -56,17 +56,21 @@ type LibraryItemDTO struct {
 	DerivedStatus     string             `json:"derived_status" enum:"none,want_to_watch,watching,caught_up,completed,paused,dropped" doc:"Status derived from watch history and episode catalog, ignoring status_override"`
 	Progress          LibraryProgressDTO `json:"progress"`
 	NextEpisode       *NextEpisodeDTO    `json:"next_episode,omitempty"`
-	LastWatchedDate   string             `json:"last_watched_date,omitempty" doc:"Most recent active watched_date (YYYY-MM-DD)"`
-	WatchedEpisodeIDs []string           `json:"watched_episode_ids,omitempty" doc:"Episode IDs with an active completed watch event (single-entry responses only)"`
+	LastWatchedDate         string             `json:"last_watched_date,omitempty" doc:"Most recent active watched_date (YYYY-MM-DD)"`
+	LastWatchedSeasonNumber *int64             `json:"last_watched_season_number,omitempty" doc:"Season number of the most recently watched regular (season > 0) episode"`
+	AsOfDate                string             `json:"as_of_date,omitempty" doc:"Local calendar date (YYYY-MM-DD) in the configured household timezone used for release comparisons"`
+	WatchedEpisodeIDs       []string           `json:"watched_episode_ids,omitempty" doc:"Episode IDs with an active completed watch event (single-entry responses only)"`
 	CreatedAt         string             `json:"created_at"`
 	UpdatedAt         string             `json:"updated_at"`
 }
 
 type derivedItem struct {
-	row         sqlc.ListLibraryRowsByProfileRow
-	res         library.Result
-	episodes    []library.Episode
-	lastWatched string
+	row               sqlc.ListLibraryRowsByProfileRow
+	res               library.Result
+	episodes          []library.Episode
+	lastWatched       string
+	lastWatchedSeason *int64
+	asOfDate          string
 }
 
 // location resolves the configured timezone: settings.timezone first, then the
@@ -186,11 +190,73 @@ func (s *Server) loadLibrary(ctx context.Context, q *sqlc.Queries, profileID, ti
 	return out, nil
 }
 
+func compareTimestampStrings(a, b string) int {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return -1
+	}
+	if b == "" {
+		return 1
+	}
+	ta, errA := time.Parse(time.RFC3339Nano, a)
+	tb, errB := time.Parse(time.RFC3339Nano, b)
+	if errA == nil && errB == nil {
+		if ta.After(tb) {
+			return 1
+		}
+		if ta.Before(tb) {
+			return -1
+		}
+		return 0
+	}
+	na := strings.TrimRight(a, "Z")
+	nb := strings.TrimRight(b, "Z")
+	if na > nb {
+		return 1
+	}
+	if na < nb {
+		return -1
+	}
+	return 0
+}
+
+func isMoreRecentEpisodeEvent(a sqlc.WatchEvent, epA library.Episode, b sqlc.WatchEvent, epB library.Episode) bool {
+	if a.WatchedDate != b.WatchedDate {
+		return a.WatchedDate > b.WatchedDate
+	}
+	if cmp := compareTimestampStrings(nullStr(a.WatchedAt), nullStr(b.WatchedAt)); cmp != 0 {
+		return cmp > 0
+	}
+	if cmp := compareTimestampStrings(a.CreatedAt, b.CreatedAt); cmp != 0 {
+		return cmp > 0
+	}
+	if epA.SeasonNumber != epB.SeasonNumber {
+		return epA.SeasonNumber > epB.SeasonNumber
+	}
+	if epA.EpisodeNumber != epB.EpisodeNumber {
+		return epA.EpisodeNumber > epB.EpisodeNumber
+	}
+	return a.ID > b.ID
+}
+
 func deriveItem(row sqlc.ListLibraryRowsByProfileRow, eps []library.Episode, events []sqlc.WatchEvent, today string) derivedItem {
+	epByID := make(map[string]library.Episode, len(eps))
+	for _, e := range eps {
+		epByID[e.ID] = e
+	}
+
 	watched := map[string]struct{}{}
 	movieWatched := false
 	last := ""
-	for _, ev := range events {
+	var latestRegularEv *sqlc.WatchEvent
+	var latestRegularEp library.Episode
+
+	for i := range events {
+		ev := events[i]
 		if ev.WatchedDate > last {
 			last = ev.WatchedDate
 		}
@@ -199,9 +265,21 @@ func deriveItem(row sqlc.ListLibraryRowsByProfileRow, eps []library.Episode, eve
 		}
 		if ev.EpisodeID.Valid {
 			watched[ev.EpisodeID.String] = struct{}{}
+			if ep, ok := epByID[ev.EpisodeID.String]; ok && ep.Regular() {
+				if latestRegularEv == nil || isMoreRecentEpisodeEvent(ev, ep, *latestRegularEv, latestRegularEp) {
+					evCopy := ev
+					latestRegularEv = &evCopy
+					latestRegularEp = ep
+				}
+			}
 		} else {
 			movieWatched = true
 		}
+	}
+	var lastWatchedSeason *int64
+	if latestRegularEv != nil {
+		s := latestRegularEp.SeasonNumber
+		lastWatchedSeason = &s
 	}
 	marked := make([]library.Episode, len(eps))
 	for i, e := range eps {
@@ -221,7 +299,14 @@ func deriveItem(row sqlc.ListLibraryRowsByProfileRow, eps []library.Episode, eve
 		Dismissed:        row.DismissedAt.Valid && row.DismissedAt.String != "",
 		Today:            today,
 	})
-	return derivedItem{row: row, res: res, episodes: marked, lastWatched: last}
+	return derivedItem{
+		row:               row,
+		res:               res,
+		episodes:          marked,
+		lastWatched:       last,
+		lastWatchedSeason: lastWatchedSeason,
+		asOfDate:          today,
+	}
 }
 
 func statusDTO(st library.Status) string {
@@ -252,9 +337,11 @@ func (d derivedItem) dto() LibraryItemDTO {
 			WatchedEpisodes:  d.res.Progress.WatchedEpisodes,
 			MovieWatched:     d.res.Progress.MovieWatched,
 		},
-		LastWatchedDate: d.lastWatched,
-		CreatedAt:       r.CreatedAt,
-		UpdatedAt:       r.UpdatedAt,
+		LastWatchedDate:         d.lastWatched,
+		LastWatchedSeasonNumber: d.lastWatchedSeason,
+		AsOfDate:                d.asOfDate,
+		CreatedAt:               r.CreatedAt,
+		UpdatedAt:               r.UpdatedAt,
 	}
 	if r.ReleaseYear.Valid {
 		v := r.ReleaseYear.Int64
