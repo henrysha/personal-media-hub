@@ -19,6 +19,7 @@ function renderApp(initialPath: string) {
   const router = createAppRouter(history);
   return {
     router,
+    queryClient,
     ...render(
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
@@ -690,5 +691,114 @@ describe('TitleDetailPage default expanded season', () => {
     });
     expect(seasonButton(1)).toHaveAttribute('aria-expanded', 'true');
     expect(seasonButton(2)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('keeps fallback expansion provisional after an initial libraryQuery failure and expands Season 3 on successful refetch', async () => {
+    const seasons: SeasonGroup[] = [
+      makeSeason(1, [{ id: 's1e1', episode_number: 1, name: 'S1E1', air_date: '2025-01-01' }]),
+      makeSeason(2, [{ id: 's2e1', episode_number: 1, name: 'S2E1', air_date: '2025-06-01' }]),
+      makeSeason(3, [
+        { id: 's3e1', episode_number: 1, name: 'S3E1', air_date: '2026-01-01' },
+        { id: 's3e2', episode_number: 2, name: 'S3E2', air_date: '2026-01-08' },
+      ]),
+    ];
+    let libraryAttempts = 0;
+    installFetch((c) => {
+      if (c.method === 'GET' && c.url === '/api/titles/show-recover') {
+        return jsonResponse(makeShowDetail('show-recover', 'Recoverable Show', seasons));
+      }
+      if (c.method === 'GET' && c.url === '/api/profiles/prof-1/library/show-recover') {
+        libraryAttempts += 1;
+        if (libraryAttempts === 1) {
+          return jsonResponse({ detail: 'temporary failure' }, 500);
+        }
+        return jsonResponse(
+          makeLibraryEntry('show-recover', ['s1e1', 's2e1', 's3e1'], {
+            lastWatchedSeasonNumber: 3,
+            asOfDate: '2026-06-15',
+          }),
+        );
+      }
+      return undefined;
+    });
+
+    const { queryClient } = renderApp('/titles/show-recover');
+    await screen.findByText('Recoverable Show');
+
+    // Initial libraryQuery failed -> provisional fallback expands Season 1.
+    await waitFor(() => {
+      expect(seasonButton(1)).toHaveAttribute('aria-expanded', 'true');
+    });
+    expect(seasonButton(3)).toHaveAttribute('aria-expanded', 'false');
+
+    // Subsequent successful refetch returns Season 3 watch history -> Season 3 expands automatically.
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['library-entry', 'prof-1', 'show-recover'] });
+    });
+
+    await waitFor(() => {
+      expect(seasonButton(3)).toHaveAttribute('aria-expanded', 'true');
+    });
+    expect(seasonButton(1)).toHaveAttribute('aria-expanded', 'false');
+    expect(seasonButton(2)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('preserves a manual season toggle made after an initial libraryQuery failure when libraryQuery later recovers', async () => {
+    const seasons: SeasonGroup[] = [
+      makeSeason(1, [{ id: 's1e1', episode_number: 1, name: 'S1E1', air_date: '2025-01-01' }]),
+      makeSeason(2, [{ id: 's2e1', episode_number: 1, name: 'S2E1', air_date: '2025-06-01' }]),
+      makeSeason(3, [
+        { id: 's3e1', episode_number: 1, name: 'S3E1', air_date: '2026-01-01' },
+        { id: 's3e2', episode_number: 2, name: 'S3E2', air_date: '2026-01-08' },
+      ]),
+    ];
+    let libraryAttempts = 0;
+    installFetch((c) => {
+      if (c.method === 'GET' && c.url === '/api/titles/show-recover-manual') {
+        return jsonResponse(makeShowDetail('show-recover-manual', 'Recoverable Manual Show', seasons));
+      }
+      if (c.method === 'GET' && c.url === '/api/profiles/prof-1/library/show-recover-manual') {
+        libraryAttempts += 1;
+        if (libraryAttempts === 1) {
+          return jsonResponse({ detail: 'temporary failure' }, 500);
+        }
+        return jsonResponse(
+          makeLibraryEntry('show-recover-manual', ['s1e1', 's2e1', 's3e1'], {
+            lastWatchedSeasonNumber: 3,
+            asOfDate: '2026-06-15',
+          }),
+        );
+      }
+      return undefined;
+    });
+
+    const { queryClient } = renderApp('/titles/show-recover-manual');
+    await screen.findByText('Recoverable Manual Show');
+
+    // Initial libraryQuery failed -> provisional fallback expands Season 1.
+    await waitFor(() => {
+      expect(seasonButton(1)).toHaveAttribute('aria-expanded', 'true');
+    });
+
+    // User manually opens Season 2 and collapses Season 1 before recovery.
+    fireEvent.click(seasonButton(2));
+    fireEvent.click(seasonButton(1));
+    expect(seasonButton(2)).toHaveAttribute('aria-expanded', 'true');
+    expect(seasonButton(1)).toHaveAttribute('aria-expanded', 'false');
+    expect(seasonButton(3)).toHaveAttribute('aria-expanded', 'false');
+
+    // libraryQuery recovers with Season 3 watch history -> manual toggle must be preserved.
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: ['library-entry', 'prof-1', 'show-recover-manual'],
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('episode-watched')).toBeInTheDocument();
+    });
+    expect(seasonButton(2)).toHaveAttribute('aria-expanded', 'true');
+    expect(seasonButton(1)).toHaveAttribute('aria-expanded', 'false');
+    expect(seasonButton(3)).toHaveAttribute('aria-expanded', 'false');
   });
 });

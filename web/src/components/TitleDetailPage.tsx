@@ -223,6 +223,7 @@ function SeasonAccordion({
   lastWatchedSeasonNumber,
   asOfDate,
   libraryReady,
+  libraryProvisionalFallback,
   canMark,
   hydrated,
   pending,
@@ -236,6 +237,7 @@ function SeasonAccordion({
   lastWatchedSeasonNumber?: number | null;
   asOfDate?: string;
   libraryReady: boolean;
+  libraryProvisionalFallback: boolean;
   canMark: boolean;
   hydrated: boolean;
   pending: boolean;
@@ -244,8 +246,18 @@ function SeasonAccordion({
   onMarkSeason: (seasonNumber: number) => void;
   onMarkUpToEpisode: (episodeId: string) => void;
 }) {
+  const initialStage: 'none' | 'provisional' | 'unhydrated' | 'hydrated' =
+    seasons.length === 0
+      ? 'none'
+      : libraryReady
+        ? hydrated
+          ? 'hydrated'
+          : 'unhydrated'
+        : libraryProvisionalFallback
+          ? 'provisional'
+          : 'none';
   const initialDefault =
-    libraryReady && seasons.length > 0
+    initialStage !== 'none'
       ? computeDefaultExpandedSeason(seasons, watchedIds, {
           lastWatchedSeasonNumber,
           asOfDate,
@@ -254,8 +266,8 @@ function SeasonAccordion({
   const [openSeasons, setOpenSeasons] = useState<Record<number, boolean>>(() =>
     initialDefault != null ? { [initialDefault]: true } : {},
   );
-  const appliedDefaultStageRef = useRef<'none' | 'unhydrated' | 'hydrated'>(
-    libraryReady && seasons.length > 0 ? (hydrated ? 'hydrated' : 'unhydrated') : 'none',
+  const appliedDefaultStageRef = useRef<'none' | 'provisional' | 'unhydrated' | 'hydrated'>(
+    initialStage,
   );
   const hasManualToggleRef = useRef(false);
   const [selection, setSelection] = useState<Record<string, boolean>>({});
@@ -264,7 +276,19 @@ function SeasonAccordion({
   );
 
   useEffect(() => {
-    if (hasManualToggleRef.current || seasons.length === 0 || !libraryReady) {
+    if (hasManualToggleRef.current || seasons.length === 0) {
+      return;
+    }
+    if (!libraryReady) {
+      if (!libraryProvisionalFallback || appliedDefaultStageRef.current !== 'none') {
+        return;
+      }
+      const provisionalSeason = computeDefaultExpandedSeason(seasons, watchedIds, {
+        lastWatchedSeasonNumber,
+        asOfDate,
+      });
+      appliedDefaultStageRef.current = 'provisional';
+      setOpenSeasons(provisionalSeason != null ? { [provisionalSeason]: true } : {});
       return;
     }
     const targetStage = hydrated ? 'hydrated' : 'unhydrated';
@@ -280,7 +304,15 @@ function SeasonAccordion({
     });
     appliedDefaultStageRef.current = targetStage;
     setOpenSeasons(defaultSeason != null ? { [defaultSeason]: true } : {});
-  }, [seasons, watchedIds, lastWatchedSeasonNumber, asOfDate, libraryReady, hydrated]);
+  }, [
+    seasons,
+    watchedIds,
+    lastWatchedSeasonNumber,
+    asOfDate,
+    libraryReady,
+    libraryProvisionalFallback,
+    hydrated,
+  ]);
 
   function toggleSeason(seasonNum: number) {
     hasManualToggleRef.current = true;
@@ -910,8 +942,11 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
   const statusLabel = formatSeriesStatus(title.series_status);
   const watchedIds = new Set(entry?.watched_episode_ids ?? []);
   const episodesHydrated = Boolean(title.episodes_fetched_at);
-  const libraryReady =
-    !profileId || !libraryQuery.isPending || libraryQuery.fetchStatus === 'paused';
+  const libraryReady = !profileId || libraryQuery.isSuccess;
+  const libraryProvisionalFallback =
+    Boolean(profileId) &&
+    !libraryQuery.isSuccess &&
+    (libraryQuery.isError || libraryQuery.fetchStatus === 'paused');
 
   return (
     <div className="space-y-6">
@@ -1131,6 +1166,7 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
               lastWatchedSeasonNumber={entry?.last_watched_season_number}
               asOfDate={entry?.as_of_date}
               libraryReady={libraryReady}
+              libraryProvisionalFallback={libraryProvisionalFallback}
               canMark={Boolean(profileId)}
               hydrated={episodesHydrated}
               pending={trackingPending}
