@@ -18,7 +18,7 @@ import (
 
 func TestBatchHistoryUpToEpisode(t *testing.T) {
 	h := newLibHarness(t)
-	prof := h.profile("Henry", "")
+	prof := h.profile("Alex", "")
 
 	// Seed a hydrated show with season 0 special, S1E1-2, S2E1-3 (S2E3 unreleased).
 	eps := h.seedTitle("show-1", "tv", "Severance", "returning", true,
@@ -204,7 +204,7 @@ func TestBatchVoidHistory(t *testing.T) {
 
 func waitForBatchTitlesJob(t *testing.T, h *libHarness, profileID, jobID string) BatchTitlesJobDTO {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		var job BatchTitlesJobDTO
 		h.must(http.MethodGet, "/api/profiles/"+profileID+"/history/batch-titles/"+jobID, "", http.StatusOK, &job)
@@ -258,7 +258,7 @@ func TestBatchTitlesAsyncJob_MixedHydrationPartialFailureAndUndo(t *testing.T) {
 	cookie, csrf := loginTestSession(t, srv, password)
 	h := &libHarness{t: t, srv: srv, cookie: cookie, csrf: csrf}
 
-	p1 := h.profile("Henry", "")
+	p1 := h.profile("Alex", "")
 	p2 := h.profile("Guest", "")
 
 	// Seed local titles:

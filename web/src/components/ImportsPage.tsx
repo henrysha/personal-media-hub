@@ -18,6 +18,7 @@ import {
 import { useActiveProfileId, useInvalidateTracking } from '../hooks/useLibrary';
 import { ErrorAlert, errorMessage } from './libraryUi';
 import { BackupsPanel } from './BackupsPanel';
+import { AboutCreditsCard } from './AboutCreditsCard';
 import { HouseholdPasswordCard } from './HouseholdPasswordCard';
 
 type UploadFormat = 'auto' | 'netflix_2col' | 'netflix_gdpr' | 'generic_json';
@@ -765,6 +766,8 @@ export function ImportsPage() {
           </ul>
         )}
       </section>
+
+      <AboutCreditsCard />
     </div>
   );
 }

@@ -32,7 +32,7 @@ const CSRF = 'csrf-bulk-test';
 const profiles = [
   {
     id: 'prof-1',
-    name: 'Henry',
+    name: 'Sam',
     kind: 'individual',
     has_pin: false,
     is_locked: false,

@@ -512,11 +512,11 @@ func TestLibraryHistoryAPI_UnreleasedEpisodesBlockSeriesCompletion(t *testing.T)
 
 func TestLibraryHistoryAPI_ProfileAuthorization(t *testing.T) {
 	h := newLibHarness(t)
-	locked := h.profile("Henry", "2580")
+	locked := h.profile("Jordan", "2580")
 	h.profile("Open", "")
 	h.seedTitle("movie-1", "movie", "A Film", "", false)
 
-	// Unlock Henry in this session and create a watch event + library entry.
+	// Unlock Jordan in this session and create a watch event + library entry.
 	h.must(http.MethodPost, "/api/profiles/"+locked.ID+"/select", `{"pin":"2580"}`, http.StatusOK, nil)
 	base := "/api/profiles/" + locked.ID
 	var created CreateHistoryOutput
@@ -524,7 +524,7 @@ func TestLibraryHistoryAPI_ProfileAuthorization(t *testing.T) {
 	eventID := created.Body.Event.ID
 	h.must(http.MethodPut, base+"/library/movie-1", `{"in_watchlist":true}`, http.StatusOK, nil)
 
-	// A second session never unlocked Henry: every route must be 403.
+	// A second session never unlocked Jordan: every route must be 403.
 	other := h.newSession()
 	cases := []struct {
 		method, path, body string
