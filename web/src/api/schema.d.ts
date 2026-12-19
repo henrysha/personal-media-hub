@@ -1453,6 +1453,8 @@ export interface components {
             watched_date?: string;
         };
         LibraryItemDTO: {
+            /** @description Local calendar date (YYYY-MM-DD) in the configured household timezone used for release comparisons */
+            as_of_date?: string;
             created_at: string;
             /**
              * @description Status derived from watch history and episode catalog, ignoring status_override
@@ -1467,6 +1469,11 @@ export interface components {
             in_watchlist: boolean;
             /** @description Most recent active watched_date (YYYY-MM-DD) */
             last_watched_date?: string;
+            /**
+             * Format: int64
+             * @description Season number of the most recently watched regular (season > 0) episode
+             */
+            last_watched_season_number?: number;
             next_episode?: components["schemas"]["NextEpisodeDTO"];
             notes: string;
             poster_url?: string;

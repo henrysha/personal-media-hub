@@ -134,9 +134,95 @@ function HydrationBadge({
   );
 }
 
+function localFallbackToday(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function isEpisodeReleased(airDate: string | undefined, today: string): boolean {
+  return Boolean(airDate && airDate <= today);
+}
+
+/**
+ * Selects which season to expand by default on Title Detail:
+ * 1. Specials-only fallback: if no regular seasons (season_number > 0) exist, expand the first available season.
+ * 2. Not started yet: if no regular episodes are watched, expand the first regular season.
+ * 3. Currently watching: if the most recently watched regular season still has unwatched released episodes, expand it.
+ * 4. Finished a season / next up: otherwise expand the next regular season after it with unwatched released episodes,
+ *    falling back to the earliest regular season with unwatched released episodes.
+ * 5. Caught up / completed: if all released regular episodes are watched, expand the latest regular season.
+ */
+export function computeDefaultExpandedSeason(
+  seasons: SeasonGroup[],
+  watchedIds: ReadonlySet<string>,
+  options?: {
+    lastWatchedSeasonNumber?: number | null;
+    asOfDate?: string;
+  },
+): number | null {
+  if (seasons.length === 0) {
+    return null;
+  }
+
+  const regularSeasons = seasons
+    .filter((season) => season.season_number > 0)
+    .sort((a, b) => a.season_number - b.season_number);
+
+  if (regularSeasons.length === 0) {
+    const sorted = [...seasons].sort((a, b) => a.season_number - b.season_number);
+    return sorted[0].season_number;
+  }
+
+  const watchedRegularSeasons = regularSeasons.filter((season) =>
+    (season.episodes ?? []).some((ep) => watchedIds.has(ep.id)),
+  );
+  if (watchedRegularSeasons.length === 0) {
+    return regularSeasons[0].season_number;
+  }
+
+  const today = options?.asOfDate || localFallbackToday();
+  const hasUnwatchedReleased = (season: SeasonGroup) =>
+    (season.episodes ?? []).some(
+      (ep) => isEpisodeReleased(ep.air_date, today) && !watchedIds.has(ep.id),
+    );
+
+  const serverLastSeason = options?.lastWatchedSeasonNumber;
+  const lastWatchedSeasonNum =
+    serverLastSeason != null &&
+    serverLastSeason > 0 &&
+    regularSeasons.some((season) => season.season_number === serverLastSeason)
+      ? serverLastSeason
+      : watchedRegularSeasons[watchedRegularSeasons.length - 1].season_number;
+
+  const currentSeason = regularSeasons.find((season) => season.season_number === lastWatchedSeasonNum);
+  if (currentSeason && hasUnwatchedReleased(currentSeason)) {
+    return currentSeason.season_number;
+  }
+
+  const nextAfter = regularSeasons.find(
+    (season) => season.season_number > lastWatchedSeasonNum && hasUnwatchedReleased(season),
+  );
+  if (nextAfter) {
+    return nextAfter.season_number;
+  }
+
+  const earliestUnwatched = regularSeasons.find(hasUnwatchedReleased);
+  if (earliestUnwatched) {
+    return earliestUnwatched.season_number;
+  }
+
+  return regularSeasons[regularSeasons.length - 1].season_number;
+}
+
 function SeasonAccordion({
   seasons,
   watchedIds,
+  lastWatchedSeasonNumber,
+  asOfDate,
+  libraryReady,
   canMark,
   hydrated,
   pending,
@@ -147,6 +233,9 @@ function SeasonAccordion({
 }: {
   seasons: SeasonGroup[];
   watchedIds: Set<string>;
+  lastWatchedSeasonNumber?: number | null;
+  asOfDate?: string;
+  libraryReady: boolean;
   canMark: boolean;
   hydrated: boolean;
   pending: boolean;
@@ -155,15 +244,46 @@ function SeasonAccordion({
   onMarkSeason: (seasonNumber: number) => void;
   onMarkUpToEpisode: (episodeId: string) => void;
 }) {
+  const initialDefault =
+    libraryReady && seasons.length > 0
+      ? computeDefaultExpandedSeason(seasons, watchedIds, {
+          lastWatchedSeasonNumber,
+          asOfDate,
+        })
+      : null;
   const [openSeasons, setOpenSeasons] = useState<Record<number, boolean>>(() =>
-    seasons.length > 0 ? { [seasons[0].season_number]: true } : {},
+    initialDefault != null ? { [initialDefault]: true } : {},
   );
+  const appliedDefaultStageRef = useRef<'none' | 'unhydrated' | 'hydrated'>(
+    libraryReady && seasons.length > 0 ? (hydrated ? 'hydrated' : 'unhydrated') : 'none',
+  );
+  const hasManualToggleRef = useRef(false);
   const [selection, setSelection] = useState<Record<string, boolean>>({});
   const selected = seasons.flatMap((season) =>
     (season.episodes ?? []).filter((episode) => selection[episode.id] && !watchedIds.has(episode.id)),
   );
 
+  useEffect(() => {
+    if (hasManualToggleRef.current || seasons.length === 0 || !libraryReady) {
+      return;
+    }
+    const targetStage = hydrated ? 'hydrated' : 'unhydrated';
+    if (
+      appliedDefaultStageRef.current === 'hydrated' ||
+      appliedDefaultStageRef.current === targetStage
+    ) {
+      return;
+    }
+    const defaultSeason = computeDefaultExpandedSeason(seasons, watchedIds, {
+      lastWatchedSeasonNumber,
+      asOfDate,
+    });
+    appliedDefaultStageRef.current = targetStage;
+    setOpenSeasons(defaultSeason != null ? { [defaultSeason]: true } : {});
+  }, [seasons, watchedIds, lastWatchedSeasonNumber, asOfDate, libraryReady, hydrated]);
+
   function toggleSeason(seasonNum: number) {
+    hasManualToggleRef.current = true;
     setOpenSeasons((prev) => ({ ...prev, [seasonNum]: !prev[seasonNum] }));
   }
 
@@ -790,6 +910,8 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
   const statusLabel = formatSeriesStatus(title.series_status);
   const watchedIds = new Set(entry?.watched_episode_ids ?? []);
   const episodesHydrated = Boolean(title.episodes_fetched_at);
+  const libraryReady =
+    !profileId || !libraryQuery.isPending || libraryQuery.fetchStatus === 'paused';
 
   return (
     <div className="space-y-6">
@@ -1003,9 +1125,12 @@ export function TitleDetailPage({ titleId }: { titleId: string }) {
             </p>
           ) : (
             <SeasonAccordion
-              key={`${profileId}/${titleId}`}
+              key={`${profileId ?? 'anon'}/${titleId}`}
               seasons={seasons}
               watchedIds={watchedIds}
+              lastWatchedSeasonNumber={entry?.last_watched_season_number}
+              asOfDate={entry?.as_of_date}
+              libraryReady={libraryReady}
               canMark={Boolean(profileId)}
               hydrated={episodesHydrated}
               pending={trackingPending}

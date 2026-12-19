@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/henrysha/personal-media-hub/internal/db/sqlc"
+	"github.com/henrysha/personal-media-hub/internal/domain/library"
 )
 
 // libHarness drives the API with a logged-in session and a fixed clock
@@ -611,5 +612,113 @@ func TestLibraryHistoryAPI_UnauthenticatedAndCSRF(t *testing.T) {
 	}
 	if strings.Contains(h.do(http.MethodGet, base+"/library", "").Body.String(), "pin_hash") {
 		t.Error("library response leaked pin_hash")
+	}
+}
+
+func TestLibraryEntry_LastWatchedSeasonAndAsOfDate(t *testing.T) {
+	// 2026-06-16 02:00 UTC is 2026-06-15 22:00 America/New_York.
+	fixed := time.Date(2026, 6, 16, 2, 0, 0, 0, time.UTC)
+	srv, password := newTestServer(t, func(o *ServerOptions) {
+		o.Now = func() time.Time { return fixed }
+		o.DefaultTimezone = "America/New_York"
+	})
+	h := &libHarness{t: t, srv: srv}
+	h.cookie, h.csrf = loginTestSession(t, srv, password)
+
+	prof := h.profile("Jordan", "")
+	eps := h.seedTitle("show-recency", "tv", "Recency Show", "returning", true,
+		seedEp{0, 1, "2026-01-01"},
+		seedEp{1, 1, "2026-01-10"},
+		seedEp{1, 2, "2026-01-17"},
+		seedEp{2, 1, "2026-02-10"},
+		seedEp{2, 2, "2026-02-17"},
+		seedEp{3, 1, "2026-03-10"},
+		seedEp{3, 2, "2026-03-17"},
+	)
+	base := "/api/profiles/" + prof.ID
+
+	// Add to watchlist without watch events: as_of_date uses household timezone (2026-06-15, not UTC 2026-06-16).
+	var item LibraryItemDTO
+	h.must(http.MethodPut, base+"/library/show-recency", `{"in_watchlist":true}`, http.StatusOK, &item)
+	if item.AsOfDate != "2026-06-15" {
+		t.Fatalf("as_of_date = %q, want 2026-06-15", item.AsOfDate)
+	}
+	if item.LastWatchedSeasonNumber != nil {
+		t.Fatalf("last_watched_season_number = %v, want nil before any regular watch", *item.LastWatchedSeasonNumber)
+	}
+
+	// Watching a Season 0 special must not set last_watched_season_number.
+	h.must(http.MethodPost, base+"/history", `{"title_id":"show-recency","episode_id":"`+eps["0x1"]+`","watched_date":"2026-06-12"}`, http.StatusCreated, nil)
+	h.must(http.MethodGet, base+"/library/show-recency", "", http.StatusOK, &item)
+	if item.LastWatchedSeasonNumber != nil {
+		t.Fatalf("after special watch, last_watched_season_number = %v, want nil", *item.LastWatchedSeasonNumber)
+	}
+
+	// Watch S3E2 on 2026-06-10 -> season 3.
+	h.must(http.MethodPost, base+"/history", `{"title_id":"show-recency","episode_id":"`+eps["3x2"]+`","watched_date":"2026-06-10"}`, http.StatusCreated, nil)
+	h.must(http.MethodGet, base+"/library/show-recency", "", http.StatusOK, &item)
+	if item.LastWatchedSeasonNumber == nil || *item.LastWatchedSeasonNumber != 3 {
+		t.Fatalf("after S3E2 watch, last_watched_season_number = %v, want 3", item.LastWatchedSeasonNumber)
+	}
+
+	// Backfill S1E1 on an earlier date (2026-06-05) -> still season 3.
+	h.must(http.MethodPost, base+"/history", `{"title_id":"show-recency","episode_id":"`+eps["1x1"]+`","watched_date":"2026-06-05"}`, http.StatusCreated, nil)
+	h.must(http.MethodGet, base+"/library/show-recency", "", http.StatusOK, &item)
+	if item.LastWatchedSeasonNumber == nil || *item.LastWatchedSeasonNumber != 3 {
+		t.Fatalf("after earlier S1E1 watch, last_watched_season_number = %v, want 3", item.LastWatchedSeasonNumber)
+	}
+
+	// Watch S2E1 on 2026-06-10 with an exact watched_at timestamp -> season 2 wins on same watched_date.
+	var s2Event struct {
+		Event WatchEventDTO `json:"event"`
+	}
+	h.must(http.MethodPost, base+"/history", `{"title_id":"show-recency","episode_id":"`+eps["2x1"]+`","watched_at":"2026-06-10T20:00:00Z"}`, http.StatusCreated, &s2Event)
+	h.must(http.MethodGet, base+"/library/show-recency", "", http.StatusOK, &item)
+	if item.LastWatchedSeasonNumber == nil || *item.LastWatchedSeasonNumber != 2 {
+		t.Fatalf("after same-day exact S2E1 watch, last_watched_season_number = %v, want 2", item.LastWatchedSeasonNumber)
+	}
+
+	// Voiding the S2E1 event reverts last_watched_season_number back to 3.
+	h.must(http.MethodDelete, "/api/history/"+s2Event.Event.ID, "", http.StatusNoContent, nil)
+	h.must(http.MethodGet, base+"/library/show-recency", "", http.StatusOK, &item)
+	if item.LastWatchedSeasonNumber == nil || *item.LastWatchedSeasonNumber != 3 {
+		t.Fatalf("after voiding S2E1, last_watched_season_number = %v, want 3", item.LastWatchedSeasonNumber)
+	}
+
+	// Batch mark up_to_episode S2E2 on 2026-06-14 creates same-timestamp events for S1 and S2;
+	// tie-breaking by higher season picks season 2.
+	h.must(http.MethodPost, base+"/history/batch", `{"title_id":"show-recency","scope":"up_to_episode","episode_id":"`+eps["2x2"]+`","watched_date":"2026-06-14"}`, http.StatusOK, nil)
+	h.must(http.MethodGet, base+"/library/show-recency", "", http.StatusOK, &item)
+	if item.LastWatchedSeasonNumber == nil || *item.LastWatchedSeasonNumber != 2 {
+		t.Fatalf("after batch up_to_episode S2E2, last_watched_season_number = %v, want 2", item.LastWatchedSeasonNumber)
+	}
+}
+
+func TestDeriveItem_LastWatchedSeasonOrdering(t *testing.T) {
+	row := sqlc.ListLibraryRowsByProfileRow{
+		TitleID:   "t1",
+		TitleType: "tv",
+		TitleName: "Test Show",
+	}
+	eps := []library.Episode{
+		{ID: "ep-0-1", SeasonNumber: 0, EpisodeNumber: 1, AirDate: "2026-01-01"},
+		{ID: "ep-1-1", SeasonNumber: 1, EpisodeNumber: 1, AirDate: "2026-01-10"},
+		{ID: "ep-2-1", SeasonNumber: 2, EpisodeNumber: 1, AirDate: "2026-02-10"},
+		{ID: "ep-3-1", SeasonNumber: 3, EpisodeNumber: 1, AirDate: "2026-03-10"},
+	}
+
+	// Same watched_date, no watched_at: later created_at wins; in_progress and season 0 ignored.
+	events := []sqlc.WatchEvent{
+		{ID: "ev-1", EpisodeID: sql.NullString{String: "ep-1-1", Valid: true}, WatchedDate: "2026-06-10", CompletionState: "completed", CreatedAt: "2026-06-10T10:00:00Z"},
+		{ID: "ev-2", EpisodeID: sql.NullString{String: "ep-2-1", Valid: true}, WatchedDate: "2026-06-10", CompletionState: "completed", CreatedAt: "2026-06-10T11:00:00Z"},
+		{ID: "ev-3", EpisodeID: sql.NullString{String: "ep-3-1", Valid: true}, WatchedDate: "2026-06-12", CompletionState: "in_progress", CreatedAt: "2026-06-12T12:00:00Z"},
+		{ID: "ev-4", EpisodeID: sql.NullString{String: "ep-0-1", Valid: true}, WatchedDate: "2026-06-13", CompletionState: "completed", CreatedAt: "2026-06-13T12:00:00Z"},
+	}
+	got := deriveItem(row, eps, events, "2026-06-15")
+	if got.asOfDate != "2026-06-15" {
+		t.Fatalf("asOfDate = %q, want 2026-06-15", got.asOfDate)
+	}
+	if got.lastWatchedSeason == nil || *got.lastWatchedSeason != 2 {
+		t.Fatalf("lastWatchedSeason = %v, want 2", got.lastWatchedSeason)
 	}
 }

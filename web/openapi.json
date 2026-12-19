@@ -1642,6 +1642,10 @@
       "LibraryItemDTO": {
         "additionalProperties": false,
         "properties": {
+          "as_of_date": {
+            "description": "Local calendar date (YYYY-MM-DD) in the configured household timezone used for release comparisons",
+            "type": "string"
+          },
           "created_at": {
             "type": "string"
           },
@@ -1675,6 +1679,11 @@
           "last_watched_date": {
             "description": "Most recent active watched_date (YYYY-MM-DD)",
             "type": "string"
+          },
+          "last_watched_season_number": {
+            "description": "Season number of the most recently watched regular (season \u003e 0) episode",
+            "format": "int64",
+            "type": "integer"
           },
           "next_episode": {
             "$ref": "#/components/schemas/NextEpisodeDTO"
