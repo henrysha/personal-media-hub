@@ -317,7 +317,7 @@ export function ProfileSwitcher({
                   maxLength={80}
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="e.g. Henry or Living Room"
+                  placeholder="e.g. Alex or Living Room"
                   className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
                 />
               </div>

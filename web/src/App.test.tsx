@@ -45,7 +45,7 @@ const sampleProfiles = [
   },
   {
     id: 'prof-2',
-    name: 'Henry',
+    name: 'Jordan',
     kind: 'individual',
     has_pin: true,
     is_locked: true,
@@ -147,9 +147,9 @@ describe('Personal Media Hub PWA shell & auth flow', () => {
     renderApp('/');
 
     expect(await screen.findByText("Who's watching?")).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole('button', { name: /Henry/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Jordan/i }));
 
-    expect(await screen.findByText('Unlock Henry')).toBeInTheDocument();
+    expect(await screen.findByText('Unlock Jordan')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Profile PIN'), {
       target: { value: '0000' },
@@ -165,7 +165,7 @@ describe('Personal Media Hub PWA shell & auth flow', () => {
     expect(
       await screen.findByRole('heading', { name: 'Personal Media Hub' }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId('active-profile-button')).toHaveTextContent('Henry');
+    expect(screen.getByTestId('active-profile-button')).toHaveTextContent('Jordan');
     await waitFor(() => {
       expect(screen.getByTestId('api-health-badge')).toHaveTextContent('API: ok');
     });

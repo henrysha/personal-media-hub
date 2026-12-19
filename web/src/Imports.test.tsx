@@ -493,4 +493,37 @@ describe('ImportsPage (Settings & Imports)', () => {
       action: 'skip',
     });
   });
+
+  it('renders About & Credits section with self-hosted TMDB logo and attribution notice', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/health') return jsonResponse({ status: 'ok' });
+      if (url === '/api/auth/session') return jsonResponse(baseSession);
+      if (url === '/api/profiles') return jsonResponse({ profiles: baseProfiles });
+      if (String(url).startsWith('/api/imports?')) return jsonResponse({ jobs: [] });
+      if (url === '/api/backups') {
+        return jsonResponse({
+          backup_dir: './data/backups',
+          schedule_enabled: true,
+          json_export_enabled: false,
+          retention_days: 30,
+          max_count: 30,
+          snapshots: [],
+        });
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+
+    renderApp('/settings');
+
+    expect(
+      await screen.findByRole('heading', { name: 'About & Credits' }),
+    ).toBeInTheDocument();
+    const logo = screen.getByRole('img', { name: 'TMDB logo' });
+    expect(logo).toHaveAttribute('src', '/icons/tmdb-logo.svg');
+    expect(
+      screen.getByText(
+        'This product uses the TMDB API but is not endorsed or certified by TMDB.',
+      ),
+    ).toBeInTheDocument();
+  });
 });

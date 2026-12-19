@@ -222,6 +222,7 @@ func TestSchedulerRunLoopUsesInjectedTicker(t *testing.T) {
 	go func() { s.Run(ctx); close(done) }()
 
 	waitFor(t, func() bool { return len(runner.callsFor(connID)) == 3 })
+	s.Wait()
 	clock.Advance(25 * time.Hour)
 	ticks <- clock.Now()
 	waitFor(t, func() bool { return len(runner.callsFor(connID)) == 5 })

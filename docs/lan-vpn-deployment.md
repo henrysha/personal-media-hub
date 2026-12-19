@@ -62,6 +62,19 @@ tailscale serve status
 
 Copy the `https://<node>.<tailnet>.ts.net` origin shown by Serve into `APP_ORIGIN`, keep `TRUSTED_PROXIES=127.0.0.1/32`, and restart Media Hub. Devices must connect to the tailnet to reach the host. To disable the mapping, run `tailscale serve --https=443 off`. [Tailscale Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve)
 
+Alternatively, if you prefer a dedicated service hostname independent of the underlying host's machine name, you can expose Media Hub as a **Tailscale Service** (for example `svc:mediahub`). See [Tailscale Services getting started](https://tailscale.com/docs/features/tailscale-services#get-started):
+
+1. Create the Service (`svc:mediahub`) in the Tailscale admin console and ensure the host is tagged on a supported Tailscale client.
+2. Advertise the local listener to create the pending Service host advertisement:
+
+   ```sh
+   tailscale serve --service=svc:mediahub --https=443 http://127.0.0.1:8080
+   ```
+
+3. [Approve the Service host](https://tailscale.com/docs/features/tailscale-services#step-3-approve-a-service-host) in the Tailscale admin console (unless auto-approved by your tailnet policy).
+
+Set `APP_ORIGIN=https://mediahub.<tailnet>.ts.net` (matching the service's MagicDNS hostname), keep `TRUSTED_PROXIES=127.0.0.1/32`, and restart Media Hub.
+
 ## Verify the proxy and install on iPhone or iPad
 
 - Open `https://<your-host>/api/health` from a client. Check for a trusted certificate and a JSON response. The application origin must match the browser URL for Host and Origin validation.

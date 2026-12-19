@@ -359,23 +359,23 @@ func TestSecurityMatrix_ProfilesPINLockAndLogout(t *testing.T) {
 	}
 
 	// 2. Create PIN-protected individual profile.
-	rec = doAuth(http.MethodPost, "/api/profiles", `{"name":"Henry","kind":"individual","pin":"2580"}`)
+	rec = doAuth(http.MethodPost, "/api/profiles", `{"name":"Jordan","kind":"individual","pin":"2580"}`)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("create Henry status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+		t.Fatalf("create Jordan status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), "pin_hash") || strings.Contains(rec.Body.String(), "$argon2id$") {
 		t.Fatalf("profile response leaked pin_hash: %s", rec.Body.String())
 	}
-	var henry ProfileDTO
-	if err := json.Unmarshal(rec.Body.Bytes(), &henry); err != nil {
-		t.Fatalf("decode Henry: %v", err)
+	var jordan ProfileDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &jordan); err != nil {
+		t.Fatalf("decode Jordan: %v", err)
 	}
-	if !henry.HasPIN {
-		t.Error("Henry.HasPIN = false, want true")
+	if !jordan.HasPIN {
+		t.Error("Jordan.HasPIN = false, want true")
 	}
 
 	// 3. Create household profile with both individual members.
-	rec = doAuth(http.MethodPost, "/api/profiles", `{"name":"Living Room","kind":"household","member_profile_ids":["`+alex.ID+`","`+henry.ID+`"]}`)
+	rec = doAuth(http.MethodPost, "/api/profiles", `{"name":"Living Room","kind":"household","member_profile_ids":["`+alex.ID+`","`+jordan.ID+`"]}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create Living Room status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -388,23 +388,23 @@ func TestSecurityMatrix_ProfilesPINLockAndLogout(t *testing.T) {
 	}
 
 	// 4. Selecting PIN-locked profile without PIN or with wrong PIN returns 403.
-	if rec := doAuth(http.MethodPost, "/api/profiles/"+henry.ID+"/select", `{}`); rec.Code != http.StatusForbidden {
+	if rec := doAuth(http.MethodPost, "/api/profiles/"+jordan.ID+"/select", `{}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("select locked profile without PIN status = %d, want 403", rec.Code)
 	}
-	if rec := doAuth(http.MethodPost, "/api/profiles/"+henry.ID+"/select", `{"pin":"0000"}`); rec.Code != http.StatusForbidden {
+	if rec := doAuth(http.MethodPost, "/api/profiles/"+jordan.ID+"/select", `{"pin":"0000"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("select locked profile with wrong PIN status = %d, want 403", rec.Code)
 	}
 
 	// 5. Mutating/deleting PIN-locked profile before unlocking returns 403.
-	if rec := doAuth(http.MethodPatch, "/api/profiles/"+henry.ID, `{"name":"Henry Hacked"}`); rec.Code != http.StatusForbidden {
+	if rec := doAuth(http.MethodPatch, "/api/profiles/"+jordan.ID, `{"name":"Jordan Hacked"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("PATCH locked profile before unlock status = %d, want 403", rec.Code)
 	}
-	if rec := doAuth(http.MethodDelete, "/api/profiles/"+henry.ID, ""); rec.Code != http.StatusForbidden {
+	if rec := doAuth(http.MethodDelete, "/api/profiles/"+jordan.ID, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("DELETE locked profile before unlock status = %d, want 403", rec.Code)
 	}
 
 	// 6. Unlocking with valid PIN succeeds and records unlocked profile in session.
-	rec = doAuth(http.MethodPost, "/api/profiles/"+henry.ID+"/select", `{"pin":"2580"}`)
+	rec = doAuth(http.MethodPost, "/api/profiles/"+jordan.ID+"/select", `{"pin":"2580"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("select locked profile with valid PIN status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -418,18 +418,18 @@ func TestSecurityMatrix_ProfilesPINLockAndLogout(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &sessResp); err != nil {
 		t.Fatalf("decode session: %v", err)
 	}
-	if sessResp.ActiveProfileID == nil || *sessResp.ActiveProfileID != henry.ID {
-		t.Errorf("ActiveProfileID = %v, want %s", sessResp.ActiveProfileID, henry.ID)
+	if sessResp.ActiveProfileID == nil || *sessResp.ActiveProfileID != jordan.ID {
+		t.Errorf("ActiveProfileID = %v, want %s", sessResp.ActiveProfileID, jordan.ID)
 	}
-	if len(sessResp.UnlockedProfileIDs) != 1 || sessResp.UnlockedProfileIDs[0] != henry.ID {
-		t.Errorf("UnlockedProfileIDs = %v, want [%s]", sessResp.UnlockedProfileIDs, henry.ID)
+	if len(sessResp.UnlockedProfileIDs) != 1 || sessResp.UnlockedProfileIDs[0] != jordan.ID {
+		t.Errorf("UnlockedProfileIDs = %v, want [%s]", sessResp.UnlockedProfileIDs, jordan.ID)
 	}
 
 	// 7. Now PATCH and DELETE on unlocked profile succeed.
-	if rec := doAuth(http.MethodPatch, "/api/profiles/"+henry.ID, `{"name":"Henry Updated"}`); rec.Code != http.StatusOK {
+	if rec := doAuth(http.MethodPatch, "/api/profiles/"+jordan.ID, `{"name":"Jordan Updated"}`); rec.Code != http.StatusOK {
 		t.Fatalf("PATCH unlocked profile status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
-	if rec := doAuth(http.MethodDelete, "/api/profiles/"+henry.ID, ""); rec.Code != http.StatusNoContent {
+	if rec := doAuth(http.MethodDelete, "/api/profiles/"+jordan.ID, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE unlocked profile status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
 	}
 
