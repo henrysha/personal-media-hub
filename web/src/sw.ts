@@ -6,7 +6,6 @@ import { API_NAVIGATE_FALLBACK_DENYLIST } from './pwaConfig';
 
 declare const self: ServiceWorkerGlobalScope;
 
-void self.skipWaiting();
 clientsClaim();
 cleanupOutdatedCaches();
 
@@ -31,5 +30,9 @@ async function precacheShell() {
 self.addEventListener('message', (event) => {
   if (event.data === 'PRECACHE_SHELL') {
     event.waitUntil(precacheShell().catch(() => {}));
+  }
+  const data: unknown = event.data;
+  if (data === 'SKIP_WAITING' || (data as { type?: string } | null)?.type === 'SKIP_WAITING') {
+    event.waitUntil(self.skipWaiting());
   }
 });

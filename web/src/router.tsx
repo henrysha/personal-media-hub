@@ -33,6 +33,7 @@ import { HistoryPage } from './components/HistoryPage';
 import { HomePage } from './components/HomePage';
 import { ImportsPage } from './components/ImportsPage';
 import { LibraryPage } from './components/LibraryPage';
+import { PwaUpdateBanner } from './components/PwaUpdateBanner';
 import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { SignInScreen } from './components/SignInScreen';
 import { SubscriptionsPage } from './components/SubscriptionsPage';
@@ -56,6 +57,15 @@ const navItems = [
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function RootLayout() {
+  return (
+    <>
+      <AppShell />
+      <PwaUpdateBanner />
+    </>
+  );
+}
+
+function AppShell() {
   const queryClient = useQueryClient();
   const offline = useOffline();
   const [showProfileSwitcher, setShowProfileSwitcher] = useState(false);
