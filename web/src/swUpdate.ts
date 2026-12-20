@@ -1,36 +1,51 @@
-import { createStore, get, set } from 'idb-keyval';
+export const PROBE_MESSAGE = 'PWA_PROMPT_CAPABLE_PROBE';
+export const PROBE_TIMEOUT_MS = 500;
 
-// A tiny store separate from the private offline cache, so sign-out cleanup
-// never erases it.
-const META_DB = 'mediahub-sw-meta';
-const META_STORE = 'meta';
-const PROMPT_CAPABLE_KEY = 'promptCapable';
-
-function metaStore() {
-  return createStore(META_DB, META_STORE);
-}
-
-/** Records that the active worker supports the Reload banner and SKIP_WAITING. */
-export async function markPromptCapable(): Promise<void> {
-  await set(PROMPT_CAPABLE_KEY, true, metaStore());
-}
-
-export async function isPromptCapable(): Promise<boolean> {
-  try {
-    return (await get(PROMPT_CAPABLE_KEY, metaStore())) === true;
-  } catch {
-    return false;
-  }
+export interface IncumbentWorker {
+  postMessage(message: unknown, transfer: Transferable[]): void;
 }
 
 /**
- * A worker upgrading over an incumbent that never recorded the marker comes from
- * a build without the update banner, which would never send SKIP_WAITING, so it
- * must activate itself. First installs have no incumbent and activate anyway.
+ * Asks the currently active worker whether it supports the Reload banner. A
+ * worker built before the banner never answers, which also covers a rollback to
+ * such a build.
  */
-export async function shouldSkipWaitingOnInstall(hasIncumbent: boolean): Promise<boolean> {
-  if (!hasIncumbent) return false;
-  return !(await isPromptCapable());
+export function incumbentIsPromptCapable(
+  incumbent: IncumbentWorker,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const channel = new MessageChannel();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: boolean) => {
+      clearTimeout(timer);
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      resolve(value);
+    };
+    timer = setTimeout(() => finish(false), timeoutMs);
+    channel.port1.onmessage = (event: MessageEvent) => {
+      if ((event.data as { promptCapable?: boolean } | null)?.promptCapable === true) finish(true);
+    };
+    try {
+      incumbent.postMessage({ type: PROBE_MESSAGE }, [channel.port2]);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+/**
+ * Activate immediately only when upgrading over a worker that cannot prompt
+ * (it would never send SKIP_WAITING). First installs have no incumbent.
+ */
+export async function shouldSkipWaitingOnInstall(incumbent: IncumbentWorker | null): Promise<boolean> {
+  if (!incumbent) return false;
+  return !(await incumbentIsPromptCapable(incumbent));
+}
+
+export function isPromptProbeMessage(data: unknown): boolean {
+  return (data as { type?: string } | null)?.type === PROBE_MESSAGE;
 }
 
 /** Fetches any precache entries that are missing, e.g. after sign-out wiped Cache Storage. */

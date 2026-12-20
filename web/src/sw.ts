@@ -5,7 +5,7 @@ import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { API_NAVIGATE_FALLBACK_DENYLIST } from './pwaConfig';
 import {
   activateAfterRepair,
-  markPromptCapable,
+  isPromptProbeMessage,
   shouldSkipWaitingOnInstall,
   isSkipWaitingMessage,
   restoreMissingPrecache,
@@ -30,22 +30,22 @@ async function precacheShell() {
   await restoreMissingPrecache(cache, [...precache.getURLsToCacheKeys().values()]);
 }
 
-// Builds that predate the update banner never send SKIP_WAITING. When the
-// incumbent worker did not record the prompt-capable marker, activate right away
-// so those installed apps upgrade; otherwise wait for the user's Reload.
+// Builds that predate the update banner never send SKIP_WAITING. Probe the
+// active worker: if it cannot answer (first deploy, or a rollback to such a
+// build) activate right away; otherwise wait for the user's Reload.
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    shouldSkipWaitingOnInstall(Boolean(self.registration.active)).then((skip) => {
+    shouldSkipWaitingOnInstall(self.registration.active).then((skip) => {
       if (skip) return self.skipWaiting();
     }),
   );
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(markPromptCapable().catch(() => {}));
-});
-
 self.addEventListener('message', (event) => {
+  if (isPromptProbeMessage(event.data)) {
+    event.ports[0]?.postMessage({ promptCapable: true });
+    return;
+  }
   if (event.data === 'PRECACHE_SHELL') {
     event.waitUntil(precacheShell().catch(() => {}));
   }

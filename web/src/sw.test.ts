@@ -1,5 +1,3 @@
-import 'fake-indexeddb/auto';
-import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('workbox-core', () => ({ clientsClaim: vi.fn() }));
@@ -17,13 +15,21 @@ vi.mock('workbox-precaching', () => ({
 
 type Handler = (event: { data?: unknown; ports?: unknown[]; waitUntil: (p: Promise<unknown>) => void }) => void;
 
-async function loadWorker(opts: { incumbent: boolean }, cache: Map<string, string>) {
+const incumbents = {
+  none: null,
+  capable: {
+    postMessage: (_m: unknown, t: Transferable[]) => (t[0] as MessagePort).postMessage({ promptCapable: true }),
+  },
+  preBanner: { postMessage: () => {} },
+};
+
+async function loadWorker(opts: { incumbent: 'none' | 'capable' | 'preBanner' }, cache: Map<string, string>) {
   const handlers = new Map<string, Handler>();
   const skipWaiting = vi.fn(() => Promise.resolve());
   vi.stubGlobal('self', {
     __WB_MANIFEST: [],
     skipWaiting,
-    registration: { active: opts.incumbent ? {} : null },
+    registration: { active: incumbents[opts.incumbent] },
     addEventListener: (type: string, fn: Handler) => handlers.set(type, fn),
   });
   vi.stubGlobal('caches', {
@@ -44,52 +50,48 @@ async function loadWorker(opts: { incumbent: boolean }, cache: Map<string, strin
   return { skipWaiting, fire };
 }
 
-import { isPromptCapable, markPromptCapable } from './swUpdate';
-
 describe('service worker update flow', () => {
-  afterEach(() => vi.unstubAllGlobals());
-  beforeEach(async () => {
-    vi.stubGlobal('indexedDB', new IDBFactory());
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
+
+  async function install(opts: { incumbent: 'none' | 'capable' | 'preBanner' }) {
+    const worker = await loadWorker(opts, new Map());
+    const done = worker.fire('install');
+    await vi.advanceTimersByTimeAsync(600);
+    await done;
+    return worker;
+  }
 
   it('does not skip waiting at module load', async () => {
-    const { skipWaiting } = await loadWorker({ incumbent: true }, new Map());
+    const { skipWaiting } = await loadWorker({ incumbent: 'capable' }, new Map());
     expect(skipWaiting).not.toHaveBeenCalled();
   });
 
-  it('skips waiting on install when the incumbent has no prompt-capable marker', async () => {
-    const { skipWaiting, fire } = await loadWorker({ incumbent: true }, new Map());
-    await fire('install');
-    expect(skipWaiting).toHaveBeenCalledTimes(1);
+  it('skips waiting on install over a pre-banner incumbent (first deploy or rollback)', async () => {
+    expect((await install({ incumbent: 'preBanner' })).skipWaiting).toHaveBeenCalledTimes(1);
   });
 
-  it('stays waiting on install when the incumbent recorded the marker, with no windows responding', async () => {
-    await markPromptCapable();
-    const { skipWaiting, fire } = await loadWorker({ incumbent: true }, new Map());
-    await fire('install');
-    expect(skipWaiting).not.toHaveBeenCalled();
+  it('stays waiting on install over a prompt-capable incumbent', async () => {
+    expect((await install({ incumbent: 'capable' })).skipWaiting).not.toHaveBeenCalled();
   });
 
   it('does not force activation on a first install', async () => {
-    const { skipWaiting, fire } = await loadWorker({ incumbent: false }, new Map());
-    await fire('install');
-    expect(skipWaiting).not.toHaveBeenCalled();
+    expect((await install({ incumbent: 'none' })).skipWaiting).not.toHaveBeenCalled();
   });
 
-  it('writes the prompt-capable marker on activate', async () => {
-    const { fire } = await loadWorker({ incumbent: false }, new Map());
-    await fire('activate');
-    expect(await isPromptCapable()).toBe(true);
-    const next = await loadWorker({ incumbent: true }, new Map());
-    await next.fire('install');
-    expect(next.skipWaiting).not.toHaveBeenCalled();
+  it('answers the capability probe so a newer worker can tell it can prompt', async () => {
+    const { fire } = await loadWorker({ incumbent: 'none' }, new Map());
+    const port = { postMessage: vi.fn() };
+    await fire('message', { type: 'PWA_PROMPT_CAPABLE_PROBE' }, [port]);
+    expect(port.postMessage).toHaveBeenCalledWith({ promptCapable: true });
   });
 
   it('activates only on an explicit SKIP_WAITING and repairs a wiped shell first', async () => {
-    await markPromptCapable();
     const cache = new Map<string, string>(); // sign-out wiped Cache Storage while waiting
-    const { skipWaiting, fire } = await loadWorker({ incumbent: true }, cache);
-    await fire('install');
+    const { skipWaiting, fire } = await loadWorker({ incumbent: 'capable' }, cache);
     expect(skipWaiting).not.toHaveBeenCalled();
 
     const port = { postMessage: vi.fn() };
@@ -100,7 +102,7 @@ describe('service worker update flow', () => {
   });
 
   it('does NOT activate when shell repair fails offline', async () => {
-    const { skipWaiting, fire } = await loadWorker({ incumbent: true }, new Map());
+    const { skipWaiting, fire } = await loadWorker({ incumbent: 'capable' }, new Map());
     vi.stubGlobal('caches', { open: async () => { throw new Error('offline'); } });
     const port = { postMessage: vi.fn() };
     await fire('message', 'SKIP_WAITING', [port]);

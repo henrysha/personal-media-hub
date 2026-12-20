@@ -1,9 +1,8 @@
-import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 import {
   activateAfterRepair,
-  isPromptCapable,
-  markPromptCapable,
+  incumbentIsPromptCapable,
+  isPromptProbeMessage,
   shouldSkipWaitingOnInstall,
   isSkipWaitingMessage,
   restoreMissingPrecache,
@@ -39,16 +38,34 @@ describe('restoreMissingPrecache', () => {
   });
 });
 
-describe('prompt-capable marker', () => {
-  it('lets an old-build incumbent (no marker) skip waiting, but not a first install', async () => {
-    expect(await shouldSkipWaitingOnInstall(true)).toBe(true);
-    expect(await shouldSkipWaitingOnInstall(false)).toBe(false);
+const capableIncumbent = {
+  postMessage: (_m: unknown, transfer: Transferable[]) => (transfer[0] as MessagePort).postMessage({ promptCapable: true }),
+};
+const preBannerIncumbent = { postMessage: () => {} };
+
+describe('incumbent probe', () => {
+  it('is true when the active worker replies promptCapable', async () => {
+    expect(await incumbentIsPromptCapable(capableIncumbent, 500)).toBe(true);
   });
 
-  it('keeps waiting once the incumbent recorded the marker', async () => {
-    await markPromptCapable();
-    expect(await isPromptCapable()).toBe(true);
-    expect(await shouldSkipWaitingOnInstall(true)).toBe(false);
+  it('is false when the active worker never replies (pre-banner or rolled back)', async () => {
+    expect(await incumbentIsPromptCapable(preBannerIncumbent, 20)).toBe(false);
+  });
+
+  it('is false when posting throws', async () => {
+    const broken = { postMessage: () => { throw new Error('gone'); } };
+    expect(await incumbentIsPromptCapable(broken, 20)).toBe(false);
+  });
+
+  it('only skips waiting over an incumbent that cannot prompt', async () => {
+    expect(await shouldSkipWaitingOnInstall(null)).toBe(false);
+    expect(await shouldSkipWaitingOnInstall(capableIncumbent)).toBe(false);
+    expect(await shouldSkipWaitingOnInstall(preBannerIncumbent)).toBe(true);
+  });
+
+  it('recognizes the probe message', () => {
+    expect(isPromptProbeMessage({ type: 'PWA_PROMPT_CAPABLE_PROBE' })).toBe(true);
+    expect(isPromptProbeMessage('SKIP_WAITING')).toBe(false);
   });
 });
 
