@@ -1,3 +1,4 @@
+import { PROBE_MESSAGE } from '../swUpdate';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export const UPDATE_CHECK_INTERVAL_MS = 60_000;
@@ -18,6 +19,8 @@ export function usePwaUpdate(): PwaUpdate {
   const [dismissed, setDismissed] = useState(false);
   const reloadRequested = useRef(false);
   const reloaded = useRef(false);
+  const [updatedElsewhere, setUpdatedElsewhere] = useState(false);
+  const updatedElsewhereRef = useRef(false);
 
   useEffect(() => {
     const container = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker;
@@ -55,11 +58,36 @@ export function usePwaUpdate(): PwaUpdate {
       if (document.visibilityState === 'visible') checkForUpdate();
     };
 
+    // Lets an installing worker know this build can show the update prompt.
+    const onMessage = (event: Event) => {
+      const message = event as MessageEvent;
+      if ((message.data as { type?: string } | null)?.type === PROBE_MESSAGE) {
+        message.ports[0]?.postMessage({ supported: true });
+      }
+    };
+    container.addEventListener('message', onMessage);
+    cleanups.push(() => container.removeEventListener('message', onMessage));
+
+    // The first claim of a previously uncontrolled page is not an update.
+    let hadController = Boolean(container.controller);
     const onControllerChange = () => {
-      // Only reload for a change the user asked for, and never more than once.
-      if (!reloadRequested.current || reloaded.current) return;
-      reloaded.current = true;
-      window.location.reload();
+      if (reloadRequested.current) {
+        // Only reload for a change the user asked for, and never more than once.
+        if (reloaded.current) return;
+        reloaded.current = true;
+        window.location.reload();
+        return;
+      }
+      if (!hadController) {
+        hadController = true;
+        return;
+      }
+      // Another tab activated the new worker. Never reload on our own (the
+      // user may be mid-edit); offer a reload instead.
+      updatedElsewhereRef.current = true;
+      setWaiting(null);
+      setUpdatedElsewhere(true);
+      setDismissed(false);
     };
     container.addEventListener('controllerchange', onControllerChange);
     cleanups.push(() => container.removeEventListener('controllerchange', onControllerChange));
@@ -93,6 +121,12 @@ export function usePwaUpdate(): PwaUpdate {
   }, []);
 
   const reload = useCallback(() => {
+    if (updatedElsewhereRef.current) {
+      if (reloaded.current) return;
+      reloaded.current = true;
+      window.location.reload();
+      return;
+    }
     if (!waiting || reloadRequested.current) return;
     if (waiting.state === 'redundant') {
       setWaiting(null);
@@ -104,5 +138,5 @@ export function usePwaUpdate(): PwaUpdate {
 
   const dismiss = useCallback(() => setDismissed(true), []);
 
-  return { updateReady: waiting !== null && !dismissed, reload, dismiss };
+  return { updateReady: (waiting !== null || updatedElsewhere) && !dismissed, reload, dismiss };
 }

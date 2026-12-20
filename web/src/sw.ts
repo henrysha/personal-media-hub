@@ -3,6 +3,12 @@ import { clientsClaim } from 'workbox-core';
 import { cleanupOutdatedCaches, PrecacheController, PrecacheRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { API_NAVIGATE_FALLBACK_DENYLIST } from './pwaConfig';
+import {
+  activateAfterRepair,
+  anyClientSupportsPrompt,
+  isSkipWaitingMessage,
+  restoreMissingPrecache,
+} from './swUpdate';
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -16,23 +22,28 @@ registerRoute(new NavigationRoute(precache.createHandlerBoundToURL('/index.html'
   denylist: [API_NAVIGATE_FALLBACK_DENYLIST],
 }));
 
-// A confirmed sign-out deletes the precache. A subsequent sign-in can restore
-// the static shell through the active worker without waiting for a new build.
+// A confirmed sign-out deletes the precache. A later sign-in, or activating an
+// already-waiting worker, restores the static shell without a new install.
 async function precacheShell() {
   const cache = await caches.open(precache.strategy.cacheName);
-  const keys = [...precache.getURLsToCacheKeys().values()];
-  const entries = await Promise.all(keys.map(async (key) => {
-    return (await cache.match(key)) ? null : new Request(key, { cache: 'reload' });
-  }));
-  await cache.addAll(entries.filter((entry) => entry !== null));
+  await restoreMissingPrecache(cache, [...precache.getURLsToCacheKeys().values()]);
 }
+
+// Builds that predate the update banner never send SKIP_WAITING, so only wait
+// for an explicit request when an open window can actually prompt the user.
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    anyClientSupportsPrompt(self.clients).then((supported) => {
+      if (!supported) return self.skipWaiting();
+    }),
+  );
+});
 
 self.addEventListener('message', (event) => {
   if (event.data === 'PRECACHE_SHELL') {
     event.waitUntil(precacheShell().catch(() => {}));
   }
-  const data: unknown = event.data;
-  if (data === 'SKIP_WAITING' || (data as { type?: string } | null)?.type === 'SKIP_WAITING') {
-    event.waitUntil(self.skipWaiting());
+  if (isSkipWaitingMessage(event.data)) {
+    event.waitUntil(activateAfterRepair(precacheShell, () => self.skipWaiting()));
   }
 });

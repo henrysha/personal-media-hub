@@ -4,16 +4,16 @@ import { PwaUpdateBanner } from './components/PwaUpdateBanner';
 import { UPDATE_CHECK_INTERVAL_MS } from './hooks/usePwaUpdate';
 
 class FakeTarget {
-  private listeners = new Map<string, Set<() => void>>();
-  addEventListener(type: string, fn: () => void) {
+  private listeners = new Map<string, Set<(event?: unknown) => void>>();
+  addEventListener(type: string, fn: (event?: unknown) => void) {
     if (!this.listeners.has(type)) this.listeners.set(type, new Set());
     this.listeners.get(type)!.add(fn);
   }
-  removeEventListener(type: string, fn: () => void) {
+  removeEventListener(type: string, fn: (event?: unknown) => void) {
     this.listeners.get(type)?.delete(fn);
   }
-  emit(type: string) {
-    [...(this.listeners.get(type) ?? [])].forEach((fn) => fn());
+  emit(type: string, event?: unknown) {
+    [...(this.listeners.get(type) ?? [])].forEach((fn) => fn(event));
   }
   count(type: string) {
     return this.listeners.get(type)?.size ?? 0;
@@ -137,6 +137,52 @@ describe('PwaUpdateBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
     expect(worker.postMessage).not.toHaveBeenCalled();
     expect(screen.queryByText('Update available')).toBeNull();
+  });
+});
+
+describe('update prompt probe', () => {
+  it('answers the install-time probe so the worker waits for the user', async () => {
+    await mount();
+    const port = { postMessage: vi.fn() };
+    act(() => container.emit('message', { data: { type: 'PWA_UPDATE_PROMPT_PROBE' }, ports: [port] }));
+    expect(port.postMessage).toHaveBeenCalledWith({ supported: true });
+    act(() => container.emit('message', { data: { type: 'other' }, ports: [port] }));
+    expect(port.postMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('update activated in another tab', () => {
+  it('offers a reload without forcing one, and reloads directly without SKIP_WAITING', async () => {
+    const worker = new FakeWorker();
+    container.registration.waiting = worker;
+    await mount();
+    expect(screen.getByText('Update available')).toBeInTheDocument();
+
+    act(() => container.emit('controllerchange'));
+    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(screen.getByText('Update available')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(worker.postMessage).not.toHaveBeenCalled();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-shows a dismissed banner when another tab updates', async () => {
+    container.registration.waiting = new FakeWorker();
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText('Update available')).toBeNull();
+    act(() => container.emit('controllerchange'));
+    expect(screen.getByText('Update available')).toBeInTheDocument();
+  });
+
+  it('ignores the first claim of a previously uncontrolled page', async () => {
+    container.controller = null;
+    await mount();
+    act(() => container.emit('controllerchange'));
+    expect(screen.queryByText('Update available')).toBeNull();
+    expect(reloadSpy).not.toHaveBeenCalled();
   });
 });
 
