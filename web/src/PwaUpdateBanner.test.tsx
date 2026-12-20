@@ -85,7 +85,7 @@ describe('PwaUpdateBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
-    expect(worker.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
+    expect(worker.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }, [expect.anything()]);
     expect(reloadSpy).not.toHaveBeenCalled();
 
     act(() => container.emit('controllerchange'));
@@ -140,14 +140,28 @@ describe('PwaUpdateBanner', () => {
   });
 });
 
-describe('update prompt probe', () => {
-  it('answers the install-time probe so the worker waits for the user', async () => {
+describe('offline shell repair failure', () => {
+  it('keeps the worker waiting, shows a retryable error, and does not reload', async () => {
+    const worker = new FakeWorker();
+    let reply: 'fail' | 'ok' = 'fail';
+    worker.postMessage.mockImplementation((_m: unknown, transfer: MessagePort[]) => {
+      transfer[0].postMessage(reply === 'fail' ? { ok: false, error: 'offline' } : { ok: true });
+    });
+    container.registration.waiting = worker;
     await mount();
-    const port = { postMessage: vi.fn() };
-    act(() => container.emit('message', { data: { type: 'PWA_UPDATE_PROMPT_PROBE' }, ports: [port] }));
-    expect(port.postMessage).toHaveBeenCalledWith({ supported: true });
-    act(() => container.emit('message', { data: { type: 'other' }, ports: [port] }));
-    expect(port.postMessage).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await screen.findByText('Connect to the network to finish updating, then tap Reload.');
+    expect(screen.getByText('Update available')).toBeInTheDocument();
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // A stray controllerchange after the failed attempt must not reload either.
+    reply = 'ok';
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/Connect to the network/)).toBeNull();
+    act(() => container.emit('controllerchange'));
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1,38 +1,15 @@
+import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 import {
   activateAfterRepair,
-  anyClientSupportsPrompt,
+  isPromptCapable,
+  markPromptCapable,
+  shouldSkipWaitingOnInstall,
   isSkipWaitingMessage,
   restoreMissingPrecache,
 } from './swUpdate';
 
 const O = 'https://app.test';
-
-function client(reply: boolean) {
-  return {
-    postMessage: (_message: unknown, transfer: Transferable[]) => {
-      const port = transfer[0] as MessagePort;
-      if (reply) port.postMessage({ supported: true });
-      // Old builds ignore the probe entirely.
-    },
-  };
-}
-
-describe('anyClientSupportsPrompt', () => {
-  it('is false with no controlled window clients', async () => {
-    expect(await anyClientSupportsPrompt({ matchAll: async () => [] }, 20)).toBe(false);
-  });
-
-  it('is false when old-build clients ignore the probe', async () => {
-    const matchAll = vi.fn(async () => [client(false), client(false)]);
-    expect(await anyClientSupportsPrompt({ matchAll }, 20)).toBe(false);
-    expect(matchAll).toHaveBeenCalledWith({ type: 'window', includeUncontrolled: false });
-  });
-
-  it('is true when at least one new-build client answers', async () => {
-    expect(await anyClientSupportsPrompt({ matchAll: async () => [client(false), client(true)] }, 500)).toBe(true);
-  });
-});
 
 function fakeCache(initial: string[] = []) {
   const store = new Map(initial.map((key) => [key, 'x']));
@@ -62,20 +39,39 @@ describe('restoreMissingPrecache', () => {
   });
 });
 
-describe('activateAfterRepair', () => {
-  it('repairs before skipping waiting', async () => {
-    const order: string[] = [];
-    await activateAfterRepair(
-      async () => void order.push('repair'),
-      async () => void order.push('skip'),
-    );
-    expect(order).toEqual(['repair', 'skip']);
+describe('prompt-capable marker', () => {
+  it('lets an old-build incumbent (no marker) skip waiting, but not a first install', async () => {
+    expect(await shouldSkipWaitingOnInstall(true)).toBe(true);
+    expect(await shouldSkipWaitingOnInstall(false)).toBe(false);
   });
 
-  it('still activates when offline repair fails', async () => {
+  it('keeps waiting once the incumbent recorded the marker', async () => {
+    await markPromptCapable();
+    expect(await isPromptCapable()).toBe(true);
+    expect(await shouldSkipWaitingOnInstall(true)).toBe(false);
+  });
+});
+
+describe('activateAfterRepair', () => {
+  it('repairs, replies ok, then skips waiting', async () => {
+    const order: string[] = [];
+    const port = { postMessage: vi.fn((m: unknown) => void order.push(JSON.stringify(m))) };
+    const ok = await activateAfterRepair(
+      async () => void order.push('repair'),
+      async () => void order.push('skip'),
+      port,
+    );
+    expect(ok).toBe(true);
+    expect(order).toEqual(['repair', '{"ok":true}', 'skip']);
+  });
+
+  it('does not skip waiting and replies offline when repair fails', async () => {
     const skip = vi.fn(async () => {});
-    await activateAfterRepair(() => Promise.reject(new Error('offline')), skip);
-    expect(skip).toHaveBeenCalledTimes(1);
+    const port = { postMessage: vi.fn() };
+    const ok = await activateAfterRepair(() => Promise.reject(new Error('offline')), skip, port);
+    expect(ok).toBe(false);
+    expect(skip).not.toHaveBeenCalled();
+    expect(port.postMessage).toHaveBeenCalledWith({ ok: false, error: 'offline' });
   });
 });
 

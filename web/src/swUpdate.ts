@@ -1,58 +1,36 @@
-export const PROBE_MESSAGE = 'PWA_UPDATE_PROMPT_PROBE';
-export const PROBE_TIMEOUT_MS = 250;
+import { createStore, get, set } from 'idb-keyval';
 
-interface ProbeClient {
-  postMessage(message: unknown, transfer: Transferable[]): void;
+// A tiny store separate from the private offline cache, so sign-out cleanup
+// never erases it.
+const META_DB = 'mediahub-sw-meta';
+const META_STORE = 'meta';
+const PROMPT_CAPABLE_KEY = 'promptCapable';
+
+function metaStore() {
+  return createStore(META_DB, META_STORE);
 }
 
-export interface ProbeClients {
-  matchAll(options: { type: 'window'; includeUncontrolled: boolean }): Promise<readonly ProbeClient[]>;
+/** Records that the active worker supports the Reload banner and SKIP_WAITING. */
+export async function markPromptCapable(): Promise<void> {
+  await set(PROMPT_CAPABLE_KEY, true, metaStore());
 }
 
-/**
- * Asks every controlled window whether it can show an update prompt. Resolves
- * true as soon as one answers `{ supported: true }`; resolves false when none
- * answer within the timeout (old builds ignore the probe).
- */
-export async function anyClientSupportsPrompt(
-  clients: ProbeClients,
-  timeoutMs = PROBE_TIMEOUT_MS,
-): Promise<boolean> {
-  let windows: readonly ProbeClient[];
+export async function isPromptCapable(): Promise<boolean> {
   try {
-    windows = await clients.matchAll({ type: 'window', includeUncontrolled: false });
+    return (await get(PROMPT_CAPABLE_KEY, metaStore())) === true;
   } catch {
     return false;
   }
-  if (windows.length === 0) return false;
+}
 
-  return new Promise<boolean>((resolve) => {
-    const channels: MessageChannel[] = [];
-    let settled = false;
-    const finish = (value: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      channels.forEach((channel) => {
-        channel.port1.onmessage = null;
-        channel.port1.close();
-      });
-      resolve(value);
-    };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    for (const client of windows) {
-      const channel = new MessageChannel();
-      channels.push(channel);
-      channel.port1.onmessage = (event: MessageEvent) => {
-        if ((event.data as { supported?: boolean } | null)?.supported === true) finish(true);
-      };
-      try {
-        client.postMessage({ type: PROBE_MESSAGE }, [channel.port2]);
-      } catch {
-        // An unreachable client counts as unsupported.
-      }
-    }
-  });
+/**
+ * A worker upgrading over an incumbent that never recorded the marker comes from
+ * a build without the update banner, which would never send SKIP_WAITING, so it
+ * must activate itself. First installs have no incumbent and activate anyway.
+ */
+export async function shouldSkipWaitingOnInstall(hasIncumbent: boolean): Promise<boolean> {
+  if (!hasIncumbent) return false;
+  return !(await isPromptCapable());
 }
 
 /** Fetches any precache entries that are missing, e.g. after sign-out wiped Cache Storage. */
@@ -68,12 +46,27 @@ export function isSkipWaitingMessage(data: unknown): boolean {
   return data === 'SKIP_WAITING' || (data as { type?: string } | null)?.type === 'SKIP_WAITING';
 }
 
-/** Repairs the shell (best effort, offline-safe) and then activates the waiting worker. */
-export async function activateAfterRepair(repair: () => Promise<void>, skipWaiting: () => Promise<void>) {
+export interface ReplyPort {
+  postMessage(message: unknown): void;
+}
+
+/**
+ * Repairs the shell and activates the waiting worker. When the shell cannot be
+ * repaired (e.g. offline after sign-out wiped Cache Storage) the worker stays
+ * waiting, so the page is never reloaded into an empty precache.
+ */
+export async function activateAfterRepair(
+  repair: () => Promise<void>,
+  skipWaiting: () => Promise<void>,
+  port?: ReplyPort,
+): Promise<boolean> {
   try {
     await repair();
   } catch {
-    // Offline or fetch failure must never block the user-requested update.
+    port?.postMessage({ ok: false, error: 'offline' });
+    return false;
   }
+  port?.postMessage({ ok: true });
   await skipWaiting();
+  return true;
 }

@@ -1,11 +1,13 @@
-import { PROBE_MESSAGE } from '../swUpdate';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export const UPDATE_CHECK_INTERVAL_MS = 60_000;
+export const SKIP_WAITING_REPLY_TIMEOUT_MS = 15_000;
+export const UPDATE_RETRY_MESSAGE = 'Connect to the network to finish updating, then tap Reload.';
 
 export interface PwaUpdate {
   updateReady: boolean;
   reload: () => void;
+  error: string | null;
   dismiss: () => void;
 }
 
@@ -17,6 +19,8 @@ export interface PwaUpdate {
 export function usePwaUpdate(): PwaUpdate {
   const [waiting, setWaiting] = useState<ServiceWorker | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const replyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reloadRequested = useRef(false);
   const reloaded = useRef(false);
   const [updatedElsewhere, setUpdatedElsewhere] = useState(false);
@@ -57,16 +61,6 @@ export function usePwaUpdate(): PwaUpdate {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') checkForUpdate();
     };
-
-    // Lets an installing worker know this build can show the update prompt.
-    const onMessage = (event: Event) => {
-      const message = event as MessageEvent;
-      if ((message.data as { type?: string } | null)?.type === PROBE_MESSAGE) {
-        message.ports[0]?.postMessage({ supported: true });
-      }
-    };
-    container.addEventListener('message', onMessage);
-    cleanups.push(() => container.removeEventListener('message', onMessage));
 
     // The first claim of a previously uncontrolled page is not an update.
     let hadController = Boolean(container.controller);
@@ -116,6 +110,7 @@ export function usePwaUpdate(): PwaUpdate {
 
     return () => {
       cancelled = true;
+      clearTimeout(replyTimer.current);
       cleanups.forEach((fn) => fn());
     };
   }, []);
@@ -133,10 +128,29 @@ export function usePwaUpdate(): PwaUpdate {
       return;
     }
     reloadRequested.current = true;
-    waiting.postMessage({ type: 'SKIP_WAITING' });
+    setError(null);
+    const channel = new MessageChannel();
+    const fail = () => {
+      clearTimeout(replyTimer.current);
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      // Keep the waiting worker and banner so the user can retry.
+      reloadRequested.current = false;
+      setError(UPDATE_RETRY_MESSAGE);
+    };
+    channel.port1.onmessage = (event: MessageEvent) => {
+      const reply = event.data as { ok?: boolean } | null;
+      if (reply?.ok === false) fail();
+      else if (reply?.ok === true) {
+        clearTimeout(replyTimer.current);
+        channel.port1.close();
+      }
+    };
+    replyTimer.current = setTimeout(fail, SKIP_WAITING_REPLY_TIMEOUT_MS);
+    waiting.postMessage({ type: 'SKIP_WAITING' }, [channel.port2]);
   }, [waiting]);
 
   const dismiss = useCallback(() => setDismissed(true), []);
 
-  return { updateReady: (waiting !== null || updatedElsewhere) && !dismissed, reload, dismiss };
+  return { error, updateReady: (waiting !== null || updatedElsewhere) && !dismissed, reload, dismiss };
 }
