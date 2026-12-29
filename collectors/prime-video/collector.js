@@ -342,12 +342,12 @@ async function collect(input, browser) {
     const menu = tab.locator(provider.profileMenu);
     if (await bounded(() => menu.isVisible())) {
       await click(menu);
-      await waitFor((page) => requireRoster ? page.profileRoster : page.authenticated, 1500);
+      await waitFor((page) => requireRoster ? page.profileRoster : page.authenticated, 3000);
     }
   };
 
   async function selectProfile() {
-    await waitFor((page) => page.authenticated || page.gate || provider.openMenuForAuth && (!!page.profile || !!page.menuTrigger));
+    await waitFor((page) => page.authenticated || page.gate || provider.openMenuForAuth && (!!page.profile || !!page.menuTrigger), 15000);
     await inspectProfileMenu();
     if (!usable() || !requireRoster || profileReady(snapshot)) return;
     const issue = identityIssue(snapshot);
@@ -438,7 +438,7 @@ async function collect(input, browser) {
         await waitFor((page) => page.authenticated);
         await inspectProfileMenu();
       }
-      await waitFor((page) => page.empty || page.rows?.length);
+      await waitFor((page) => page.empty || page.rows?.length, 10000);
       if (profileReady(snapshot) && trusted(url)) await paginate();
     }
     output = result(snapshot, url, !trusted(url) ? 'unexpected_provider_origin' :

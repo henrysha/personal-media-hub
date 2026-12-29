@@ -53,13 +53,15 @@ function inspectPage({ capability }) {
     profile = avatarName;
     profileKey = avatarKey;
   }
+  const blocked = !!q('[data-testid="page-error-title"]');
   const page = {
     signedOut, authenticated: !!(avatar && signOut) && !signedOut,
+    menuTrigger: !!q('[data-testid="popover-menu-trigger"]') && !signedOut && !blocked,
     profile, profileKey, profileAmbiguous,
     options: profileItems.map(({ index, name, key, selected }) => ({ index, name, key, selected })),
-    blocked: !!q('[data-testid="page-error-title"]'),
+    blocked,
   };
-  if (signedOut || page.blocked || !/^\/(?:[a-z]{2}\/?)?$/.test(location.pathname)) return page;
+  if (signedOut || page.blocked || !/^\/(?:[a-z]{2}\/?)?$|^\/(?:[a-z]{2}\/)?channel\/[^/]+\/tvs\.sbd\.4000\/?$/i.test(location.pathname)) return page;
   const section = all('[data-testid="section-container"]').find((el) =>
     /^Continue Watching(?: on Apple TV)?$/i.test(text(q('[data-testid="header-title"]', el))));
   const watchlist = capability === 'watchlist';
@@ -381,12 +383,12 @@ async function collect(input, browser) {
     const menu = tab.locator(provider.profileMenu);
     if (await bounded(() => menu.isVisible())) {
       await click(menu);
-      await waitFor((page) => requireRoster ? page.profileRoster : page.authenticated, 1500);
+      await waitFor((page) => requireRoster ? page.profileRoster : page.authenticated, 3000);
     }
   };
 
   async function selectProfile() {
-    await waitFor((page) => page.authenticated || page.gate || provider.openMenuForAuth && (!!page.profile || !!page.menuTrigger));
+    await waitFor((page) => page.authenticated || page.gate || provider.openMenuForAuth && (!!page.profile || !!page.menuTrigger), 15000);
     await inspectProfileMenu();
     if (!usable() || !requireRoster || profileReady(snapshot)) return;
     const issue = identityIssue(snapshot);
@@ -477,7 +479,7 @@ async function collect(input, browser) {
         await waitFor((page) => page.authenticated);
         await inspectProfileMenu();
       }
-      await waitFor((page) => page.empty || page.rows?.length);
+      await waitFor((page) => page.empty || page.rows?.length, 10000);
       if (profileReady(snapshot) && trusted(url)) await paginate();
     }
     output = result(snapshot, url, !trusted(url) ? 'unexpected_provider_origin' :

@@ -42,6 +42,10 @@ export async function runFixtureScript(source, scenario) {
         throw err instanceof Error ? err : new Error(String(err));
       }
       // Like Playwright, serialize the function into the page realm.
+      route.beforeInspect?.(dom.window.document, now, (nextURL) => {
+        url = nextURL;
+        dom.reconfigure({ url: nextURL });
+      });
       const { document } = dom.window;
       let clickedIndex = -1;
       const captureClick = (event) => {
@@ -95,7 +99,7 @@ export async function runFixtureScript(source, scenario) {
   } finally {
     dom?.window.close();
   }
-  return { frames, actions };
+  return { frames, actions, elapsed: now };
 }
 
 export function asidePreamble(input) {

@@ -51,13 +51,15 @@ export function inspectPage({ capability }) {
     profile = avatarName;
     profileKey = avatarKey;
   }
+  const blocked = !!q('[data-testid="page-error-title"]');
   const page = {
     signedOut, authenticated: !!(avatar && signOut) && !signedOut,
+    menuTrigger: !!q('[data-testid="popover-menu-trigger"]') && !signedOut && !blocked,
     profile, profileKey, profileAmbiguous,
     options: profileItems.map(({ index, name, key, selected }) => ({ index, name, key, selected })),
-    blocked: !!q('[data-testid="page-error-title"]'),
+    blocked,
   };
-  if (signedOut || page.blocked || !/^\/(?:[a-z]{2}\/?)?$/.test(location.pathname)) return page;
+  if (signedOut || page.blocked || !/^\/(?:[a-z]{2}\/?)?$|^\/(?:[a-z]{2}\/)?channel\/[^/]+\/tvs\.sbd\.4000\/?$/i.test(location.pathname)) return page;
   const section = all('[data-testid="section-container"]').find((el) =>
     /^Continue Watching(?: on Apple TV)?$/i.test(text(q('[data-testid="header-title"]', el))));
   const watchlist = capability === 'watchlist';
