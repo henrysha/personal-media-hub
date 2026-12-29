@@ -305,12 +305,12 @@ describe('provider parsers', () => {
 
 async function run(id, input, routes) {
   const script = readFileSync(new URL('../../collectors/' + id + '/collector.js', import.meta.url), 'utf8');
-  const { frames, actions } = await runFixtureScript(asidePreamble({ timeoutMs: 1000, ...input }) + script, { provider: id, routes });
+  const { frames, actions, elapsed } = await runFixtureScript(asidePreamble({ timeoutMs: 1000, ...input }) + script, { provider: id, routes });
   expect(frames).toHaveLength(1);
   expect(frames[0]).toMatch(/^MEDIAHUB_RESULT:/);
   expect(actions.filter(([kind]) => kind === 'open')).toEqual([['open', 'about:blank']]);
   expect(actions.at(-1)).toEqual(['close']);
-  return { result: JSON.parse(frames[0].slice('MEDIAHUB_RESULT:'.length)), actions };
+  return { result: JSON.parse(frames[0].slice('MEDIAHUB_RESULT:'.length)), actions, elapsed };
 }
 
 describe('bundled Aside collectors', () => {
@@ -1036,6 +1036,131 @@ describe('bundled Aside collectors', () => {
       status: 'auth_required',
       records: [],
       assertion: { authenticated_marker_seen: false },
+    });
+  });
+
+  it('supports Apple TV canonical channel home redirects across locales and fails closed on unrelated channels', () => {
+    for (const channelURL of [
+      'https://tv.apple.com/us/channel/apple-tv/tvs.sbd.4000',
+      'https://tv.apple.com/kr/channel/apple-tv/tvs.sbd.4000',
+    ]) {
+      expect(parse('apple-tv', 'progress', 'continue_watching_popover_profile', { url: channelURL })).toMatchObject({
+        status: 'complete',
+        provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
+        records: [expect.objectContaining({ remaining_seconds: 1680, season_number: 1, episode_number: 2 })],
+        assertion: { authenticated_marker_seen: true, empty_state_sentinel_seen: false, observed_url: channelURL },
+      });
+      expect(parse('apple-tv', 'watchlist', 'continue_watching_popover_profile', { url: channelURL })).toMatchObject({
+        status: 'partial',
+        warnings: ['incomplete_watchlist_snapshot'],
+        provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
+        records: [expect.objectContaining({ title: 'Sample Thriller' })],
+        assertion: { authenticated_marker_seen: true, empty_state_sentinel_seen: false, observed_url: channelURL },
+      });
+    }
+
+    for (const unrelatedURL of [
+      'https://tv.apple.com/us/channel/mls/tvs.sbd.7000',
+      'https://tv.apple.com/us/channel/other/tvs.sbd.241000',
+    ]) {
+      expect(parse('apple-tv', 'progress', 'continue_watching_popover_profile', { url: unrelatedURL })).toMatchObject({
+        status: 'failed',
+        records: [],
+        warnings: ['provider_selectors_changed'],
+        assertion: { authenticated_marker_seen: true, empty_state_sentinel_seen: false, observed_url: unrelatedURL },
+      });
+      expect(parse('apple-tv', 'watchlist', 'continue_watching_popover_profile', { url: unrelatedURL })).toMatchObject({
+        status: 'failed',
+        records: [],
+        warnings: ['provider_selectors_changed'],
+        assertion: { authenticated_marker_seen: true, empty_state_sentinel_seen: false, observed_url: unrelatedURL },
+      });
+    }
+  });
+
+  it('opens Apple TV popover via menuTrigger after cold-load hydration while exiting promptly on signed-out pages', async () => {
+    const { home, profileMenu } = apple.provider;
+    const channelURL = 'https://tv.apple.com/us/channel/apple-tv/tvs.sbd.4000';
+
+    // 1. Collapsed popover with menuTrigger and no avatar alt opens immediately (0ms wait).
+    const immediate = await run('apple-tv', { capability: 'progress', timeoutMs: 20000 }, {
+      [home]: {
+        fixture: 'continue_watching_popover_profile',
+        url: channelURL,
+        prepare(doc) {
+          doc.querySelector('[data-testid="popover-menu"]').remove();
+        },
+        actions: [{ selector: profileMenu, index: 0, target: 'open' }],
+      },
+      open: { fixture: 'continue_watching_popover_profile', url: channelURL },
+    });
+    expect(immediate.elapsed).toBe(0);
+    expect(immediate.actions).toContainEqual(['click', profileMenu, 0]);
+    expect(immediate.result).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
+      records: [expect.objectContaining({ remaining_seconds: 1680, season_number: 1, episode_number: 2 })],
+      assertion: { authenticated_marker_seen: true, observed_url: channelURL },
+    });
+
+    // 2. Cold-load SPA redirect + auth hydration taking 7s (> old 5s limit) succeeds within bounded patience.
+    const coldLoad = await run('apple-tv', { capability: 'progress', timeoutMs: 30000 }, {
+      [home]: {
+        fixture: 'continue_watching_popover_profile',
+        url: home,
+        prepare(doc) {
+          doc.querySelector('[data-testid="popover-menu-trigger"]').remove();
+          doc.querySelector('[data-testid="popover-menu"]').remove();
+        },
+        beforeInspect(doc, now, setURL) {
+          if (now >= 7000 && !doc.querySelector(profileMenu)) {
+            setURL(channelURL);
+            const auth = doc.querySelector('[data-testid="auth-content"]');
+            const btn = doc.createElement('button');
+            btn.setAttribute('data-testid', 'popover-menu-trigger');
+            btn.innerHTML = '<img data-testid="menu-avatar" src="/placeholder-avatar.png" />';
+            auth.appendChild(btn);
+          }
+        },
+        actions: [{ selector: profileMenu, index: 0, target: 'open' }],
+      },
+      open: { fixture: 'continue_watching_popover_profile', url: channelURL },
+    });
+    expect(coldLoad.elapsed).toBe(7000);
+    expect(coldLoad.actions).toContainEqual(['click', profileMenu, 0]);
+    expect(coldLoad.result).toMatchObject({
+      status: 'complete',
+      provider_profile: { external_profile_key: 'id:00000000000000000000000000000001', display_name: 'Profile A' },
+      assertion: { authenticated_marker_seen: true, observed_url: channelURL },
+    });
+
+    // 3. Unhydrated page with no auth/menuTrigger stops at bounded patience (15s) instead of burning full 30s timeout.
+    const unhydrated = await run('apple-tv', { capability: 'progress', timeoutMs: 30000 }, {
+      [home]: {
+        fixture: 'continue_watching_popover_profile',
+        url: home,
+        prepare(doc) {
+          doc.querySelector('[data-testid="popover-menu-trigger"]').remove();
+          doc.querySelector('[data-testid="popover-menu"]').remove();
+        },
+      },
+    });
+    expect(unhydrated.elapsed).toBe(15000);
+    expect(unhydrated.result).toMatchObject({
+      status: 'failed',
+      records: [],
+      warnings: ['authenticated_marker_missing'],
+    });
+
+    // 4. Signed-out page exits promptly (0ms wait) without waiting for cold-load patience.
+    const signedOut = await run('apple-tv', { capability: 'progress', timeoutMs: 30000 }, {
+      [home]: { fixture: 'login', url: 'https://tv.apple.com/us/login' },
+    });
+    expect(signedOut.elapsed).toBe(0);
+    expect(signedOut.result).toMatchObject({
+      status: 'auth_required',
+      records: [],
+      assertion: { authenticated_marker_seen: false, observed_url: 'https://tv.apple.com/us/login' },
     });
   });
 });
